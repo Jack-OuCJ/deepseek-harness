@@ -7297,8 +7297,8 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     key: 'sidebar.session.row.trailing',
     kind: 'list',
     scope: 'root',
-    summary: 'Non-interactive icons after the row\'s time label, before its pin marker, in ascending `order`.',
-    doc: 'Non-interactive icons after the row\'s time label, before its pin marker,\nin ascending `order`. On hover-capable devices, hidden while the row is\nhovered, has keyboard focus on itself or its actions, or has an open menu.\nHoverless devices keep the icons beside the menu trigger. Blank Sessions\nomit the slot. Occupants address their own data by Session id; they must not\nbind or retain the Session.',
+    summary: 'Non-interactive icons after the row\'s pending-interaction label, before its pin marker, in ascending `order`.',
+    doc: 'Non-interactive icons after the row\'s pending-interaction label, before\nits pin marker, in ascending `order`. On hover-capable devices, hidden\nwhile the row is hovered, has keyboard focus on itself or its actions, or\nhas an open menu. Hoverless devices keep the icons beside the menu\ntrigger. Blank Sessions omit the slot. Occupants address their own data\nby Session id; they must not bind or retain the Session.',
     registerOptions: [
       {
         name: 'id',

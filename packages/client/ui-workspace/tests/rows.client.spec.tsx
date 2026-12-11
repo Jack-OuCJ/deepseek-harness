@@ -1089,7 +1089,7 @@ describe('workspace browser rows', () => {
     ['approval', '等待审批', '待审批'],
     ['plan-review', '计划待审', '计划待审'],
     ['question', '等待回答', '待回答'],
-  ] as const)('shows %s as warning and replaces the row time', (pendingInteraction, label, compactLabel) => {
+  ] as const)('shows %s as warning with its compact label at the row end', (pendingInteraction, label, compactLabel) => {
     vi.useFakeTimers()
     try {
       const node: SessionNode = {
@@ -1104,8 +1104,6 @@ describe('workspace browser rows', () => {
       expect(row.querySelector('[data-state="ongoing"]')).toBeNull()
       expect(row.textContent).toContain(label)
       expect(title.nextElementSibling?.textContent).toBe(compactLabel)
-      expect(rowCss.timestamp).toBeTypeOf('string')
-      expect(title.nextElementSibling?.firstElementChild?.classList.contains(rowCss.timestamp!)).toBe(false)
       expect(row.querySelector('[class*="time"]')?.getAttribute('aria-hidden')).toBe('true')
       expect(row.textContent).not.toContain('刚刚')
 
@@ -1140,18 +1138,22 @@ describe('workspace browser rows', () => {
     expect(row.textContent).not.toContain('now')
   })
 
-  it('idle hover card shows the Idle status line', () => {
+  it('idle rows show no update time; the hover card shows it with the Idle status line', () => {
     vi.useFakeTimers()
     try {
       const node: SessionNode = {
         id: sid('s1'), title: 'Quiet', blank: false, running: false,
         runningSubagentCount: 0, completed: false, failed: false, updatedAt: 0, pinned: false, archived: false,
       }
-      render(<SessionNodeItem node={node} currentId={undefined} now={0} onOpen={vi.fn()} t={t} />)
-      fireEvent.pointerEnter(screen.getByRole('treeitem').parentElement as HTMLElement)
+      render(<SessionNodeItem node={node} currentId={undefined} now={2 * 3_600_000} onOpen={vi.fn()} t={t} />)
+      const row = screen.getByRole('treeitem')
+      expect(row.textContent).toBe('Quiet')
+      expect(row.querySelector('[class*="time"]')).toBeNull()
+      fireEvent.pointerEnter(row.parentElement as HTMLElement)
       act(() => { vi.advanceTimersByTime(800) })
       expect(screen.getByText('空闲').parentElement?.querySelector('[data-state="idle"]')).not.toBeNull()
-      expect(screen.getAllByText('刚刚')).toHaveLength(2)
+      expect(screen.getByText('2小时前')).toBeTruthy()
+      expect(row.textContent).not.toContain('2小时')
     } finally {
       vi.useRealTimers()
     }
@@ -1381,13 +1383,14 @@ describe('session row decoration seats', () => {
       renderSlot={renderSlot} t={t} />)
   }
 
-  it.each([false, true])('offers trailing icons after the time label on archived=%s rows', (archived) => {
+  it.each([false, true])('offers trailing icons at the start of the resting details on archived=%s rows', (archived) => {
     const renderSlot = seatSpy()
     const view = renderRow({ ...idle, archived, pinned: !archived }, renderSlot)
     const icon = view.container.querySelector('[data-seat="sidebar.session.row.trailing"]')!
     expect(renderSlot).toHaveBeenCalledWith('sidebar.session.row.trailing', { sessionId: idle.id })
-    expect(icon.previousElementSibling?.textContent).toBe('刚刚')
+    expect(icon.previousElementSibling).toBeNull()
     expect(icon.parentElement?.className).toContain('rowResting')
+    expect(icon.parentElement?.textContent).not.toContain('刚刚')
     expect(icon.nextElementSibling?.getAttribute('aria-label') ?? null).toBe(archived ? null : '已置顶')
     view.rerender(<SessionNodeItem node={{ ...idle, blank: true }} currentId={undefined} now={0}
       onOpen={vi.fn()} renderSlot={renderSlot} t={t} />)
@@ -1436,7 +1439,8 @@ describe('session row decoration seats', () => {
         .querySelector('[data-seat="sidebar.session.row.leading"]')?.parentElement
       expect(cell?.previousElementSibling ?? null).toBeNull()
       expect(cell?.nextElementSibling?.textContent).toBe('Idle Session')
-      expect(cell?.nextElementSibling?.nextElementSibling?.textContent).toBe('刚刚')
+      expect(cell?.nextElementSibling?.nextElementSibling?.className).toContain('rowResting')
+      expect(cell?.nextElementSibling?.nextElementSibling?.textContent).toBe('')
     }
     assertPlacement()
     // Rerender through the same row: the seat stays leading without the flat
