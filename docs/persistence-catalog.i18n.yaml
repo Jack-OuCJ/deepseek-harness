@@ -9,8 +9,8 @@
   en: 1387c4505dde2faf
   zh: 48570fa1c13d6910
 /session-persistence-event-catalog/persistence-type-fingerprints:
-  en: b6336662b4b41081
-  zh: 6dc8b67699fdea6c
+  en: 3849838ee3ea125b
+  zh: 55cd031de705daf1
 /session-persistence-event-catalog/event-envelope:
   en: 7b7caed05ef68351
   zh: 07ea9ddacce164d1
@@ -216,8 +216,8 @@
   en: cc33ef2805abbfdd
   zh: d35696cb06672d6d
 /session-persistence-event-catalog/events/subagent/subagent-descriptor-log-only:
-  en: f5d53639dc5afdfc
-  zh: 8c553e7397d08832
+  en: f2354265e5e83c41
+  zh: 07f6085094d93a8c
 /session-persistence-event-catalog/events/subagent/subagent-model-selection-policy-log-only:
   en: e729cc36ac2c61cb
   zh: d03c762ebe33c68a
@@ -591,8 +591,11 @@
   en: 4ca7c22035680810
   zh: d7a2e4eac876e26f
 /session-persistence-event-catalog/resolved-persistence-types/in-progress:
-  en: 61de2b0c9de8c15b
-  zh: 61de2b0c9de8c15b
+  en: dd549d747d47cbb3
+  zh: dd549d747d47cbb3
+/session-persistence-event-catalog/resolved-persistence-types/inherit:
+  en: 18435e4d630cc1e5
+  zh: 18435e4d630cc1e5
 /session-persistence-event-catalog/resolved-persistence-types/initial:
   en: 7bd0aa240f51541f
   zh: 7bd0aa240f51541f
@@ -1080,11 +1083,11 @@
   en: 147c4af9218e2d58
   zh: 54b1c3d96c1aab3b
 /session-persistence-event-catalog/resolved-persistence-types/contextsnapshotsection~2:
-  en: 6e11a7855b002f20
-  zh: d752566bb2b75948
+  en: 2c5b78bb5b9e8453
+  zh: 2d787d9a1b69821a
 /session-persistence-event-catalog/resolved-persistence-types/continuablesubagentdescriptordata:
-  en: 4b97d86473f376c1
-  zh: adec25b23dfbfb5c
+  en: c6f7badaf6afe640
+  zh: 18ff4638e254096a
 /session-persistence-event-catalog/resolved-persistence-types/deepseeksearchllmrequest:
   en: 7f4af1565a4a4e11
   zh: 61263643277b1938
@@ -1233,8 +1236,8 @@
   en: c1eb536fc54d2f9a
   zh: 50f6b4ce47c8482a
 /session-persistence-event-catalog/resolved-persistence-types/oneshotsubagentdescriptordata:
-  en: 9ba0cfd5ee9d6a38
-  zh: 1414fd7468c42651
+  en: 73cc1a087346d716
+  zh: 60d3519253b4785b
 /session-persistence-event-catalog/resolved-persistence-types/optionalsessionseq:
   en: de52bf6cdd66ad70
   zh: 62ffb390b6a988e3
@@ -1311,11 +1314,14 @@
   en: 03ac45990b77e9af
   zh: 002036acdeed239f
 /session-persistence-event-catalog/resolved-persistence-types/subagentcatalogevent:
-  en: 8a56ae8e701509b3
-  zh: caef4f0223f65470
+  en: 370a12229973a5d1
+  zh: 57998567cfccc209
 /session-persistence-event-catalog/resolved-persistence-types/subagentdescriptordata:
-  en: 9d0f1c6e9ef71300
-  zh: 863ab09c02c1f172
+  en: 667de78df7dbe565
+  zh: 4ec6b6f1680fd8e4
+/session-persistence-event-catalog/resolved-persistence-types/subagentroleoverlay:
+  en: 1c55ebcb3418c02e
+  zh: 388f3f3c694d6381
 /session-persistence-event-catalog/resolved-persistence-types/subagentsettledmessagesource:
   en: e6d9113dc09f4098
   zh: 3426e4f2f3cc5612
@@ -1377,8 +1383,8 @@
   en: 0080c345c319a4b5
   zh: de1a8b3ed621ce21
 /session-persistence-event-catalog/resolved-persistence-types/toolrestriction:
-  en: 4d9414efb976b52c
-  zh: 5aec7fe1b528de47
+  en: de72da9ad2af07ce
+  zh: fd870383d5318284
 /session-persistence-event-catalog/resolved-persistence-types/toolresultmessage:
   en: 9258f30a9c4e2a3a
   zh: c44d997d719e863c
@@ -1467,8 +1473,11 @@
   en: 2e67f5b2314eedd3
   zh: 64b73f01b66cd4b9
 /session-persistence-event-catalog/resolved-persistence-types/union-2-variants~5:
-  en: c62fe033b12486fc
-  zh: 20d2abf3006d6991
+  en: c6b81cb057f5b9ad
+  zh: 113debfe40ed2f2e
+/session-persistence-event-catalog/resolved-persistence-types/union-2-variants~6:
+  en: 0e82ed76b89a2266
+  zh: 4d9a52a21c5ffd11
 /session-persistence-event-catalog/resolved-persistence-types/union-3-variants:
   en: ab07ee7c506483d4
   zh: 299e31a106d93dfe
@@ -2271,11 +2280,11 @@
   en: 6ba6d118d44365e2
   zh: 846ea149908f0e04
 /session-persistence-event-catalog/resolved-persistence-types/type-subagent-catalog:
-  en: b5dfa07e0b8d9f6a
-  zh: e93efb23da447ade
+  en: d0cef32dd0a97fa9
+  zh: 23bdc557dcba48b8
 /session-persistence-event-catalog/resolved-persistence-types/type-subagent-descriptor:
-  en: 2adab4361a5b558d
-  zh: 7f2a8da669f9e117
+  en: b1225d2a064eb517
+  zh: 996665b692bb88e4
 /session-persistence-event-catalog/resolved-persistence-types/type-subagent-model-selection-policy:
   en: a855fb4ac71a9bb1
   zh: 19ea03f91f01d8cf

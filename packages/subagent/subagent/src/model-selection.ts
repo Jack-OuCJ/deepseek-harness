@@ -1,8 +1,34 @@
 /** Model selection resolved before a local child is created or restored. */
 
 import type { AgentOptions, ModelSelection } from '@deepseek-ai/dsh-agent'
+import { LlmError } from '@deepseek-ai/dsh-llm'
 import type { ContinuableSubagentDescriptorData } from './descriptor.ts'
 import { SubagentError } from './error.ts'
+
+/**
+ * Whether a rejected role model can fall back without hiding unrelated failure.
+ * @param error - failure from the live LLM catalog or route validation.
+ * @returns true only for known model, provider, or credential unavailability.
+ */
+export function isRoleModelUnavailable(error: unknown): boolean {
+  if (!(error instanceof LlmError)) return false
+  switch (error.code) {
+    case 'NO_ADAPTER':
+    case 'REGISTRATION_DISPOSED':
+    case 'UNKNOWN_MODEL':
+    case 'MODEL_UNSUPPORTED':
+    case 'UNSUPPORTED_REASONING_EFFORT':
+    case 'NO_CREDENTIAL_STORE':
+    case 'MISSING_CREDENTIAL':
+    case 'INVALID_CREDENTIAL':
+    case 'ACCOUNT_SIGN_IN_REQUIRED':
+    case 'ACCOUNT_TOKEN_INVALID':
+    case 'AUTH':
+      return true
+    default:
+      return false
+  }
+}
 
 /**
  * Require the complete initial selection before publishing a child.

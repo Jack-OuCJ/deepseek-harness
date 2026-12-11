@@ -24,11 +24,14 @@
   en: 31e50585cfd7e747
   zh: 643d9a9e3643cf55
 /deepseek-ai-dsh-tool-subagent/use-this-package/selecting-a-child-preset:
-  en: e28a206c65151ec0
-  zh: 1372242076549ca4
+  en: 743ac5b7cd2e3b55
+  zh: 8cfd96a293912144
+/deepseek-ai-dsh-tool-subagent/use-this-package/selecting-a-role:
+  en: 6ee04859df7a383d
+  zh: 379c14c6d19b7f84
 /deepseek-ai-dsh-tool-subagent/use-this-package/selecting-a-child-llm:
-  en: f48d45f009a274e8
-  zh: a008f6d5d528b957
+  en: baad662164e6de52
+  zh: 223677ce4e9bbb55
 /deepseek-ai-dsh-tool-subagent/understand-the-implementation:
   en: 6ce5f749256a7e6c
   zh: a4f2adb04a70d9cf
@@ -107,6 +110,18 @@
 /deepseek-ai-dsh-tool-subagent/model-experience/runtime-depth-context/kv-cache-effect:
   en: 9e6e8bc993992908
   zh: 4de1e9d85ab3bfca
+/deepseek-ai-dsh-tool-subagent/model-experience/role-discovery:
+  en: f445a37b014b81af
+  zh: 7caacde08271c520
+/deepseek-ai-dsh-tool-subagent/model-experience/role-discovery/what-the-model-sees:
+  en: 4319297890e8109a
+  zh: 3224c50860ad94db
+/deepseek-ai-dsh-tool-subagent/model-experience/role-discovery/token-effect:
+  en: 5c72d7ebcb743764
+  zh: 88af9c9b9c55072d
+/deepseek-ai-dsh-tool-subagent/model-experience/role-discovery/kv-cache-effect:
+  en: a2247d22d295a615
+  zh: 1613821750b0c001
 /deepseek-ai-dsh-tool-subagent/model-experience/start-result:
   en: 45854c8f4da73af7
   zh: 7a9803ca8c03c40f
@@ -132,8 +147,8 @@
   en: f5d5f97a153f7c70
   zh: 3d6bc05b9eadfbc2
 /deepseek-ai-dsh-tool-subagent/known-limitations-and-deferred-work:
-  en: ad15094a05b17233
-  zh: f49b836d73457726
+  en: b2daee749c338410
+  zh: 76230ef397cccd19
 /deepseek-ai-dsh-tool-subagent/known-limitations-and-deferred-work/dev-note:
   en: e67f633dc6fe7773
   zh: 3bb0c20c93f16f98

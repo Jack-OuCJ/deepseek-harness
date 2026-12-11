@@ -143,6 +143,16 @@ export interface SubagentCapabilities {
   readonly agentPreset: boolean
   readonly outputSchema: boolean
   readonly depthLimit: boolean
+  /** Fresh local children may receive a trusted role overlay; no parent history is accepted. */
+  readonly role?: true
+}
+
+/** Resolved role supplied by a trusted local caller and retained across child resumes. */
+export interface SubagentRoleOverlay {
+  /** Literal role instructions appended as a child system prompt section. */
+  readonly instructions: string
+  /** Inherit delegated policy, or permit only audited read-only operations. */
+  readonly permission: 'inherit' | 'read-only'
 }
 
 /**
@@ -158,6 +168,8 @@ export interface SubagentStartRequest {
    * parent context.
    */
   readonly agentPreset?: string
+  /** Trusted Host input for a fresh local provider with {@link SubagentCapabilities.role}; never forward raw model arguments. */
+  readonly role?: SubagentRoleOverlay
   /** Optional short display label persisted with a session-backed child. */
   readonly label?: string
   /** Initial task; local continuable children record it as a message from the parent agent. */

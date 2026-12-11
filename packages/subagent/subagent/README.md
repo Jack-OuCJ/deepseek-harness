@@ -75,6 +75,13 @@ The root is always `lead`. A descendant's full name is the slash-separated path 
 
 In-process spawn accepts an independent `agentPreset`; fork and external backends reject this option. Without a selection, a local child joins the parent's current preset revision. An explicit id mounts the currently available revision, even when that id matches the parent's. Configure model choices through [`dsh-tool-subagent`](../tool-subagent/README.md#selecting-a-child-preset) and persona and tools in the [preset composition](../../preset/agent-preset-registry/README.md).
 
+<a id="child-roles"></a>
+### Child roles
+
+A [custom role](../tool-subagent/README.md#selecting-a-role) adds instructions to the child's system prompt without replacing the preset persona. Start and cold resume fail with `ROLE_PROMPT_UNAVAILABLE` if prompt assembly uses a complete system prompt or drops the role instructions. Later model requests enforce the same rule.
+
+A role can keep ordinary delegated permissions or make the child read-only. A read-only child can call audited file-reading and search tools that its composition provides. The tool executor denies file modifications, arbitrary command or code execution, further delegation, and agent-to-agent messages. Internal session records and structured result delivery remain available.
+
 <a id="child-model-choices"></a>
 ### Child model choices
 
@@ -153,6 +160,8 @@ Cold resume mounts the target's saved preset from its `agentPreset` projection o
 
 Targets without a saved preset use host composition. Historical descriptors that saved a persona or tool restriction reapply it after preset composition. Persisted permission policies replay from the target's own log. Restoration uses the currently registered preset definition, without preserving an earlier revision across restarts.
 
+A role-bearing descriptor saves the instructions and permission mode chosen at dispatch. Cold resume reapplies both without reading the current role settings, even if the role was edited, disabled, or deleted.
+
 The restored Agent reads its model from the child's `modelSelection` projection: a pending choice takes precedence over the latest request, and adapter-defaulted effort remains implicit. A historical descriptor that saved an initial route supplies it only when the projection has no model. The fold includes inherited fork history, so an older fork can resume with an inherited parent choice rather than its descriptor model. New children record their own initial choice after inherited history. A child with neither a recorded choice nor a complete saved route is rejected before activation; selecting its model makes it resumable. Restoration never consults the current creator or root model.
 
 ### Ownership and invariants
@@ -160,7 +169,7 @@ The restored Agent reads its model from the child's `modelSelection` projection:
 - **The manager owns accepted work** — unpublished failures roll back; published handles cancel and release only their exact activation. Every instance belongs to the subagent tree root; creation parent ids remain unchanged.
 - **Registration is effect-scoped** — removing a provider blocks new starts but never revokes accepted runs.
 - **Agent-message authority follows the tree** — the exact live sender and target must belong to one root. Cold delivery verifies the target descriptor and creation catalogs before restoring only the target. Final inbox admission rechecks the sender and subagent tree root; failed restoration releases the new instance.
-- **The descriptor is log-only** — a session event absent from model history and retained across compaction; the writer records identity and the delegation backend, and model choices belong to the child’s own `model/selection` events. Historical composition fields and one-shot descriptors remain readable.
+- **The descriptor is log-only** — a session event absent from model history and retained across compaction. The writer records identity, the delegation backend, and the [snapshotted role](#restoring-child-composition) if present. Model choices belong to the child's own `model/selection` events. Historical composition fields and one-shot descriptors remain readable.
 - **This runtime answers archive admission for children** ([seam](../../workspace/workspace/README.md)) — activity queries, parent-cause cancellation, and pre-step rejection use managed creation ancestors even after an intermediate creator goes offline. Agents without a published Activation use live header ancestry; ordinary forks remain independent. Labels use the current identity projection's latest descriptor only when it belongs to the child's own log; missing, invalid, inherited, or unlabelled identities report only the id. Reporting requires no Session query service and starts after identity projection registration. Each cancellation failure is contained. The Agent registry owns the parent’s turn, job providers own jobs, and the API Session Controller checks archived Sessions and available header ancestry.
 
 </details>
@@ -253,6 +262,20 @@ One fixed statement in each child's runtime-context snapshot; none in the parent
 #### KV Cache effect
 
 Prefix-stable within a child: the statement never changes during the child's lifetime, so it is written once into the first runtime-context snapshot. Parent-side, no direct invalidation; the named tool consumers own any request-prefix changes.
+
+### Role instructions and tools
+
+#### What the model sees
+
+The child sees the role's text under `## Role instructions` in its system prompt. A read-only child sees only admitted tool schemas and receives this runtime-context notice: `You are a read-only subagent. Use only the tools offered to you. You cannot modify files, run programs, delegate, or send messages to other agents.`
+
+#### Token effect
+
+A role adds its instructions to the child prompt. Read-only mode also replaces the ordinary delegation notice and omits disallowed tool schemas.
+
+#### KV Cache effect
+
+The role instructions stay fixed for the life of the child Session, including cold resume. Read-only mode changes the child's tool prefix compared with an unrestricted child.
 
 ## Known Limitations and Deferred Work
 

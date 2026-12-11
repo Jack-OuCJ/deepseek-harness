@@ -33,7 +33,8 @@ import { foldSubagentDescriptor, snapshotSubagentDescriptor } from './descriptor
 import type { SubagentDescriptorData } from './descriptor.ts'
 import { catalogNames, establishCatalogChild, establishExternalCatalogChild } from './catalog.ts'
 import { SubagentError } from './error.ts'
-import { requireInitialModel, restorationOptions } from './model-selection.ts'
+import { isRoleModelUnavailable, requireInitialModel, restorationOptions } from './model-selection.ts'
+import { validateChildRolePrompt } from './role.ts'
 import type { LifecycleEmitter } from './lifecycle.ts'
 import { ROOT_AGENT_NAME, SiblingNameReservations, agentAddress, joinAgentPath, parentAgentPath } from './names.ts'
 import type { SiblingNameReservation } from './names.ts'
@@ -357,21 +358,31 @@ export class SubagentManager {
       const childId = spec.childId ?? brandString<SessionId>(randomUUID())
       this.assertChildIdAvailable(childId)
       const childDepth = resolveChildDepth(parent, spec.maxDepth)
-      const agentOptions = resolveChildAgentOptions(parent, spec.agentOptions, childDepth)
-      const initialModel = requireInitialModel(agentOptions)
+      let agentOptions = resolveChildAgentOptions(parent, spec.agentOptions, childDepth)
+      let initialModel = requireInitialModel(agentOptions)
       const speed = parent.model.current()?.speed
       const descriptor = snapshotSubagentDescriptor({
         mode: 'continuable',
         provider: spec.provider,
         label: spec.label,
+        ...spec.role === undefined ? {} : { role: spec.role },
       })
+      const role = descriptor.role
       // Capture before the first await: a later parent switch belongs to the
       // parent's future, not to this child.
-      const delegatedPolicies = captureDelegatedPolicyOverrides(parent)
+      const delegatedPolicies = captureDelegatedPolicyOverrides(parent, role)
 
-      if (spec.agentOptions?.provider !== undefined || spec.agentOptions?.model !== undefined
-        || spec.agentOptions?.reasoningEffort !== undefined) {
-        await this.validateModelSelection(parent.ctx, initialModel, signal)
+      const { provider, model, reasoningEffort, ...controls } = spec.agentOptions ?? {}
+      if (provider !== undefined || model !== undefined || reasoningEffort !== undefined) {
+        const fallback = role === undefined ? undefined : resolveChildAgentOptions(parent, controls, childDepth)
+        try {
+          await this.validateModelSelection(parent.ctx, initialModel, signal)
+        } catch (error: unknown) {
+          signal.throwIfAborted()
+          if (fallback === undefined || !isRoleModelUnavailable(error)) throw error
+          agentOptions = fallback
+          initialModel = requireInitialModel(fallback)
+        }
       }
       const cwd = await this.resolveDirectory(spec, signal)
       const prepared = await prepare({
@@ -385,6 +396,9 @@ export class SubagentManager {
 
       const inheritedEventCount = SessionLogOffset(prepared.seed?.length ?? 0)
       const seed = prepared.seed
+      if (role !== undefined && seed !== undefined) {
+        throw new SubagentError('A child with a subagent role must start without seeded history.', 'UNSUPPORTED_CAPABILITY')
+      }
       // The fork prefix can include a choice recorded after admission. Omission would replay that choice.
       const initialSpeed = speed ?? (seed?.some(event => event.type === 'model/selection' && event.data.speed !== undefined)
         ? 'standard' : undefined)
@@ -419,7 +433,7 @@ export class SubagentManager {
             initialModel: { ...initialModel, ...initialSpeed === undefined ? {} : { speed: initialSpeed } },
           },
           agentOptions,
-          composition: { agentPreset: spec.agentPreset },
+          composition: { agentPreset: spec.agentPreset, role },
           signal,
           delivery: spec.delivery,
           outputSchema: spec.outputSchema,
@@ -431,7 +445,7 @@ export class SubagentManager {
         return await this.submitMaterialized(
           activation,
           spec.delivery !== 'caller'
-            ? withResultDeliveryGuidance([...task.content])
+            ? withResultDeliveryGuidance([...task.content], role?.permission !== 'read-only')
             : [...task.content],
           { source: task.source, signal, delivery: 'queue', authorize: () => { this.assertAdmitting(parent) } },
           ancestry.root,
@@ -1068,6 +1082,8 @@ export class SubagentManager {
             && child.inbox.nextTurn.length === 0,
           )
         }
+        const role = inputs.composition.role
+        if (role !== undefined) await validateChildRolePrompt(child, role, inputs.signal)
       }
       const handle = create === undefined
         ? await this.ownerCtx.agents.resume({
@@ -1502,6 +1518,7 @@ export class SubagentManager {
             agentPreset: agentPreset ?? undefined,
             persona: descriptor.persona,
             toolFilter: descriptor.toolFilter,
+            role: descriptor.role,
           },
           signal,
           maintenance: maintenanceSelection !== undefined,

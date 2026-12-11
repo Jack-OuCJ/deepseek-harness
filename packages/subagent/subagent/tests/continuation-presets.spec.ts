@@ -14,13 +14,16 @@ import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import AgentPresets from '@deepseek-ai/dsh-agent-preset-registry'
 import { HarnessError } from '@deepseek-ai/dsh-error'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, LlmError } from '@deepseek-ai/dsh-llm'
+import type { ReasoningEffortId, ToolCallId } from '@deepseek-ai/dsh-llm'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import { executeToolBatch, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { managerState, subagentManager } from './manager-internals.ts'
 import * as SubagentFork from '@deepseek-ai/dsh-subagent-fork-in-process'
 import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
-import { MockAdapter, textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
+import { MockAdapter, textResponse, toolCallResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 import SubagentRuntime, { SUBAGENT_DESCRIPTOR_VERSION } from '../src/index.ts'
 import { TestSessionQuery } from './test-session-query.ts'
 import { loadStoredSession } from './persistence-helpers.ts'
@@ -42,6 +45,7 @@ afterEach(async () => {
 async function setup(
   script: ConstructorParameters<typeof MockAdapter>[0] = [textResponse('done'), textResponse('continued'), textResponse('done again')],
   systemPrompt: { personaPrefix?: string; personaSuffix?: string } = {},
+  mode: 'native' | 'ptc' = 'native',
 ) {
   const root = mkdtempSync(join(tmpdir(), 'dsh-continuation-presets-'))
   roots.push(root)
@@ -50,7 +54,10 @@ async function setup(
   ctx.baseUrl = pathToFileURL(fixtures).href + '/'
   await ctx.plugin(Loader)
   ctx.loader.builtins.include = Include
-  await mountAgentLoopTestDependencies(ctx, { systemPrompt })
+  if (mode === 'ptc') {
+    ctx.provide('ptcRuntime', { language: 'typescript', programFormat: 'function-body' } as never)
+  }
+  await mountAgentLoopTestDependencies(ctx, { systemPrompt, tools: { mode } })
   await ctx.plugin(JsonlSessionPersistence, { root: join(root, 'sessions') })
   await ctx.plugin(AgentLoop, { agents: [] })
   await ctx.plugin(TestSessionQuery)
@@ -104,6 +111,160 @@ function continueChild(ctx: Context, childId: SessionId) {
     delivery: 'queue', source: { kind: 'user' }, signal: new AbortController().signal,
   })
 }
+
+describe('local child roles', () => {
+  const role = { instructions: 'Review existing work for {{literal}}.', permission: 'read-only' as const }
+
+  it.each(['native', 'ptc'] as const)('keeps the %s parent unchanged and restores the literal role and read-only tools', async (mode) => {
+    const { ctx, parent, adapter, spawn } = await setup([
+      toolCallResponse('initial-write', 'preset_only', {}),
+      toolCallResponse('initial-read', 'read', {}),
+      textResponse('done'),
+      toolCallResponse('resumed-program', 'run_code', {}),
+      toolCallResponse('resumed-message', 'send_message', {}),
+      textResponse('continued'),
+    ], { personaPrefix: 'Deployment persona.', personaSuffix: 'Keep project policy.' }, mode)
+    parkParent(ctx, parent)
+    const read = vi.fn(() => Promise.resolve('read marker'))
+    const send = vi.fn(() => Promise.resolve('should not run'))
+    const definition = (name: string, execute: () => Promise<string>, readOnly?: true) => defineTool({
+      name, description: name, parameters: {},
+      output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+      execute, ...readOnly === true ? { readOnly } : {},
+      guidance: { order: 'TOOL_READ', text: `Guidance for ${name}.` },
+    })
+    const sender = definition('send_message', send)
+    ctx.tools.register(definition('read', read, true))
+    ctx.tools.register(sender)
+    expect(ctx.tools.admitsRegistration(sender, parent)).toBe(true)
+    const expectedParentTools = mode === 'native' ? ['read', 'send_message', 'preset_only'] : ['run_code']
+    expect(ctx.tools.getAll(parent).map(tool => tool.name)).toEqual(expectedParentTools)
+
+    const mutable = { ...role }
+    const starting = ctx.subagents.startActivation({ ...startSpec(parent), role: mutable })
+    mutable.instructions = 'Changed after start.'
+    const started = await starting
+    const child = ctx.agents.get(started.childId)!
+    expect(ctx.tools.admitsRegistration(sender, child)).toBe(false)
+    expect((await started.result).stopReason).toBe('completed')
+    expect(ctx.agents.get(started.childId)).toBeUndefined()
+    await spawn.dispose()
+    await continueChild(ctx, started.childId)
+    const stored = await settled(ctx, started.childId)
+
+    expect(stored.events.filter(event => event.type === 'subagent/descriptor')).toMatchObject([
+      { data: { version: 4, mode: 'continuable', provider: 'separate', role } },
+    ])
+    const requests = adapter.requests.filter(request => request.sessionId === started.childId)
+    expect(requests).toHaveLength(6)
+    for (const request of requests) {
+      expect(request.tools?.map(tool => tool.name)).toEqual(['read'])
+      expect(request.tools?.[0]).not.toHaveProperty('readOnly')
+      const systems = JSON.stringify(request.messages.filter(message => message.role === 'system'))
+      expect(systems).toContain(role.instructions)
+      expect(systems).toContain('Deployment persona.')
+      expect(systems).toContain('Keep project policy.')
+      expect(systems).toContain('Guidance for read.')
+      expect(systems).not.toContain('Guidance for send_message.')
+      expect(systems).not.toContain('Changed after start.')
+      expect(systems).not.toContain('is the only tool you can call directly')
+    }
+    const toolResults = stored.events.flatMap(event => event.type === 'tool/result' ? [event.data.message] : [])
+    expect(toolResults.map(result => result.isError)).toEqual([true, false, true, true])
+    expect(read).toHaveBeenCalledOnce()
+    expect(send).not.toHaveBeenCalled()
+    expect(ctx.tools.getAll(parent).map(tool => tool.name)).toEqual(expectedParentTools)
+  })
+
+  it('keeps inherited tools for an inherit role', async () => {
+    const { ctx, parent, adapter } = await setup()
+    parkParent(ctx, parent)
+    const started = await ctx.subagents.startActivation({ ...startSpec(parent), role: { ...role, permission: 'inherit' } })
+    await started.result
+    expect(adapter.requests[0]?.tools?.map(tool => tool.name)).toEqual(['preset_only'])
+    expect(JSON.stringify(adapter.requests[0]?.messages.filter(message => message.role === 'system'))).toContain(role.instructions)
+  })
+
+  it.each(['UNKNOWN_MODEL', 'UNSUPPORTED_REASONING_EFFORT'] as const)(
+    'falls back from role binding failure %s to the parent selection without changing free delegation',
+    async (code) => {
+      const { ctx, parent, adapter } = await setup()
+      parkParent(ctx, parent)
+      const parentEffort = brandString<ReasoningEffortId>('high')
+      const unavailableEffort = brandString<ReasoningEffortId>('retired-effort')
+      parent.session.append('model/selection', { provider: 'mock', model: 'mock', reasoningEffort: parentEffort })
+      const resolve = adapter.resolveModel.bind(adapter)
+      vi.spyOn(adapter, 'resolveModel').mockImplementation(async (provider, model) => {
+        if (model === 'retired-model') throw new LlmError('The role model was retired.', 'UNKNOWN_MODEL')
+        return { ...await resolve(provider, model), reasoning: { efforts: [{ id: parentEffort, name: 'High' }] } }
+      })
+      const spec = {
+        ...startSpec(parent), agentOptions: {
+          provider: 'mock', model: code === 'UNKNOWN_MODEL' ? 'retired-model' : 'mock',
+          reasoningEffort: unavailableEffort, maxTokens: 128,
+        },
+      }
+      await expect(ctx.subagents.startActivation(spec)).rejects.toMatchObject({ code })
+      expect(adapter.requests).toEqual([])
+
+      const started = await ctx.subagents.startActivation({ ...spec, role })
+      expect((await started.result).stopReason).toBe('completed')
+      const stored = await settled(ctx, started.childId)
+      expect(stored.events.filter(event => event.type === 'model/selection')).toMatchObject([
+        { data: { provider: 'mock', model: 'mock', reasoningEffort: parentEffort } },
+      ])
+      expect(adapter.requests).toMatchObject([{ provider: 'mock', model: 'mock', reasoningEffort: parentEffort, maxTokens: 128 }])
+    },
+  )
+
+  it('refuses role requests for fork providers and attempted seeded starts', async () => {
+    const { ctx, parent, adapter } = await setup()
+    const spawn = ctx.subagents.getProvider('separate')!
+    ctx.subagents.registerProvider({
+      name: 'seed-provider', capabilities: spawn.capabilities, inheritsParentContext: false,
+      prepareContinuable: () => Promise.resolve({ seed: [] }),
+    })
+    for (const provider of ['fork', 'seed-provider']) {
+      await expect(ctx.subagents.startActivation({ ...startSpec(parent, undefined, provider), role }))
+        .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' })
+    }
+    expect(ctx.agents.list()).toEqual([parent])
+    expect(adapter.requests).toEqual([])
+  })
+
+  it('refuses a complete prompt instead of streaming without the role', async () => {
+    const { ctx, parent, adapter } = await setup()
+    parkParent(ctx, parent)
+    ctx.systemPrompt.section({ name: 'exclusive', order: 0, text: 'Replacement', complete: true })
+    await expect(ctx.subagents.startActivation({ ...startSpec(parent), role }))
+      .rejects.toMatchObject({ code: 'ROLE_PROMPT_UNAVAILABLE' })
+    expect(ctx.agents.list()).toEqual([parent])
+    expect(adapter.requests).toEqual([])
+  })
+
+  it('rejects an unaudited same-name definition even through the invocation pipeline', async () => {
+    const { ctx, parent } = await setup(['hang'])
+    const execute = vi.fn(() => Promise.resolve('must not execute'))
+    const unmarkedRead = defineTool({
+      name: 'read', description: 'Unmarked read', parameters: {},
+      output: { schema: { type: 'string' }, render: () => [] }, execute,
+    })
+    ctx.tools.register({ ...unmarkedRead, readOnly: true })
+    const started = await ctx.subagents.startActivation({ ...startSpec(parent), role })
+    const child = ctx.agents.get(started.childId)!
+    child.ctx.tools.register(unmarkedRead)
+    expect(ctx.tools.get('read', parent)?.readOnly).toBe(true)
+    expect(ctx.tools.get('read', child)).toBeUndefined()
+    const call = { type: 'tool-call' as const, id: brandString<ToolCallId>('read'), name: 'read', arguments: '{}' }
+    const input = { calls: [call], agent: child, signal: new AbortController().signal }
+    const ordinary = await ctx.tools.execute(input)
+    expect(ordinary.results[0]?.result.isError).toBe(true)
+    const alternate = await executeToolBatch(input, new ToolExecutionPipeline(ctx, { get: () => unmarkedRead }))
+    expect(alternate.results[0]?.result.content).toMatchObject([{ text: expect.stringContaining('read-only subagent') }])
+    expect(execute).not.toHaveBeenCalled()
+    await started.dispose()
+  })
+})
 
 describe('child preset start validation', () => {
   it('rejects an explicit same-as-parent preset before starting a fork', async () => {

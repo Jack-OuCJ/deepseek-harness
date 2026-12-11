@@ -159,10 +159,10 @@ function unavailableCatalogPersistence(): never {
  * mount under their shipped defaults (tool-subagent's default numeric maxDepth
  * requires `depthLimit`).
  */
-function registerCatalogSubagentProvider(ctx: Context, name: string): void {
+function registerCatalogSubagentProvider(ctx: Context, name: string, roles = false): void {
   const provider: SubagentProvider = {
     name,
-    capabilities: { agentOptions: true, agentPreset: true, outputSchema: true, depthLimit: true },
+    capabilities: { agentOptions: true, agentPreset: true, outputSchema: true, depthLimit: true, ...roles ? { role: true } : {} },
     inheritsParentContext: false,
     start: () => Promise.reject(new Error('tool-catalog provider cannot start a child')),
     // Declared so consumers configured for continuable background mode mount.
@@ -653,11 +653,11 @@ const TOOL_PACKAGES: ToolPackage[] = [
     async mount(ctx) {
       await ctx.plugin(SubagentRuntime)
       await ctx.plugin(LlmRuntime)
-      registerCatalogSubagentProvider(ctx, 'mock')
-      await ctx.plugin(ToolSubagent, { provider: 'mock', modelDiscovery: true })
+      registerCatalogSubagentProvider(ctx, 'mock', true)
+      await ctx.plugin(ToolSubagent, { provider: 'mock', modelSelection: true, modelDiscovery: true })
     },
     note:
-      'The load-time `toolName` selects the delegation name (default `subagent`); `modelSelection` adds optional route fields. `modelDiscovery` defaults off and registers shared discovery on one instance per scope. Web and Desktop presets enable spawn discovery and route fields and leave `subagent_fork` route fields disabled. The Host settings service records authorization for each new top-level Session; child Sessions inherit it. Without a recorded policy, discovery and explicit selection permit only the current parent route. Every delegation returns the child\'s name promptly; local children accept follow-ups, while external backends report their single execution automatically.',
+      'The load-time `toolName` selects the delegation name (default `subagent`); `modelSelection` adds optional route fields and enables `role` on a provider that supports it. Web and Desktop presets expose these on `subagent`, not `subagent_fork`. The Host settings service supplies enabled roles and model authorization at delegation. `list_subagent_models` lists routes for delegation without a role. Every delegation returns the child\'s name promptly; local children accept follow-ups, while external backends report their single execution automatically.',
   },
   {
     pkg: '@deepseek-ai/dsh-tool-subagent-control',

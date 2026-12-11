@@ -76,6 +76,7 @@ import type { SubagentDescendantListEntry } from './list-children.ts'
 import { subagentIdentityProjectionDefinition, subagentTimingProjectionDefinition } from './projection.ts'
 import { subagentCatalogProjectionDefinition } from './catalog.ts'
 import { ROOT_AGENT_NAME } from './names.ts'
+import { isRoleModelUnavailable } from './model-selection.ts'
 
 export type {} from './catalog.ts'
 export type {} from './projection.ts'
@@ -94,6 +95,7 @@ export type {
   SubagentMemberNames,
   SubagentProvider,
   SubagentResult,
+  SubagentRoleOverlay,
   SubagentRun,
   SubagentSendMessageOptions,
   SubagentStartRequest,
@@ -201,6 +203,16 @@ export class SubagentRuntime extends TypertRemoteService {
     maxActiveSubagents: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(8).volatile(),
   })
   static inject = ['workingDirectory', 'sessionProjections']
+
+  /**
+   * Classify live LLM failures that invalidate an optional role model binding.
+   * @param error - failure resolving the model binding.
+   * @returns true for known model, provider, or credential unavailability only.
+   */
+  static isRoleModelUnavailable(error: unknown): boolean {
+    return isRoleModelUnavailable(error)
+  }
+
   private providers = new Map<string, SubagentProvider>()
   private manager: SubagentManager | undefined
   /**
@@ -658,6 +670,13 @@ export class SubagentRuntime extends TypertRemoteService {
 
   /** Reject the first requested capability that the provider lacks. */
   private assertCapabilities(provider: SubagentProvider, request: SubagentStartRequest): void {
+    if (request.role !== undefined && (provider.capabilities.role !== true
+      || provider.prepareContinuable === undefined || provider.inheritsParentContext)) {
+      throw new SubagentError(
+        `subagent provider "${provider.name}" does not support role selection for a fresh local child`,
+        'UNSUPPORTED_CAPABILITY',
+      )
+    }
     if (request.agentPreset !== undefined && (!provider.capabilities.agentPreset || provider.inheritsParentContext)) {
       throw new SubagentError(
         `subagent provider "${provider.name}" does not support independent agent preset selection`,

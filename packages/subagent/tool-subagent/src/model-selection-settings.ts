@@ -1,4 +1,4 @@
-/** Host-owned opt-in setting for model-selectable subagent delegation. */
+/** Host-owned settings for model-selectable subagent delegation and custom roles. */
 import type { Volatile } from '@deepseek-ai/cordis'
 
 import { Context, Service } from '@deepseek-ai/cordis'
@@ -11,10 +11,11 @@ import {
   assertAllowedModelRoutes,
   type AllowedModelRoute,
 } from './model-selection.ts'
+import { SubagentRolesSchema, type SubagentRole } from './role-selection.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
-    /** User preference read for explicit child route selection and route discovery. */
+    /** User preferences for delegation routes and custom roles. */
     subagentModelSelection: SubagentModelSelectionConfig
   }
 }
@@ -27,15 +28,18 @@ export interface Config {
   allowedModels: Volatile<AllowedModelRoute[]>
   /** Route that replaces parent inheritance for children started without route fields; omission inherits the parent route. */
   defaultModel: Volatile<AllowedModelRoute | undefined>
+  /** Custom roles available independently of the model-selection switch; omission defaults to no roles. */
+  roles?: Volatile<SubagentRole[]>
 }
 
-/** Host settings owner whose current value authorizes explicit child routes and names the default child route in every Session. */
+/** Host settings owner for live custom roles, child route authorization, and the default child route. */
 export class SubagentModelSelectionConfig extends Service {
   static Config = z.object({
     enabled: z.boolean().default(false).volatile(),
     allowedModels: z.array(AllowedModelRouteSchema).default([]).volatile(),
     // Prevent Schemastery from materializing an omitted route as `{}`.
     defaultModel: (AllowedModelRouteSchema as z<AllowedModelRoute | undefined>).default(undefined).volatile(),
+    roles: SubagentRolesSchema.default([]).volatile(),
   })
 
   constructor(ctx: Context, private config: Config) {
@@ -67,6 +71,24 @@ export class SubagentModelSelectionConfig extends Service {
   defaultRoute(): AllowedModelRoute | undefined {
     const route = this.config.defaultModel.get()
     return route === undefined ? undefined : { provider: route.provider, model: route.model }
+  }
+
+  /**
+   * Read the live role list independently of the explicit-model policy.
+   * @returns Detached role definitions, including disabled roles and stale model bindings.
+   * @throws {SubagentError} `INVALID_MODEL_SELECTION_SETTINGS` when an id repeats.
+   */
+  roles(): SubagentRole[] {
+    const seen = new Set<string>()
+    return (this.config.roles?.get() ?? []).map(({ model, ...role }) => {
+      if (seen.has(role.id)) {
+        throw new SubagentError(`subagent roles repeat id "${role.id}"`, 'INVALID_MODEL_SELECTION_SETTINGS')
+      }
+      seen.add(role.id)
+      if (model == null) return role
+      const { provider, model: modelId, reasoningEffort } = model
+      return { ...role, model: { provider, model: modelId, ...reasoningEffort == null ? {} : { reasoningEffort } } }
+    })
   }
 }
 

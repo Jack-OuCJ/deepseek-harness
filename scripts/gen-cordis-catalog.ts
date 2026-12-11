@@ -918,6 +918,7 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   SubagentSelectModelRequest: 'subagent.md',
   SubagentSelectModelReceipt: 'subagent.md',
   SubagentProvider: 'subagent.md',
+  SubagentRole: 'subagent.md',
   SubagentRun: 'subagent.md',
   SubagentRuntime: 'subagent.md',
   SubagentStartRequest: 'subagent.md',

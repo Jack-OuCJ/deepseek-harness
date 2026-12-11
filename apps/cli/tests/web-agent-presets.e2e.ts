@@ -427,6 +427,46 @@ describe('the shipped Web composition', () => {
     }
   })
 
+  it('dispatches a configured read-only role through the shipped subagent tool', async () => {
+    const provider = 'role-composition-test'
+    const adapter = new MinimalCompactionAdapter()
+    vi.spyOn(adapter, 'listModels').mockResolvedValue([{ provider, id: 'review-model', name: 'Review model' }])
+    const unregister = ctx.llm.registerAdapter([provider], adapter)
+    onTestFinished(unregister)
+    const handle = await ctx.agents.create({
+      sessionId: brandString<SessionId>(`preset-role-${randomUUID()}`),
+      agentOptions: { provider, model: 'parent-model' },
+      setup: agentCtx => ctx.agentPresets.mount(agentCtx, 'standard').then(() => undefined),
+    })
+    onTestFinished(() => handle.dispose())
+    onTestFinished(() => ctx.settings.update(SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE, { roles: [] }).then(() => undefined))
+    const id = 'reviewer'
+    const instructions = 'Only report verified review findings.'
+    await ctx.settings.update(SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE, {
+      roles: [{ id, description: 'Review changes', instructions, permission: 'read-only', enabled: true,
+        model: { provider, model: 'review-model' } }],
+    })
+    const parent = handle.agent
+    const settled = Promise.withResolvers<SessionId>()
+    const off = ctx.on('subagent/end', (info) => {
+      if (info.parentSessionId === parent.id) settled.resolve(info.id)
+    })
+    onTestFinished(() => { off() })
+    const result = await executeToolFixture(ctx, {
+      agent: parent, callId: brandString<ToolCallId>('preset-role-delegation'), name: 'subagent',
+      arguments: { description: 'Review a change', prompt: 'Review this task.', role: id },
+      signal: new AbortController().signal,
+    })
+    expect(result.isError, JSON.stringify(result.content)).toBe(false)
+    const childId = await settled.promise
+    const request = adapter.requests.find(request => request.sessionId === childId)
+    expect(request?.model).toBe('review-model')
+    expect(JSON.stringify(request?.messages)).toContain(instructions)
+    expect(request?.tools?.map(tool => tool.name)).toContain('read')
+    expect(request?.tools?.map(tool => tool.name)).not.toContain('write')
+    expect(request?.tools?.map(tool => tool.name)).not.toContain('subagent')
+  })
+
   it.each(['standard', 'ptc'] as const)('retains delegation tools after repeated preset round trips ending in %s', async (target) => {
     const adapter = new MinimalCompactionAdapter()
     const unregister = ctx.llm.registerAdapter(['preset-round-trip'], adapter)

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { SettingsPathOpView } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ModelProviderGroup, SettingsPathOpView } from '@deepseek-ai/dsh-api-remotes/client'
 import { RemoteError, stubConfigForm, type StubConfigForm } from '@deepseek-ai/dsh-client-test-runtime'
 import { SubagentLimitsCardController, type SubagentLimitsSettings } from '../src/client/subagent-limits-card-controller.ts'
 import { subagentCardFace, subagentCardShell } from '../src/client/subagent-card-controller.ts'
@@ -45,11 +45,7 @@ function ctxWith(namespaces: object) {
 }
 
 function modelsApi(options: {
-  groups?: readonly {
-    id: string
-    name: string
-    models: readonly { id: string; name: string }[]
-  }[]
+  groups?: readonly ModelProviderGroup[]
   failures?: readonly { id: string; name: string; message: string }[]
   error?: string
 } = {}) {
@@ -578,6 +574,137 @@ describe('SubagentModelSelectionCardController', () => {
     host.publish({ value: { enabled: true, allowedModels: [{ provider: 'alpha', model: 'fast' }] } })
     expect(host.mutate).not.toHaveBeenCalled()
     expect(face.hooks.subagentModelSelectionCard.getSnapshot().enabled).toBe(false)
+  })
+})
+
+describe('custom role drafts', () => {
+  const role = { id: 'review', description: 'Review changes', instructions: 'Read the diff.', enabled: true, permission: 'inherit' as const }
+  const fast = { provider: 'alpha', model: 'fast' }
+  const deep = { provider: 'beta', model: 'deep' }
+  const groups: ModelProviderGroup[] = [
+    { id: 'alpha', name: 'Alpha', models: [{ id: 'fast', name: 'Fast', reasoning: { efforts: [{ id: 'low', name: 'Low' }] } }] },
+    { id: 'beta', name: 'Beta', models: [{ id: 'deep', name: 'Deep' }] },
+  ]
+
+  function ready(settings: Partial<SubagentModelSelectionSettings> = {}, ctx = modelsApi({ groups }).ctx) {
+    const host = stubConfigForm<SubagentModelSelectionSettings>()
+    host.publish({ status: 'ready', writable: true, revision: 3, value: { enabled: false, allowedModels: [fast], ...settings }, user: {} })
+    acceptWrites(host)
+    const controller = new SubagentModelSelectionCardController(host.scope, ctx)
+    const face = controller.inject()
+    return { host, controller, face, actions: face.roleActions, state: () => face.hooks.subagentModelSelectionCard.getSnapshot() }
+  }
+
+  it('saves allowlist and role changes in one fenced mutation, then only rewrites roles for a role-only edit', async () => {
+    const { host, face, state, actions } = ready()
+    await vi.waitFor(() => expect(state().roleModels).toHaveLength(2))
+    const key = actions.add()!
+    actions.edit(key, { id: role.id, description: role.description, instructions: role.instructions, permission: 'read-only' })
+    actions.toggle(key)
+    face.toggleEnabled()
+    expect(state().roleModels.map(item => item.key)).toEqual(['alpha\0fast'])
+    actions.selectModel(key, undefined)
+    actions.selectModel(key, 'beta\0deep')
+    expect(state().roles[0]?.role.model).toBeUndefined()
+    actions.selectModel(key, 'alpha\0fast')
+    actions.selectEffort(key, 'missing')
+    expect(state().roles[0]?.role.model).toEqual(fast)
+    actions.selectEffort(key, 'low')
+    actions.selectModel(key, 'alpha\0fast')
+    const saved = { ...role, enabled: false, permission: 'read-only', model: { ...fast, reasoningEffort: 'low' } }
+    face.save()
+    await vi.waitFor(() => expect(state().dirty).toBe(false))
+    expect(host.mutate).toHaveBeenCalledExactlyOnceWith([
+      { op: 'set', path: ['enabled'], value: true },
+      { op: 'set', path: ['allowedModels'], value: [fast] },
+      { op: 'set', path: ['roles'], value: [saved] },
+    ], 3)
+    expect(state().roles[0]).toMatchObject({ key, role: saved })
+
+    actions.selectEffort(key, undefined)
+    expect(state().roles[0]?.role.model).toEqual(fast)
+    actions.selectModel(key, undefined)
+    actions.selectEffort(key, 'low')
+    actions.edit(key, { id: 'reviewer' })
+    face.save()
+    await vi.waitFor(() => expect(state().dirty).toBe(false))
+    expect(host.mutate).toHaveBeenLastCalledWith([{ op: 'set', path: ['roles'], value: [
+      { ...role, id: 'reviewer', enabled: false, permission: 'read-only' },
+    ] }], 3)
+    expect(state().roles[0]?.key).toBe(key)
+
+    actions.remove(key)
+    face.save()
+    await vi.waitFor(() => expect(state().dirty).toBe(false))
+    expect(host.mutate).toHaveBeenLastCalledWith([{ op: 'set', path: ['roles'], value: [] }], 3)
+  })
+
+  it('retains excluded, disappeared, and temporarily unverified bindings with different feedback', async () => {
+    const later = deferred<never>()
+    const modelCatalog = vi.fn()
+      .mockResolvedValueOnce({ ok: true, value: { groups, failures: [] } })
+      .mockImplementationOnce(() => later.promise)
+      .mockResolvedValueOnce({ ok: true, value: {
+        groups: [groups[1]], failures: [{ id: 'alpha', name: 'Alpha', message: 'offline' }],
+      } })
+      .mockResolvedValueOnce({ ok: true, value: { groups: [], failures: [] } })
+    const roles = [{ ...role, model: { ...fast, reasoningEffort: 'old' } }, { ...role, id: 'research', model: deep }]
+    const { controller, face, state, host } = ready({ roles }, ctxWith({ session: { modelCatalog } }))
+    const status = () => state().roles.map(row => row.bindingStatus)
+    expect(status()).toEqual(['unverified', 'unverified'])
+    await vi.waitFor(() => expect(status()).toEqual(['unavailable', undefined]))
+    face.toggleEnabled()
+    expect(status()).toEqual(['unavailable', 'unavailable'])
+    face.toggleEnabled()
+    controller.refreshCatalog()
+    expect(status()).toEqual(['unverified', 'unverified'])
+    later.resolve({ ok: false, error: new RemoteError('gateway/internal', 'offline', {}) } as never)
+    await vi.waitFor(() => expect(state().catalogStatus).toBe('error'))
+    expect(status()).toEqual(['unverified', 'unverified'])
+    face.retryCatalog()
+    await vi.waitFor(() => expect(status()).toEqual(['unverified', undefined]))
+    controller.refreshCatalog()
+    await vi.waitFor(() => expect(status()).toEqual(['unavailable', 'unavailable']))
+    expect(state().roleModels).toEqual([])
+    expect(state().roles.map(row => row.role)).toEqual(roles)
+    expect(state().invalid).toBe(false)
+    face.roleActions.edit(state().roles[1]!.key, { description: 'Research changes' })
+    face.save()
+    await vi.waitFor(() => expect(state().dirty).toBe(false))
+    expect(host.scope.getSnapshot().value?.roles?.map(role => role.model)).toEqual(roles.map(role => role.model))
+  })
+
+  it('blocks invalid and stale edits and preserves valid roles when the limit is reached', async () => {
+    const roles = Array.from({ length: 31 }, (_, index) => ({ ...role, id: `review-${index}` }))
+    const { host, face, actions, state } = ready({ roles })
+    const key = actions.add()!
+    expect(actions.add()).toBeUndefined()
+    actions.edit(key, { id: 'Review', description: ' ', instructions: 'x'.repeat(16_001) })
+    expect(state().roles.at(-1)?.errors).toEqual({ id: 'format', description: true, instructions: true })
+    actions.edit(key, { id: 'review-0', description: 'x'.repeat(513), instructions: ' ' })
+    expect(state().roles.at(-1)?.errors).toEqual({ id: 'duplicate', description: true, instructions: true })
+    face.save()
+    expect(host.mutate).not.toHaveBeenCalled()
+    expect(state()).toMatchObject({ dirty: true, invalid: true, missingAllowedModel: false })
+
+    actions.edit(key, { id: `r${'x'.repeat(31)}`, description: 'x'.repeat(512), instructions: 'x'.repeat(16_000) })
+    expect(state().invalid).toBe(false)
+    host.publish({ revision: 4 })
+    expect(state().conflicted).toBe(true)
+    face.save()
+    expect(host.mutate).not.toHaveBeenCalled()
+    face.discard()
+    expect(state().roles.map(row => row.role)).toEqual(roles)
+    expect(state()).toMatchObject({ dirty: false, invalid: false, conflicted: false })
+    actions.remove(key)
+    actions.edit(key, { id: 'discarded' })
+    expect(state().dirty).toBe(false)
+
+    host.publish({ writable: false })
+    expect(actions.add()).toBeUndefined()
+    actions.edit(state().roles[0]!.key, { id: 'not-editable' })
+    actions.remove(state().roles[0]!.key)
+    expect(state().roles.map(row => row.role)).toEqual(roles)
   })
 })
 

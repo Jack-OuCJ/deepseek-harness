@@ -15,6 +15,7 @@ export interface SubagentCardFace {
   toggleModel: SubagentModelSelectionCardFace['toggleModel']
   selectDefault: SubagentModelSelectionCardFace['selectDefault']
   retryCatalog: SubagentModelSelectionCardFace['retryCatalog']
+  roleActions: SubagentModelSelectionCardFace['roleActions']
   /** Save valid drafts through their owning namespace controllers. */
   save: () => void
   /** Discard both drafts without changing persisted settings. */
@@ -61,6 +62,7 @@ export function subagentCardFace(
     toggleModel: models.toggleModel,
     selectDefault: models.selectDefault,
     retryCatalog: models.retryCatalog,
+    roleActions: models.roleActions,
     save: () => {
       const limitState = limits.hooks.subagentLimitsCard.getSnapshot()
       const modelState = models.hooks.subagentModelSelectionCard.getSnapshot()
