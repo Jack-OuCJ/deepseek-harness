@@ -5,5 +5,5 @@
 - button "Add workspace"
 - tree "Sessions":
   - treeitem "Ungrouped" [expanded]
-  - treeitem "T4 source (1) now"
-  - treeitem "T4 source 1min" [selected]
+  - treeitem "T4 source (1)"
+  - treeitem "T4 source" [selected]

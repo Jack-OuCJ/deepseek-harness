@@ -91,10 +91,10 @@ describe('web e2e: blank New Session folding quota', () => {
     expect(await sidebar.getByText('Untitled', { exact: true }).count()).toBe(10)
     // `first-batch.expected.md` records the first row the batch reveals
     // hovered — the sixth session, which takes the former Show-more button's
-    // position. Under `:hover` its trailing cell swaps the relative time for
-    // the row actions. The `showMore.click()` above reflows the list beneath a
-    // stationary pointer, so the row that ends up there follows the layout,
-    // not the scenario; hover the row the golden records instead.
+    // position. Under `:hover` its trailing cell shows the row actions. The
+    // `showMore.click()` above reflows the list beneath a stationary pointer,
+    // so the row that ends up there follows the layout, not the scenario;
+    // hover the row the golden records instead.
     await sidebar.getByRole('treeitem').nth(7).hover()
     await compareOrRefreshGolden(
       join(EXPECTED_DIR, 'first-batch.expected.md'),

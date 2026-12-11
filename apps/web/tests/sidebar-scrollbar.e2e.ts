@@ -1,5 +1,5 @@
 // Browser geometry for the sidebar scrollbar reservation and theme. Headless
-// Chromium uses overlay scrollbars, so the reserved band and `timeCoveredBy`
+// Chromium uses overlay scrollbars, so the reserved band and `trailingCoveredBy`
 // together distinguish reserved space from a bar painted over content. Its
 // computed pseudo-element style also folds in `:hover`, so the test reads that
 // declaration from the cascade.
@@ -40,12 +40,12 @@ interface ListMetrics {
   rowPaintInset: number
   clientRight: number
   borderRight: number
-  timeRight: number
+  trailingRight: number
   /**
-   * Pixels of relative time under the scrollbar, measured against the bar's
+   * Pixels of a row's trailing details under the scrollbar, measured against the bar's
    * width because an overlay scrollbar does not move the client edge.
    */
-  timeCoveredBy: number
+  trailingCoveredBy: number
 }
 
 /**
@@ -58,8 +58,8 @@ function measureList(page: Page): Promise<ListMetrics> {
   return page.evaluate(() => {
     const list = document.querySelector<HTMLElement>('[data-sidebar-list-area]')
     if (list === null) throw new Error('sidebar session list not in the DOM')
-    const time = list.querySelector<HTMLElement>('[class*="time"]')
-    if (time === null) throw new Error('no row relative-time element in the sidebar list')
+    const trailing = list.querySelector<HTMLElement>('[class*="rowResting"]')
+    if (trailing === null) throw new Error('no row trailing-details element in the sidebar list')
     const row = list.querySelector<HTMLElement>('[role="treeitem"]')
     if (row === null) throw new Error('no row in the sidebar list')
     // Use one probe per variable because computed style declarations are live;
@@ -112,7 +112,7 @@ function measureList(page: Page): Promise<ListMetrics> {
       rowPaintInset: sidebarEdge - row.getBoundingClientRect().right + Number.parseFloat(getComputedStyle(row).borderRightWidth),
       clientRight: listRect.left + list.clientWidth,
       borderRight: listRect.right,
-      timeRight: time.getBoundingClientRect().right,
+      trailingRight: trailing.getBoundingClientRect().right,
       // The bar is drawn in the rightmost `barWidth` of the border box, whether
       // or not that space was reserved. Its width comes from the sheet where the
       // sheet applies, and from the UA's own overlay bar otherwise — 15px is
@@ -120,7 +120,7 @@ function measureList(page: Page): Promise<ListMetrics> {
       // UA width as the fallback is what keeps the assertion
       // honest: assuming 0 there would report no occlusion precisely in the
       // state that has it.
-      timeCoveredBy: Math.max(0, time.getBoundingClientRect().right - (listRect.right - barWidth)),
+      trailingCoveredBy: Math.max(0, trailing.getBoundingClientRect().right - (listRect.right - barWidth)),
     }
   })
 }
@@ -198,8 +198,8 @@ function renderGeometry(light: PaletteMetrics, dark: PaletteMetrics): string {
     `- scrollbar inset from the sidebar edge: ${String(metrics.scrollbarEdgeOffset)}px`,
     `- row hitbox inset from the sidebar edge: ${String(metrics.rowEdgeInset)}px`,
     `- row background inset from the sidebar edge: ${String(metrics.rowPaintInset)}px`,
-    `- relative time covered by the bar: ${String(metrics.timeCoveredBy)}px`,
-    `- relative time ends inside the content area: ${String(metrics.timeRight <= metrics.clientRight)}`,
+    `- row trailing details covered by the bar: ${String(metrics.trailingCoveredBy)}px`,
+    `- row trailing details end inside the content area: ${String(metrics.trailingRight <= metrics.clientRight)}`,
     `- content area ends before the border box: ${String(metrics.clientRight < metrics.borderRight)}`,
     '',
   ]
@@ -423,8 +423,8 @@ describe('web e2e: sidebar session list scrollbar (reserved gutter / themed thum
     expect(metrics.rowEdgeInset).toBe(8)
     expect(metrics.rowPaintInset).toBe(11)
     // Measure against the bar because overlay scrollbars do not move the client edge.
-    expect(metrics.timeCoveredBy).toBe(0)
-    expect(metrics.timeRight).toBeLessThanOrEqual(metrics.clientRight)
+    expect(metrics.trailingCoveredBy).toBe(0)
+    expect(metrics.trailingRight).toBeLessThanOrEqual(metrics.clientRight)
     expect(metrics.clientRight).toBeLessThan(metrics.borderRight)
     expect(tripwire.pageErrors).toEqual([])
   }, 60_000)
@@ -443,7 +443,7 @@ describe('web e2e: sidebar session list scrollbar (reserved gutter / themed thum
     const quiet = await measureList(page)
     expect(quiet.gutter).toBe('stable')
     expect(quiet.band).toBeGreaterThan(0)
-    expect(quiet.timeCoveredBy).toBe(0)
+    expect(quiet.trailingCoveredBy).toBe(0)
     // Scrolling without a pointer — what a keyboard or a touch drag does —
     // leaves the column quiet. This is the one deliberate loss, and
     // it is pinned here rather than only described, so making a scroll

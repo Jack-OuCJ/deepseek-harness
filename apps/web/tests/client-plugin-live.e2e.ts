@@ -90,19 +90,15 @@ it('keeps ordered legacy Session menu rows before Archive and removes them with 
     const trigger = row.getByRole('button', { name: `Session actions for ${SESSION_TITLE}` })
 
     const trailing = row.locator('[data-session-trailing]')
-    const observations: { stage: string; icons: string[]; time: boolean; pinned: boolean; actions: boolean }[] = []
-    const observe = async (stage: string, iconsVisible: boolean, actionsVisible: boolean, target = row,
-      timeVisible = iconsVisible): Promise<void> => {
+    const observations: { stage: string; icons: string[]; pinned: boolean; actions: boolean }[] = []
+    const observe = async (stage: string, iconsVisible: boolean, actionsVisible: boolean, target = row): Promise<void> => {
       const icons = target.locator('[data-session-trailing]')
       const actions = target.getByRole('button', { name: `Session actions for ${SESSION_TITLE}` })
-      const time = target.locator('[class*="time"]')
       await expect.poll(() => icons.first().isVisible()).toBe(iconsVisible)
-      await expect.poll(() => time.isVisible()).toBe(timeVisible)
       await expect.poll(() => actions.isVisible()).toBe(actionsVisible)
       observations.push({
         stage,
         icons: await icons.filter({ visible: true }).evaluateAll(elements => elements.map(element => element.getAttribute('aria-label')!)),
-        time: await time.isVisible(),
         pinned: await target.getByRole('img', { name: 'Pinned', exact: true }).isVisible(),
         actions: await actions.isVisible(),
       })
@@ -112,6 +108,7 @@ it('keeps ordered legacy Session menu rows before Archive and removes them with 
       .toEqual([sessionId, sessionId])
     await page.mouse.move(0, 0)
     await observe('resting', true, false)
+    expect(await row.locator('[class*="time"]').count()).toBe(0)
     await page.emulateMedia({ colorScheme: 'dark' })
     await expect.poll(() => page.locator('body').evaluate(element => element.hasAttribute('data-ds-dark-theme'))).toBe(true)
     await observe('dark', true, false)
@@ -186,18 +183,18 @@ it('keeps ordered legacy Session menu rows before Archive and removes them with 
       const touchTrigger = touchRow.getByRole('button', { name: `Session actions for ${SESSION_TITLE}` })
       await touchTrigger.waitFor()
       expect(await touchPage.evaluate(() => matchMedia('(hover: hover)').matches)).toBe(false)
-      await observe('touch', true, true, touchRow, false)
+      await observe('touch', true, true, touchRow)
       expect(await touchRow.getByRole('button', { name: 'Archive session', exact: true }).isVisible()).toBe(false)
       expect(await touchRow.getByRole('button', { name: 'Pin session', exact: true }).isVisible()).toBe(false)
       await touchTrigger.tap()
       await touchPage.getByRole('menu').waitFor()
-      await observe('touch-menu-open', true, true, touchRow, false)
+      await observe('touch-menu-open', true, true, touchRow)
       await touchPage.keyboard.press('Escape')
-      await observe('touch-menu-closed', true, true, touchRow, false)
+      await observe('touch-menu-closed', true, true, touchRow)
       await touchTrigger.tap()
       await touchPage.getByRole('menuitem', { name: 'Pin session', exact: true }).tap()
       await touchRow.getByRole('button', { name: 'Unpin session', exact: true }).waitFor()
-      await observe('touch-pinned', true, true, touchRow, false)
+      await observe('touch-pinned', true, true, touchRow)
       const touchBounds = await touchRow.evaluate((element) => {
         const title = element.querySelector('[class*="title"]')!.getBoundingClientRect()
         const resting = element.querySelector('[class*="rowResting"]')!.getBoundingClientRect()
@@ -221,7 +218,7 @@ it('keeps ordered legacy Session menu rows before Archive and removes them with 
       expect(await row.evaluate(element => element === document.activeElement)).toBe(true)
       await observe('clicked-archived-row', true, false)
       await scaffold.ctx.workspaceRegistry.unarchiveSession(sessionId)
-      await observe('touch-unarchived', true, true, touchRow, false)
+      await observe('touch-unarchived', true, true, touchRow)
       expect(touchConsole.pageErrors).toEqual([])
     } finally {
       await touchPage.close()
