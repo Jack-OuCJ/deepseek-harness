@@ -90,7 +90,7 @@ For Claude, select the native permission mode explicitly in `launchArgs` and ret
 
 The [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-experimental-subagent-oar) owns accepted fields and validation. A child that needs an API credential from an environment variable must receive it through `env`; native account files remain available through the native runtime's settings.
 
-OAR's pinned default registry includes `antigravity`, `claude`, `codex`, `grok`, `kimi`, `opencode`, and `pi`. Provider configuration accepts every registered runtime id. Codex and Claude have native e2e coverage. Other runtimes need an explicit provider and tool mapping and remain unverified.
+OAR's pinned default registry includes `antigravity`, `claude`, `codex`, `grok`, `kimi`, `opencode`, and `pi`. Provider configuration accepts every registered runtime id. Runtimes outside the composition example need an explicit provider and tool mapping. The embedded Pi SDK runs in the Host through OAR.
 
 -----
 
@@ -156,7 +156,7 @@ Provider results append through the shared subagent service. The [consumer](../t
 
 <a id="known-limitations-and-deferred-work"></a>
 
-- **Experimental runtime coverage:** only Codex and Claude Code have native e2e coverage. Other registered runtimes can be selected but have not been validated by DSH.
+- **Experimental runtime coverage:** Codex and Claude Code have native CLI e2e coverage. The packed-provider test exercises Pi against a local model fixture. DSH has yet to validate the other runtimes.
 - **Native setup:** this provider does not install, authenticate, or upgrade native agents. Missing executables and native configuration failures surface when delegation starts.
 - **Unattended permissions:** native permission modes apply without a DSH approval UI. Claude needs a CLI version that supports `--permission-prompts none`; the provider does not expose a tool-restriction feature. OAR records unexpected Codex approval or user-input requests without answering them. If the runtime waits, cancel the task or configure `timeoutMs`.
 - **Startup cancellation:** OAR does not expose immediate cancellation while a session is opening. Cancellation waits for that operation and disposes a late session; an explicitly configured `timeoutMs` starts only after opening succeeds.

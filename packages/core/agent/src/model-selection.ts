@@ -6,7 +6,7 @@ import type { Model, AgentOptions, PreStepDecision } from './runtime-types.ts'
 import type { ModelSelection } from './types.ts'
 import { boundContextSummary, createUserMessage, type ContextFormed } from '@deepseek-ai/dsh-llm'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm/types'
+import type { ModelSpeed, ReasoningEffortId } from '@deepseek-ai/dsh-llm/types'
 import type { Session, EpochHeader } from '@deepseek-ai/dsh-session'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import { z } from 'zod'
@@ -21,6 +21,8 @@ export interface ModelSelectionProjectionState {
   readonly lastUsed: ModelSelection | null
   /** Later recorded selection not yet used by a matching model request. */
   readonly pending: ModelSelection | null
+  /** Saved speed preference independent of the model and the effective request speed. */
+  readonly speed?: ModelSpeed
 }
 
 /**
@@ -60,6 +62,8 @@ function selectionOfHeader({ config, adapterDefaults }: EpochHeader): ModelSelec
   return toSelection(config.provider, config.model, adapterDefaults?.reasoningEffort === true ? undefined : config.reasoningEffort)
 }
 
+const speedSchema = z.enum(['standard', 'fast', 'ultrafast'])
+
 const selectionSchema = z.object({
   provider: z.string().min(1),
   model: z.string().min(1),
@@ -72,21 +76,29 @@ const selectionSchema = z.object({
  */
 export const modelSelectionProjectionDefinition: Required<ProjectionDefinition<'modelSelection', ModelSelectionProjectionState>> = {
   key: 'modelSelection',
-  stateVersion: 3,
-  stateSchema: z.object({ lastUsed: selectionSchema, pending: selectionSchema }),
+  stateVersion: 4,
+  stateSchema: z.object({ lastUsed: selectionSchema, pending: selectionSchema, speed: speedSchema.exactOptional() }),
   init: () => ({ lastUsed: null, pending: null }),
   apply: (state, event) => {
     if (event.type === 'model/selection') {
-      return sameModelSelection(state.pending, event.data) ? state : { ...state, pending: event.data }
+      const { speed, ...pending } = event.data
+      const savedSpeed = speed === undefined ? state.speed : speedSchema.parse(speed)
+      return sameModelSelection(state.pending, pending) && savedSpeed === state.speed
+        ? state
+        : { ...state, pending, ...savedSpeed === undefined ? {} : { speed: savedSpeed } }
     }
     if (event.type !== 'request/header') return state
     const lastUsed = selectionOfHeader(event.data.header)
     const pending = sameModelSelection(state.pending, lastUsed) ? null : state.pending
-    return sameModelSelection(state.lastUsed, lastUsed) && pending === state.pending ? state : { lastUsed, pending }
+    return sameModelSelection(state.lastUsed, lastUsed) && pending === state.pending ? state : { ...state, lastUsed, pending }
   },
   wire: {
-    viewSchema: z.object({ lastUsed: selectionSchema, next: selectionSchema }),
-    view: state => ({ lastUsed: state.lastUsed, next: state.pending ?? state.lastUsed }),
+    viewSchema: z.object({ lastUsed: selectionSchema, next: selectionSchema, speed: speedSchema.exactOptional() }),
+    view: state => ({
+      lastUsed: state.lastUsed,
+      next: state.pending ?? state.lastUsed,
+      ...state.speed === undefined ? {} : { speed: state.speed },
+    }),
   },
 }
 
@@ -104,20 +116,21 @@ export class AgentModel implements Model {
   ) {}
 
   current(): Readonly<ModelSelection> | undefined {
-    const recorded = this.recordedSelection()
-    if (recorded !== null) return { ...recorded }
+    const { pending, lastUsed, speed } = this.readState()
+    const recorded = pending ?? lastUsed
+    if (recorded !== null) return { ...recorded, ...speed === undefined ? {} : { speed } }
     const { provider, model, reasoningEffort } = this.options
     return provider && model ? toSelection(provider, model, reasoningEffort) : undefined
   }
 
   select(selection: Readonly<ModelSelection>): void {
-    if (sameModelSelection(this.recordedSelection(), selection)) return
-    this.session.append('model/selection', toSelection(selection.provider, selection.model, selection.reasoningEffort))
-  }
-
-  private recordedSelection(): ModelSelection | null {
-    const state = this.readState()
-    return state.pending ?? state.lastUsed
+    const { pending, lastUsed, speed } = this.readState()
+    if (sameModelSelection(pending ?? lastUsed, selection)
+      && (selection.speed === undefined || selection.speed === speed)) return
+    this.session.append('model/selection', {
+      ...toSelection(selection.provider, selection.model, selection.reasoningEffort),
+      ...selection.speed === undefined ? {} : { speed: selection.speed },
+    })
   }
 }
 

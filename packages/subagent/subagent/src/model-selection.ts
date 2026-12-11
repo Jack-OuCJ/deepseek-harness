@@ -38,7 +38,7 @@ export function restorationOptions(
 ): AgentOptions {
   const { agentProvider: provider, agentModel: model, agentReasoningEffort: reasoningEffort } = descriptor
   if (recorded == null && (!provider || !model)) {
-    if (selecting !== undefined) return { ...selecting }
+    if (selecting !== undefined && selecting.speed === undefined) return { ...selecting }
     throw new SubagentError(
       'subagent has no complete saved model selection and cannot be resumed; select its model or create a new child',
       'NOT_RESUMABLE',

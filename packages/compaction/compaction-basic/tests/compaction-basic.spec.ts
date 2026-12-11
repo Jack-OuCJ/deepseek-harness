@@ -25,6 +25,7 @@ import type {
   LlmCallConfig,
   LlmResolvedModelInfo,
   Message,
+  ModelSpeed,
   StreamChunk,
   TokenUsage,
 } from '@deepseek-ai/dsh-llm'
@@ -94,11 +95,17 @@ function createContext(contextWindow = 1_000): Context {
   return ctx
 }
 
-function agent(session: Session, model?: string): Agent {
-  return {
+function agent(session: Session, model?: string, speed?: ModelSpeed): Agent {
+  const route = model === undefined ? undefined : { provider: model, model }
+  const fixture: Pick<Agent, 'session' | 'options' | 'model'> = {
     session,
-    options: model === undefined ? {} : { provider: model, model },
-  } as Agent
+    options: route ?? {},
+    model: {
+      current: () => route === undefined ? undefined : { ...route, ...speed === undefined ? {} : { speed } },
+      select: () => { throw new Error('fixture does not change model selection') },
+    },
+  }
+  return fixture as Agent
 }
 
 /** Flatten every text fragment the summarizer received across all messages. */
@@ -1362,12 +1369,20 @@ class ScriptedAdapter extends LlmAdapter {
   constructor(
     private readonly blocks: readonly ContentBlock[],
     private readonly finish: (StreamChunk & { type: 'finish' })['reason'] = { kind: 'stop' },
+    private readonly speeds?: readonly ModelSpeed[],
   ) {
     super()
   }
 
+  override async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+    return {
+      ...await super.resolveModel(provider, model),
+      ...this.speeds === undefined ? {} : { speeds: this.speeds },
+    }
+  }
+
   override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
-    this.lastOptions = options
+    this.lastOptions = { ...options }
     for (const [index, block] of this.blocks.entries()) {
       yield { type: 'block-start', index, blockType: block.type }
       if (block.type === 'text') {
@@ -1684,27 +1699,61 @@ describe('default one-shot summarizer', () => {
     expect(ctx.get('compaction')).toBeUndefined()
   })
 
-  it('records the model actually dispatched after one-shot stream routing', async () => {
+  it.each<{ speeds?: readonly ModelSpeed[]; effective?: ModelSpeed }>([
+    { speeds: ['standard', 'fast', 'ultrafast'], effective: 'ultrafast' },
+    { speeds: ['standard', 'fast'], effective: 'standard' },
+    {},
+  ])('records the summary model and speed after stream routing to capabilities $speeds', async ({ speeds, effective }) => {
     const { ctx, compact } = await summarizerHarness([{ type: 'text', text: 'unused' }])
-    const routedAdapter = new ScriptedAdapter([{ type: 'text', text: 'routed summary' }])
+    const routedAdapter = new ScriptedAdapter([{ type: 'text', text: 'routed summary' }], undefined, speeds)
     ctx.llm.registerAdapter(['routed-summary-provider'], routedAdapter)
-    ctx.on('llm/stream', (options, next) => {
+    ctx.on('llm/stream', async function* (options, next) {
+      const { provider, model } = options
       options.provider = 'routed-summary-provider'
       options.model = 'routed-summary-model'
-      return next()
+      try {
+        yield * next()
+      } finally {
+        options.provider = provider
+        options.model = model
+      }
     })
 
     const session = conversation(3, 'large history '.repeat(500))
     const nodes = session.surface.nodes
-    await compact.compactRegion(nodes[0]!, nodes[3]!, agent(session, MODEL), SIGNAL)
-    expect(session.snapshotEvents().findLast(event => event.type === 'compaction/summary')?.data).toMatchObject({
+    await compact.compactRegion(nodes[0]!, nodes[3]!, agent(session, MODEL, 'ultrafast'), SIGNAL)
+    expect(routedAdapter.lastOptions).toMatchObject({
+      provider: 'routed-summary-provider',
+      model: 'routed-summary-model',
+    })
+    const recorded = session.snapshotEvents().findLast(event => event.type === 'compaction/summary')?.data
+    expect(recorded).toMatchObject({
       summary: [{ type: 'text', text: 'routed summary' }],
       llmStreamCall: true,
       provider: 'routed-summary-provider',
       model: 'routed-summary-model',
     })
-    expect(routedAdapter.lastOptions?.provider).toBe('routed-summary-provider')
-    expect(routedAdapter.lastOptions?.model).toBe('routed-summary-model')
+    for (const request of [routedAdapter.lastOptions, recorded]) {
+      if (effective === undefined) expect(request).not.toHaveProperty('speed')
+      else expect(request).toHaveProperty('speed', effective)
+    }
+  })
+
+  it('omits the speed in the summary record when middleware supplies the response', async () => {
+    const { ctx, compact, adapter } = await summarizerHarness([{ type: 'text', text: 'unused' }])
+    ctx.on('llm/stream', async function* () {
+      yield { type: 'text-delta', index: 0, text: 'middleware summary' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    })
+
+    const session = conversation(3, 'large history '.repeat(500))
+    const nodes = session.surface.nodes
+    await compact.compactRegion(nodes[0]!, nodes[3]!, agent(session, MODEL, 'ultrafast'), SIGNAL)
+
+    expect(adapter.lastOptions).toBeUndefined()
+    const recorded = session.snapshotEvents().findLast(event => event.type === 'compaction/summary')?.data
+    expect(recorded).toMatchObject({ summary: [{ type: 'text', text: 'middleware summary' }] })
+    expect(recorded).not.toHaveProperty('speed')
   })
 
   it('fails clearly when no complete summarization target can be resolved', async () => {

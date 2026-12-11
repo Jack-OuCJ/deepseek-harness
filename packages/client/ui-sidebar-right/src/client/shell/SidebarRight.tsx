@@ -6,13 +6,8 @@
  * retains its track in fullscreen, preserving the conversation width. Below
  * 768px fullscreen is derived from viewport width, without changing manual mode.
  *
- * Docked content stays mounted while collapsed, translated off the frame's right
- * edge, so opening and closing are one gesture in both presentations: a slide
- * from and to that edge. An item mounted by the opening, such as the first tab
- * of an empty column, starts at that edge, so it joins the slide. Normal
- * presentation moves the frame's tracks with the panel. A fullscreen opening
- * reserves its underlying track only after the panel covers the frame, without
- * animating those hidden columns.
+ * Docked content stays mounted but hidden while collapsed. Both presentations
+ * update visibility and the frame's tracks before paint, without a transition.
  *
  * The panel has no header of its own: its two controls — presentation switch
  * and collapse — ride the docking kit's chrome seat at the end of the top-right
@@ -29,8 +24,8 @@
  * signal, actions — is read through the slot-owned useTabInfo hook. The Tab
  * domain follows each session's store commits, including sessions off screen.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties, RefObject, ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import type { ContextMenuTarget } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
 import { IconPanelLeftOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -311,10 +306,11 @@ function PanelChrome({ sessionId, fullscreen, actions, t, shortcuts, toggleFulls
 
 /**
  * The panel: the docked surface with the two controls in its top-right strip,
- * anchored to the frame's right edge and slid off it while collapsed.
+ * anchored to the frame's right edge and hidden while collapsed.
  */
-function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<HTMLDivElement | null> }): ReactNode {
-  const { sessionId, surface, actions, t, openTab, width, reportRoom, fullscreen, panelRef } = panel
+function SidebarPanel(panel: PanelProps & { width: number }): ReactNode {
+  const { sessionId, surface, actions, t, openTab, width, reportRoom, fullscreen } = panel
+  const panelRef = useRef<HTMLDivElement | null>(null)
   const { expanded } = surface.layout
   const types = panel.useTabTypes(value => value)
   const flash = panel.useFlash(value => value)
@@ -327,31 +323,18 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
     if (flash === undefined || flash.serial === played.current) return undefined
     played.current = flash.serial
     return panel.active ? flashPane(panelRef.current, flash) : undefined
-  }, [flash, panel.active, panelRef])
-  // True from the render that opens the on-screen panel until a transition in
-  // it ends, the panel closes, or it leaves the screen, which cancels the
-  // slide; the stylesheet starts items mounted meanwhile at the closed position.
-  const [opened, setOpened] = useState(expanded)
-  const [opening, setOpening] = useState(false)
-  if (opened !== expanded) {
-    setOpened(expanded)
-    setOpening(expanded && panel.active)
-  } else if (opening && !panel.active) {
-    setOpening(false)
-  }
+  }, [flash, panel.active])
   return (
     <div
       ref={panelRef}
       className={css.panel}
       // Fullscreen is 1px wider than the viewport: the first column's divider,
       // which separates the panel from the conversation, sits past the window's
-      // left edge where the frame clips it, and slides into view with the panel.
+      // left edge where the frame clips it.
       style={{ '--dsh-sidebar-right-panel-width': fullscreen ? 'calc(100vw + 1px)' : `${width}px` } as CSSProperties}
       data-sidebar-right-session={sessionId}
       data-sidebar-right-panel={fullscreen ? 'fullscreen' : 'push'}
       data-sidebar-right-open={expanded || undefined}
-      data-sidebar-right-opening={opening || undefined}
-      onTransitionEnd={opening ? () => { setOpening(false) } : undefined}
       // Dockkit hides individual docked hosts; floating descendants remain accessible.
       aria-hidden={(!expanded && surface.layout.floats.length === 0) || undefined}
     >
@@ -403,7 +386,6 @@ export function RightbarSeat({
   const shown = active && surface !== undefined && surface.layout.expanded
   const autoFullscreen = viewportWidth < 768
   const fullscreen = autoFullscreen || surface?.layout.mode === 'fullscreen'
-  const panelRef = useRef<HTMLDivElement | null>(null)
   // A reading never re-renders anything: the service applies it when it splits.
   const reportRoom = useCallback((fits: ReadonlyMap<PaneId, HalvesFit>): void => {
     measureRoom(paneId => fits.get(paneId)?.row !== false)
@@ -421,32 +403,9 @@ export function RightbarSeat({
   // Read only when the fullscreen command runs, after this commit has settled.
   useLayoutEffect(() => { reportAutoFullscreen(autoFullscreen) }, [reportAutoFullscreen, autoFullscreen])
 
-  // The open/close slide needs no pulse of its own: the shell's window drag
-  // watcher (ui-web) measures the marked rows every frame the surface moves and
-  // sets the recall mark itself (electron#32341).
-
-  // Fullscreen leaves the previous column report in force until its own slide
-  // completes. Normal presentation and zero-duration transitions report before paint.
+  // The frame reserves or releases the track in the same paint as the panel.
   useLayoutEffect(() => {
-    if (!active) return
-    let disposed = false
-    const reportWhenCovered = (): void => {
-      if (disposed) return
-      // A shown panel renders unconditionally and attaches its ref before this effect.
-      const entering = shown && fullscreen
-        ? (panelRef.current as HTMLDivElement).getAnimations({ subtree: true }).filter(animation =>
-          'transitionProperty' in animation && animation.transitionProperty === 'transform'
-          && animation.playState !== 'finished' && animation.playState !== 'idle')
-        : []
-      if (entering.length === 0) {
-        syncPresentation({ shown, track, fullscreen })
-        return
-      }
-      // Cancellation can replace the transition or remove it for reduced motion.
-      void Promise.allSettled(entering.map(animation => animation.finished)).then(reportWhenCovered)
-    }
-    reportWhenCovered()
-    return () => { disposed = true }
+    if (active) syncPresentation({ shown, track, fullscreen })
   }, [sessionId, shown, track, fullscreen, syncPresentation, active])
   // Leaving is part of that report: a seat that unmounts with its session must
   // hand the track back rather than leave one sized for a surface nobody draws.
@@ -464,5 +423,5 @@ export function RightbarSeat({
     useStore, useFlash, occurrence,
     fullscreen, autoFullscreen, reportRoom, active, retainTab, shortcuts, splitPane, toggleFullscreen,
   }
-  return <SidebarPanel {...panel} width={width} panelRef={panelRef} />
+  return <SidebarPanel {...panel} width={width} />
 }

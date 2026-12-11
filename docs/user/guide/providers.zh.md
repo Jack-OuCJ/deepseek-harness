@@ -24,6 +24,12 @@
 
 可编辑的密钥草稿非空时，输入框内显示眼睛按钮。选择**显示密钥**检查当前输入，选择**隐藏密钥**重新遮住输入。修改输入或恢复为只读文字后会重新遮住密钥。原生密码框不提供剪切；可选中草稿后按 Backspace 清空，或显示明文后再剪切。已保存凭据仍保持只写。
 
+### 登录 Codex
+
+添加或编辑 `openai-codex`，选择**使用 ChatGPT 登录**，再选择登录方式并按提示操作。如果浏览器无法完成回调，把授权码或回调地址粘贴到 DSH 的提示框。卡片显示**已登录**后，点**保存**提交模型改动或添加提供商。**取消登录**会停止当前尝试，但不会修改模型草稿。
+
+`openai-codex` 旁的绿点表示 DSH 已保存 ChatGPT 凭据。切换账号或在订阅变化后重新授权时，编辑提供商，选择**已登录**旁的**退出登录**，再重新登录。退出只移除 DSH 保存的凭据，不修改模型设置，也不会退出浏览器中的 ChatGPT 账号。
+
 ## 添加自定义模型 API
 
 对于中转站、公司网关、自建服务器或已安装目录中不存在的提供商，把卡片切换到**自定义模型 API**。提供小写 Provider ID、基础 URL、API 协议、凭据和至少一个模型。**API 协议**必须选网关实际使用的那一种，选择框提供四种：OpenAI Chat Completions、OpenAI Responses、Anthropic Messages 和 Gemini API，在当前 profile 的 `cordis.patch.yml` 中分别存为 `openai-completions`、`openai-responses`、`anthropic-messages` 和 `google-generative-ai`。Gemini API 的基础 URL 包含 API 版本，例如 `https://gateway.example/v1beta`。一个提供商只使用一种协议，网关同时提供两种时需要建两个提供商。

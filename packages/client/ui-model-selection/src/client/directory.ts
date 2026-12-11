@@ -96,8 +96,8 @@ export class ModelDirectory {
 
   /**
    * Select the complete provider/model/reasoning selection. Projection updates
-   * carry the saved choice; failures surface on the store
-   * and return with the operation so each entry can present its own failure.
+   * carry the saved choice. Model and effort failures also surface on the store.
+   * The speed pane localizes failures using the returned result.
    * @param selection - provider, provider-owned model id, and optional adapter-owned effort.
    * @returns the selection outcome, including the original Remote failure.
    */
@@ -116,7 +116,7 @@ export class ModelDirectory {
       this.store.update((s) => {
         s.status = 'error'
         s.pending = null
-        s.error = `${result.error.code}: ${result.error.message}`
+        s.error = selection.speed === undefined ? `${result.error.code}: ${result.error.message}` : null
       })
       return result
     }

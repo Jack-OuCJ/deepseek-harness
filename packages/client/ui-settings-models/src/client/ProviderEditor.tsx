@@ -49,6 +49,8 @@ import type { ModelsOperations } from './operations.ts'
 import type { SettingsSchemaOperations } from './schema-operations.ts'
 import type { en } from './locales.ts'
 import { ApiKeyInput } from './ApiKeyInput.tsx'
+import { CodexSignInField } from './CodexSignInField.tsx'
+import type { CodexAuthorizationControls } from './codex-authorization.ts'
 import { RetryPolicyEditor, retryPolicyDefaults, retryPolicyFailure } from './RetryPolicyEditor.tsx'
 import styles from './ModelsSection.module.css'
 
@@ -92,6 +94,8 @@ export interface ProviderEditorProps {
   baseURLEnv?: readonly string[]
   /** Authentication the route performs when its profile names no credential reference; absent when the adapter reports none. */
   nativeAuth?: LlmNativeAuth
+  /** Native Codex authorization controls, if this is a Codex provider editor. */
+  codexAuthorization?: CodexAuthorizationControls
   /** Redacted state of the profile's named credential reference, from the page snapshot. */
   credential?: CredentialInfo
   /** Redacted checks for the profile's named reference or the provider's native variables. */
@@ -496,7 +500,7 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
     return (
       <>
         {keylessNativeAuth
-          ? null
+          ? props.codexAuthorization === undefined ? null : <CodexSignInField controls={props.codexAuthorization} t={t} />
           : <div className={styles['field']}>
             <span className={styles['fieldLabel']}>
               {t('keyInput')}

@@ -3,7 +3,7 @@
 // this scenario proves the surface is in the product's own composition.
 //
 // The frame owns the right column as a track; the Sidebar anchors its panel to
-// the column's edge and slides it in and out. Which of the two presentations
+// the column's edge and switches visibility in place. Which of the two presentations
 // draws the panel is a recorded, reversible choice, so this file asserts against
 // the frame's track as much as against the panel itself. The way back in while
 // collapsed is not in the column at all: it is one button in the conversation
@@ -88,30 +88,6 @@ async function pointIn(locator: Locator, fx: number, fy: number): Promise<{ x: n
 /** Select panes by CSS column; retained tab hosts keep their independent DOM order. */
 function paneAt(column: Locator, index: number): Locator {
   return column.locator(`[data-dockkit-pane][data-dockkit-column="${index}"]`)
-}
-
-/** Pause a docked host's next real transform transition at its midpoint. */
-async function holdPanelSlide(panel: Locator) {
-  return await panel.evaluateHandle((node) => {
-    const controller = new AbortController()
-    const state = { animation: null as Animation | null, columnsAtStart: '', dispose: () => { controller.abort() } }
-    node.addEventListener('transitionrun', (event) => {
-      const target = event.target
-      if (!(target instanceof Element) || !target.matches('[data-dockkit-host="dock"]')
-        || (event as TransitionEvent).propertyName !== 'transform') return
-      const frame = node.closest('[style*="grid-template-columns"]')
-      if (frame === null) throw new Error('panel frame is unavailable')
-      state.columnsAtStart = getComputedStyle(frame).gridTemplateColumns
-      const slide = target.getAnimations().find(animation =>
-        'transitionProperty' in animation && animation.transitionProperty === 'transform')
-      if (slide === undefined || slide.effect === null) throw new Error('panel transform transition is unavailable')
-      slide.pause()
-      slide.currentTime = Number(slide.effect.getComputedTiming().endTime) / 2
-      state.animation = slide
-      controller.abort()
-    }, { signal: controller.signal })
-    return state
-  })
 }
 
 /** The conversation header's expand control, visible only while collapsed. */
@@ -253,20 +229,6 @@ async function width(locator: Locator): Promise<number> {
     await locator.page().waitForTimeout(50)
   }
   throw new Error(`width never settled (last ${last}px)`)
-}
-
-/**
- * Wait until no docked host in the column is sliding.
- *
- * A host shown while the panel marks its opening starts past the right edge and
- * slides in. An opening slide cut short leaves that mark in place, so a tab
- * opened later can still slide in (#9244); chip coordinates are only valid once
- * no host's transform transition is running.
- */
-async function dockAtRest(column: Locator): Promise<void> {
-  await expect.poll(() => column.evaluate(node => node.getAnimations({ subtree: true }).filter(animation =>
-    'transitionProperty' in animation && animation.transitionProperty === 'transform'
-    && animation.playState === 'running').length)).toBe(0)
 }
 
 describe('web e2e: shipped right Sidebar', () => {
@@ -577,7 +539,7 @@ describe('web e2e: shipped right Sidebar', () => {
       expect(tripwire.warnings).toEqual([])
     })
 
-    it('keeps the conversation still during fullscreen entry and installs the hidden track without animation', async () => {
+    it('switches docked content and frame tracks together without transitions', async () => {
       onTestFailed(() => saveFailureShot(page, 'screenshots/0907-sidebar-rules/sidebar-right-fullscreen-entry'))
       mkdirSync(SHOT_DIR, { recursive: true })
       const column = await resetSidebar(page)
@@ -585,90 +547,41 @@ describe('web e2e: shipped right Sidebar', () => {
       const panel = column.locator('[data-sidebar-right-panel]')
       const viewport = page.viewportSize()
       if (viewport === null) throw new Error('expected a fixed viewport')
-      const geometry = () => frame.evaluate(node => ({
-        columns: getComputedStyle(node).gridTemplateColumns,
-        transition: getComputedStyle(node).transitionProperty,
-        handles: [...node.querySelectorAll('[data-side="sidebar"], [data-side="rightbar"]')]
-          .map(handle => getComputedStyle(handle).transitionProperty),
-        animatingGrid: node.getAnimations().some(animation =>
-          'transitionProperty' in animation && animation.transitionProperty === 'grid-template-columns'
-          && animation.playState !== 'finished' && animation.playState !== 'idle'),
-      }))
-      await frame.evaluate(async (node) => { await Promise.allSettled(node.getAnimations().map(animation => animation.finished)) })
-      const normalColumns = (await geometry()).columns
-      await column.locator('[data-sidebar-right-mode="fullscreen"]').click()
-      await expect.poll(() => panel.boundingBox()).toEqual(fullscreenBox(viewport))
-      await column.locator('[data-sidebar-right-toggle]').click()
-      await Promise.all([
-        panel.evaluate(async (node) => {
-          await Promise.allSettled(node.getAnimations({ subtree: true }).map(animation => animation.finished))
-        }),
-        frame.evaluate(async (node) => { await Promise.allSettled(node.getAnimations().map(animation => animation.finished)) }),
-      ])
-      const closedColumns = (await geometry()).columns
-      expect(closedColumns).not.toBe(normalColumns)
       await page.emulateMedia({ reducedMotion: 'no-preference' })
-
-      // Pause the real CSS transition at its midpoint so host scheduling cannot
-      // skip the partly covered frame whose underlying width is under test.
-      const held = await holdPanelSlide(panel)
       try {
-        await expandOf(page).click()
-        await expect.poll(() => held.evaluate(state => state.animation?.playState)).toBe('paused')
-        const entering = await paneAt(column, 0).boundingBox()
-        if (entering === null) throw new Error('entering panel is not rendered')
-        expect(entering.x).toBeGreaterThan(0)
-        expect(entering.x).toBeLessThan(viewport.width)
-        expect((await geometry()).columns).toBe(closedColumns)
-        expect((await geometry()).animatingGrid).toBe(false)
-        expect(await frame.getAttribute('data-rightbar-fullscreen')).toBeNull()
-
-        await held.evaluate((state) => { (state.animation as Animation).finish() })
-        await expect.poll(() => frame.getAttribute('data-rightbar-fullscreen')).toBe('true')
-        expect(await panel.boundingBox()).toEqual(fullscreenBox(viewport))
-        expect(await geometry()).toEqual({ columns: normalColumns, transition: 'none', handles: ['none'], animatingGrid: false })
-
-        const exit = await holdPanelSlide(panel)
-        try {
-          await column.locator('[data-sidebar-right-toggle]').click()
-          await expect.poll(() => exit.evaluate(state => state.animation?.playState)).toBe('paused')
-          expect(await exit.evaluate(state => state.columnsAtStart)).toBe(closedColumns)
-          const leaving = await paneAt(column, 0).boundingBox()
-          if (leaving === null) throw new Error('leaving panel is not rendered')
-          expect(leaving.x).toBeGreaterThan(0)
-          expect(leaving.x).toBeLessThan(viewport.width)
-          expect(await geometry()).toEqual({ columns: closedColumns, transition: 'none', handles: ['none'], animatingGrid: false })
-          await exit.evaluate((state) => { (state.animation as Animation).finish() })
-          expect((await geometry()).columns).toBe(closedColumns)
-        } finally {
-          await exit.evaluate((state) => {
-            state.dispose()
-            if (state.animation?.playState === 'paused') state.animation.finish()
+        const sampleToggle = (opening: boolean) => frame.evaluate((node, opening) => {
+          const panel = node.querySelector('[data-sidebar-right-panel]')!
+          const trigger = node.querySelector<HTMLButtonElement>(opening ? '[data-sidebar-right-expand]' : '[data-sidebar-right-toggle]')!
+          return new Promise((resolve) => {
+            const observer = new MutationObserver(() => {
+              if (panel.hasAttribute('data-sidebar-right-open') !== opening) return
+              observer.disconnect()
+              requestAnimationFrame(() => {
+                const dock = panel.querySelector('[data-dockkit-host="dock"]')!
+                const style = getComputedStyle(dock)
+                resolve({
+                  rightTrack: parseFloat(getComputedStyle(node).gridTemplateColumns.split(' ').at(-1)!),
+                  fullscreen: node.hasAttribute('data-rightbar-fullscreen'),
+                  visibility: style.visibility,
+                  transform: style.transform,
+                  transitions: [...node.getAnimations(), ...dock.getAnimations()].flatMap(animation =>
+                    animation instanceof CSSTransition ? [animation.transitionProperty] : []),
+                })
+              })
+            })
+            observer.observe(panel, { attributes: true, attributeFilter: ['data-sidebar-right-open'] })
+            trigger.click()
           })
-          await exit.dispose()
+        }, opening)
+        const normalTrack = await frame.evaluate(node => parseFloat(getComputedStyle(node).gridTemplateColumns.split(' ').at(-1)!))
+        expect(normalTrack).toBeGreaterThan(0)
+        for (const fullscreen of [false, true]) {
+          if (fullscreen) await column.locator('[data-sidebar-right-mode="fullscreen"]').click()
+          expect(await sampleToggle(false)).toMatchObject({ rightTrack: 0, fullscreen: false, visibility: 'hidden', transitions: [] })
+          expect(await sampleToggle(true)).toMatchObject({ rightTrack: normalTrack, fullscreen, visibility: 'visible', transform: 'none', transitions: [] })
         }
-
-        await expandOf(page).click()
-        await expect.poll(() => frame.getAttribute('data-rightbar-fullscreen')).toBe('true')
-        await column.locator('[data-sidebar-right-mode="push"]').click()
-        expect((await geometry()).columns).toBe(normalColumns)
-        expect((await geometry()).animatingGrid).toBe(false)
-
-        await page.emulateMedia({ reducedMotion: 'reduce' })
-        await column.locator('[data-sidebar-right-mode="fullscreen"]').click()
-        await column.locator('[data-sidebar-right-toggle]').click()
-        await expect.poll(() => frame.getAttribute('data-rightbar-fullscreen')).toBeNull()
-        await expandOf(page).click()
-        await expect.poll(() => frame.getAttribute('data-rightbar-fullscreen')).toBe('true')
         expect(await panel.boundingBox()).toEqual(fullscreenBox(viewport))
-        expect((await geometry()).columns).toBe(normalColumns)
-        expect((await geometry()).animatingGrid).toBe(false)
       } finally {
-        await held.evaluate((state) => {
-          state.dispose()
-          if (state.animation?.playState === 'paused') state.animation.finish()
-        })
-        await held.dispose()
         try {
           if (await panel.getAttribute('data-sidebar-right-panel') === 'fullscreen'
             && await panel.getAttribute('data-sidebar-right-open') !== null) {
@@ -682,7 +595,7 @@ describe('web e2e: shipped right Sidebar', () => {
       expect(tripwire.warnings).toEqual([])
     })
 
-    it.each([390, 767])('keeps the mobile conversation title still while the right sidebar slides at %ipx', async (viewportWidth) => {
+    it.each([390, 767])('keeps the mobile conversation title still when the right sidebar toggles at %ipx', async (viewportWidth) => {
       const caseName = `mobile-title-${viewportWidth}`
       const mobilePage = await browser.newPage({
         viewport: { width: viewportWidth, height: 844 },
@@ -700,9 +613,6 @@ describe('web e2e: shipped right Sidebar', () => {
         const utilities = mobilePage.locator('[class*="headerUtilities"]').first()
         await expect.poll(() => panel.getAttribute('data-sidebar-right-panel')).toBe('fullscreen')
         await column.locator('[data-sidebar-right-toggle]').tap()
-        await panel.evaluate(async (node) => {
-          await Promise.allSettled(node.getAnimations({ subtree: true }).map(animation => animation.finished))
-        })
         await expandOf(mobilePage).waitFor()
         const titleNode = await title.locator('[class*="crumbCurrent"]').elementHandle()
         if (titleNode === null) throw new Error('conversation title is not rendered')
@@ -713,29 +623,17 @@ describe('web e2e: shipped right Sidebar', () => {
         await shot(mobilePage, `${caseName}-collapsed`)
         try {
           for (const opening of [true, false]) {
-            const held = await holdPanelSlide(panel)
-            try {
-              await (opening ? expandOf(mobilePage) : column.locator('[data-sidebar-right-toggle]')).tap()
-              await expect.poll(() => held.evaluate(state => state.animation?.playState)).toBe('paused')
-              const progress = await held.evaluate(state => state.animation?.effect?.getComputedTiming().progress)
-              expect(progress).toBeGreaterThan(0)
-              expect(progress).toBeLessThan(1)
-              expect(await title.boundingBox()).toEqual(titleBefore)
-              expect(await utilities.boundingBox()).toEqual(utilitiesBefore)
-              expect(await titleNode.evaluate(node => node.isConnected)).toBe(true)
-              expect(await expandOf(mobilePage).isDisabled()).toBe(opening)
-              expect(await mobilePage.getByRole('button', { name: 'Open right sidebar', exact: true }).count()).toBe(opening ? 0 : 1)
-              await shot(mobilePage, `${caseName}-${opening ? 'opening' : 'closing'}`)
-              await held.evaluate((state) => { (state.animation as Animation).finish() })
-              expect(await title.boundingBox()).toEqual(titleBefore)
-              expect(await utilities.boundingBox()).toEqual(utilitiesBefore)
-            } finally {
-              await held.evaluate((state) => {
-                state.dispose()
-                if (state.animation?.playState === 'paused') state.animation.finish()
-              })
-              await held.dispose()
-            }
+            await (opening ? expandOf(mobilePage) : column.locator('[data-sidebar-right-toggle]')).tap()
+            expect(await paneAt(column, 0).evaluate(node => ({
+              visibility: getComputedStyle(node).visibility,
+              transitions: node.getAnimations().filter(animation => animation instanceof CSSTransition).length,
+            }))).toEqual({ visibility: opening ? 'visible' : 'hidden', transitions: 0 })
+            expect(await title.boundingBox()).toEqual(titleBefore)
+            expect(await utilities.boundingBox()).toEqual(utilitiesBefore)
+            expect(await titleNode.evaluate(node => node.isConnected)).toBe(true)
+            expect(await expandOf(mobilePage).isDisabled()).toBe(opening)
+            expect(await mobilePage.getByRole('button', { name: 'Open right sidebar', exact: true }).count()).toBe(opening ? 0 : 1)
+            await shot(mobilePage, `${caseName}-${opening ? 'opened' : 'closed'}`)
           }
         } finally {
           await titleNode.dispose()
@@ -1324,7 +1222,6 @@ describe('web e2e: shipped right Sidebar', () => {
       const column = await resetSidebar(page)
       await proseChip(page).click()
       await expect.poll(() => tabTitles(column)).toEqual(['Files', SAMPLE_NAME])
-      await dockAtRest(column)
       const sample = column.getByRole('tab').filter({ hasText: SAMPLE_NAME })
       const from = await pointIn(sample, 0.25, 0.5)
       const to = await pointIn(column.getByRole('tab').filter({ hasText: 'Files' }), 0.25, 0.5)

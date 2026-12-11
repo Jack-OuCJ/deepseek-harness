@@ -216,38 +216,46 @@ export function AppFrame({
   // Track-level transitions pause for the whole gesture: eased tracks would
   // detach the column edge from the pointer (AppFrame.module.css).
   const [dragging, setDragging] = useState(false)
-  // Track easing is scoped to discrete open/close and fold changes: data-animating
-  // goes up when the sidebar presentation or the rightbar track flips and comes down
-  // at transition end (timeout as the reduced-motion/covered-frame fallback).
-  // Steady-state viewport updates stay instant (AppFrame.module.css), and so
-  // does a toggle arriving together with a viewport change — that is the
-  // responsive auto-collapse firing mid window-resize, where easing would
-  // chase the live window edge. The counter restarts the settle window when a
-  // re-toggle interrupts a running transition.
-  const [animating, setAnimating] = useState(0)
-  const trackToggle = `${sidebarCollapsed}:${layoutInfo.rightbarTrack}:${centeredSidebar}`
-  const previousToggle = useRef(trackToggle)
-  const previousViewport = useRef(viewport)
+  // Only the left sidebar toggle and fold ease the tracks. Right-panel and
+  // viewport changes land instantly, including a left collapse they trigger
+  // and when they interrupt an existing transition.
+  const [trackMotion, setTrackMotion] = useState<{ closingSidebar: boolean } | null>(null)
+  const rightbarTrack = `${layoutInfo.rightbarShown}:${layoutInfo.rightbarTrack}`
+  const previousToggle = useRef({ sidebarCollapsed, centeredSidebar })
+  const previousGeometry = useRef({ viewport, rightbarTrack })
   // Arm the transition before child layout effects measure the new column widths.
-  const animateTracks = previousViewport.current === viewport && (animating > 0 || previousToggle.current !== trackToggle)
+  const instant = previousGeometry.current.viewport !== viewport || previousGeometry.current.rightbarTrack !== rightbarTrack
+  const toggled = previousToggle.current.sidebarCollapsed !== sidebarCollapsed
+    || previousToggle.current.centeredSidebar !== centeredSidebar
+  const animateTracks = !instant && (trackMotion !== null || toggled)
+  const closingSidebar = sidebarCollapsed && (!previousToggle.current.sidebarCollapsed || trackMotion?.closingSidebar === true)
+  const preserveSidebar = darwin && !drawer && closingSidebar && animateTracks && !dragging
   useLayoutEffect(() => {
-    const viewportChanged = previousViewport.current !== viewport
-    previousViewport.current = viewport
-    if (viewportChanged) {
-      previousToggle.current = trackToggle
-      setAnimating(0)
+    previousGeometry.current = { viewport, rightbarTrack }
+    previousToggle.current = { sidebarCollapsed, centeredSidebar }
+    if (instant) {
+      setTrackMotion(null)
       return
     }
-    if (previousToggle.current === trackToggle) return
-    previousToggle.current = trackToggle
-    setAnimating(token => token + 1)
-  }, [trackToggle, viewport])
-  useEffect(() => {
-    if (animating === 0) return
+    if (toggled) setTrackMotion({ closingSidebar })
+  }, [instant, toggled, closingSidebar, rightbarTrack, sidebarCollapsed, centeredSidebar, viewport])
+  useLayoutEffect(() => {
+    if (trackMotion === null) return
     const frame = frameRef.current
     /* v8 ignore next -- the ref is always attached by effect time: the frame div renders unconditionally. */
     if (frame === null) return
-    const settle = () => { setAnimating(0) }
+    const settle = () => { setTrackMotion(current => current === trackMotion ? null : current) }
+    if (preserveSidebar && typeof frame.getAnimations === 'function') {
+      const transition = frame.getAnimations().find(animation =>
+        'transitionProperty' in animation && animation.transitionProperty === 'grid-template-columns'
+        && animation.playState !== 'finished' && animation.playState !== 'idle')
+      // No transition is created under reduced motion or in an already hidden frame.
+      if (transition === undefined) { settle(); return }
+      let disposed = false
+      const settled = (): void => { if (!disposed) settle() }
+      void transition.finished.then(settled, settled)
+      return () => { disposed = true }
+    }
     const onTransitionEnd = (event: TransitionEvent) => {
       if (event.target === frame && event.propertyName === 'grid-template-columns') settle()
     }
@@ -257,7 +265,7 @@ export function AppFrame({
       frame.removeEventListener('transitionend', onTransitionEnd)
       clearTimeout(timer)
     }
-  }, [animating])
+  }, [preserveSidebar, trackMotion])
   const onDragEnd = useCallback(() => { setDragging(false) }, [])
   const onSidebarStart = useCallback(() => { sidebarBase.current = colsRef.current.sidebar; setDragging(true) }, [])
   const onSidebarDrag = useCallback((dx: number) => {
@@ -280,12 +288,21 @@ export function AppFrame({
     ? Math.min(layoutInfo.sidebar || SIDEBAR_DEFAULT, Math.max(0, viewport - 48))
     : cols.sidebar
   const sidebarAnimating = animateTracks && !dragging
-  const sidebar = useMemo(() => renderSlot('sidebar', {
+  const sidebarPresentation = useMemo(() => ({
     collapsed: sidebarCollapsed,
     width: sidebarWidth,
     drawer,
     animating: sidebarAnimating,
-  }), [renderSlot, sidebarCollapsed, sidebarWidth, drawer, sidebarAnimating])
+  }), [sidebarCollapsed, sidebarWidth, drawer, sidebarAnimating])
+  const previousSidebar = useRef(sidebarPresentation)
+  useLayoutEffect(() => {
+    if (!preserveSidebar) previousSidebar.current = sidebarPresentation
+  }, [preserveSidebar, sidebarPresentation])
+  // Keep the same slot input while the macOS column clips it. Change chrome,
+  // focus, and interaction state only when the width transition has settled.
+  const sidebarOwner = preserveSidebar ? previousSidebar.current : sidebarPresentation
+  const sidebar = useMemo(() => renderSlot('sidebar', sidebarOwner), [renderSlot, sidebarOwner])
+  const sidebarHidden = sidebarCollapsed && !preserveSidebar
   const main = useMemo(() => (
     <MainPanel usePanelInfo={usePanelInfo} renderSlot={renderSlot} />
   ), [usePanelInfo, renderSlot])
@@ -294,7 +311,7 @@ export function AppFrame({
   // Windows native captions keep their controls in the caption row instead.
   // AppFrame.module.css reserves clearance for the seat's rendered controls.
   const leading = useMemo(() => renderSlot('shell.leading', {}), [renderSlot])
-  const leadingMounted = drawer || darwin && sidebarCollapsed
+  const leadingMounted = drawer || darwin && sidebarHidden
 
   return (
     <div
@@ -306,7 +323,7 @@ export function AppFrame({
         gridTemplateColumns:
           `${cols.sidebar}px minmax(${cols.rightbar === 0 ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${rightbarMax}px)`,
       }}
-      data-sidebar-collapsed={sidebarCollapsed || undefined}
+      data-sidebar-collapsed={sidebarHidden || undefined}
       data-sidebar-drawer={drawer || undefined}
       data-sidebar-instant={drawer && sidebarCollapsed && sidebarTransition.instant || undefined}
       data-rightbar-collapsed={cols.rightbar === 0 || undefined}
@@ -324,7 +341,7 @@ export function AppFrame({
         onClick={drawerOpen ? () => { actions.toggleSidebar() } : undefined} />}
       <div className={css.sidebarCol}
         style={drawer ? { width: sidebarWidth } : undefined}
-        {...inertProps(drawer && sidebarCollapsed)}>
+        {...inertProps(sidebarHidden && (drawer || darwin))}>
         {sidebar}
       </div>
       <>

@@ -470,7 +470,7 @@ describe('web e2e: macOS window drag coverage', () => {
     } finally { await page.close() }
   })
 
-  it('keeps the macOS sidebar toggle stationary as its expanded content starts fading', async () => {
+  it('keeps the macOS sidebar toggle stationary when the column starts closing', async () => {
     const { page, tripwire } = await desktopPage()
     try {
       const open = page.getByRole('button', { name: 'Open sidebar', exact: true })
@@ -480,25 +480,25 @@ describe('web e2e: macOS window drag coverage', () => {
       const positions = await toggle.evaluate(async (button) => {
         if (!(button instanceof HTMLButtonElement)) throw new Error('Sidebar toggle is not a button')
         const root = button.closest('[class*="topStrip"]')!.parentElement!
+        const frame = root.closest('[style*="grid-template-columns"]')!
         const position = () => ({
           left: button.getBoundingClientRect().left - root.getBoundingClientRect().left,
           transform: getComputedStyle(button).transform,
         })
         const before = position()
-        // Observe the class change before the 150ms fade can settle under host contention.
-        const fading = await new Promise<ReturnType<typeof position>>((resolve) => {
+        const closing = await new Promise<ReturnType<typeof position>>((resolve) => {
           const observer = new MutationObserver(() => {
-            if (![...root.classList].some(name => name.includes('fading'))) return
+            if (!frame.hasAttribute('data-animating')) return
             observer.disconnect()
             resolve(position())
           })
-          observer.observe(root, { attributes: true, attributeFilter: ['class'] })
+          observer.observe(frame, { attributes: true, attributeFilter: ['data-animating'] })
           button.click()
         })
-        return { before, fading }
+        return { before, closing }
       })
       expect(positions.before.transform).toBe('matrix(1, 0, 0, 1, 4, 0)')
-      expect(positions.fading).toEqual(positions.before)
+      expect(positions.closing).toEqual(positions.before)
       expect(tripwire.pageErrors).toEqual([])
     } finally {
       await page.close()
@@ -638,6 +638,86 @@ describe('web e2e: macOS window drag coverage', () => {
     } finally { if (host !== scaffold) await host.close() }
   })
 
+  it('keeps the macOS sidebar content in place while its column closes', async () => {
+    const { page, tripwire } = await desktopPage()
+    try {
+      await connectWorkspaceSession(page, 'sidebar-collapse-geometry')
+      await page.emulateMedia({ reducedMotion: 'no-preference' })
+      await page.locator('[data-sidebar-scrollport] [data-row-key^="session:"]').first().waitFor()
+      const toggle = page.locator('[data-sidebar-toggle]')
+      const sample = await toggle.evaluate(async (button: HTMLButtonElement) => {
+        const frame = button.closest('[style*="grid-template-columns"]')!
+        const sidebar = button.closest('[data-slot="sidebar"]')!.parentElement!
+        const port = sidebar.querySelector<HTMLElement>('[data-sidebar-scrollport]')!
+        const nav = port.querySelector('nav')!
+        const header = port.querySelector('[data-sidebar-workspace-header]')!
+        const session = port.querySelector('[data-row-key^="session:"]')!
+        const opacity = (element: Element): number => {
+          let total = 1
+          for (let node: Element | null = element; node !== sidebar && node !== null; node = node.parentElement) {
+            total *= Number(getComputedStyle(node).opacity)
+          }
+          return total
+        }
+        const measure = () => ({
+          navY: nav.getBoundingClientRect().y,
+          navHeight: nav.getBoundingClientRect().height,
+          headerY: header.getBoundingClientRect().y,
+          sessionY: session.getBoundingClientRect().y,
+          headerOpacity: opacity(header),
+          sessionOpacity: opacity(session),
+          scrollTop: port.scrollTop,
+        })
+        // The single-workspace fixture fits at the full viewport height.
+        port.style.maxHeight = '100px'
+        port.scrollTop = 24
+        button.focus({ preventScroll: true })
+        const before = measure()
+        button.click()
+        await new Promise(resolve => requestAnimationFrame(resolve))
+        const motion = frame.getAnimations().find(animation =>
+          animation instanceof CSSTransition && animation.transitionProperty === 'grid-template-columns')
+        if (motion?.effect == null) throw new Error('Left column transition is missing')
+        motion.pause()
+        motion.currentTime = Number(motion.effect.getComputedTiming().duration) / 2
+        try {
+          // Cross both the Web fade and the frame's fallback timer while the actual track is still moving.
+          await new Promise(resolve => setTimeout(resolve, 650))
+          return {
+            before, during: measure(), clippedWidth: sidebar.getBoundingClientRect().width,
+            inert: sidebar.hasAttribute('inert'),
+            sameSession: port.querySelector('[data-row-key^="session:"]') === session,
+            focusedToggle: document.activeElement === button,
+            hasHeaderOpener: frame.querySelector('[data-sidebar-opener]') !== null,
+          }
+        } finally {
+          motion.finish()
+        }
+      })
+      expect(sample.before.scrollTop).toBeGreaterThan(0)
+      expect(sample.before.sessionOpacity).toBe(1)
+      expect(sample.during).toEqual(sample.before)
+      expect(sample.clippedWidth).toBeGreaterThan(0)
+      expect(sample.clippedWidth).toBeLessThan(280)
+      expect(sample.inert).toBe(false)
+      expect(sample.sameSession).toBe(true)
+      expect(sample.focusedToggle).toBe(true)
+      expect(sample.hasHeaderOpener).toBe(false)
+      const content = page.locator('[data-slot="sidebar"]')
+      await expect.poll(() => content.evaluate(node => node.parentElement!.getBoundingClientRect().width)).toBe(0)
+      await expect.poll(() => page.locator('[data-sidebar-opener]').evaluate(node => node === document.activeElement)).toBe(true)
+      expect(await content.evaluate(node => node.parentElement!.hasAttribute('inert'))).toBe(true)
+      await page.locator('[data-sidebar-opener]').click()
+      await expect.poll(() => content.evaluate(node => node.querySelector('[data-sidebar-scrollport]')?.scrollTop)).toBe(sample.before.scrollTop)
+      await settled(page)
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await toggle.click()
+      await page.locator('[data-sidebar-opener]').waitFor()
+      expect(await content.evaluate(node => node.parentElement!.getBoundingClientRect().width)).toBe(0)
+      expect(tripwire.pageErrors).toEqual([])
+    } finally { await page.close() }
+  })
+
   it('leaves no interactive box inside the drag surface, and keeps the panel strip row draggable', async () => {
     const { page, tripwire } = await desktopPage()
     try {
@@ -645,19 +725,8 @@ describe('web e2e: macOS window drag coverage', () => {
       const pulsing = firstRecallPulse(page)
       await page.locator('[data-sidebar-right-expand]').click()
       await page.locator('[data-sidebar-right-panel][data-sidebar-right-open]').waitFor({ timeout: 15_000 })
-      // The panel slides in from the frame's right edge; probing before the slide
-      // settles measures the hidden position, where the band does not reach.
-      await expect.poll(async () => page.locator('[data-sidebar-right-panel]').evaluate((element) => {
-        const rect = element.getBoundingClientRect()
-        return Math.round(innerWidth - rect.right) === 0
-          && element.getAnimations({ subtree: true })
-            .every(animation => animation.playState === 'finished' || animation.playState === 'idle')
-      }), { timeout: 15_000 }).toBe(true)
-
-      // The shell's watcher, not the panel, is what keeps the native drag rects in
-      // step with the slide: it must have pulsed while the panel moved and must be
-      // settled now — a mark left set would subtract the whole surface.
-      expect(await pulsing, 'the shell pulses the drag recall mark while the panel slides').toBe(true)
+      // A geometry change needs a native drag recall even without a transition.
+      expect(await pulsing, 'the shell pulses the drag recall mark when the panel opens').toBe(true)
       // The watcher clears the mark on the frame after the geometry settles.
       await expect.poll(
         () => page.evaluate((mark: string) => document.body.hasAttribute(mark), RECALL_MARK),

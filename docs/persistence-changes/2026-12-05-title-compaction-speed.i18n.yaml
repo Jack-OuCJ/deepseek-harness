@@ -1,0 +1,28 @@
+# Bilingual-pair consistency record for 2026-12-05-title-compaction-speed.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/persistence-changes/2026-12-05-title-compaction-speed.md
+/:
+  en: 3d5a424ae7d7e46b
+  zh: c22a8e4a62d8cc1a
+/2026-12-05-title-compaction-speed:
+  en: 19df47b5c043981d
+  zh: c953aaac52650680
+/2026-12-05-title-compaction-speed/summary:
+  en: 633d919705c5191d
+  zh: 8c7a5e8910f5bddf
+/2026-12-05-title-compaction-speed/table-of-contents:
+  en: 6cf314a069ceb451
+  zh: 9adff678e9ecab3b
+/2026-12-05-title-compaction-speed/declaration:
+  en: 6907136f28e48c90
+  zh: 02f8298485f3d8e7
+/2026-12-05-title-compaction-speed/compatibility:
+  en: 2b1612d7f90affb2
+  zh: 123a84c82cf4a244
+/2026-12-05-title-compaction-speed/verification:
+  en: 94a6d70145d365da
+  zh: 3f532eccbcc2f0f6
+/2026-12-05-title-compaction-speed/dev-note:
+  en: b75c8458928b72b9
+  zh: 003ba4e17b4b5269

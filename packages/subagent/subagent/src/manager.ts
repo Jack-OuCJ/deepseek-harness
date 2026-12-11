@@ -13,7 +13,7 @@ import type {} from '@deepseek-ai/dsh-working-directory'
 import { FiberState, type Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentOptions, CreateAgentOptions, ModelSelection } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { contentHasImage, createUserMessage, errorChain } from '@deepseek-ai/dsh-llm'
+import { contentHasImage, createUserMessage, errorChain, LlmError } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
 import { SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { Session, SessionId, SessionEvent, UserMessage } from '@deepseek-ai/dsh-session'
@@ -359,6 +359,7 @@ export class SubagentManager {
       const childDepth = resolveChildDepth(parent, spec.maxDepth)
       const agentOptions = resolveChildAgentOptions(parent, spec.agentOptions, childDepth)
       const initialModel = requireInitialModel(agentOptions)
+      const speed = parent.model.current()?.speed
       const descriptor = snapshotSubagentDescriptor({
         mode: 'continuable',
         provider: spec.provider,
@@ -384,6 +385,9 @@ export class SubagentManager {
 
       const inheritedEventCount = SessionLogOffset(prepared.seed?.length ?? 0)
       const seed = prepared.seed
+      // The fork prefix can include a choice recorded after admission. Omission would replay that choice.
+      const initialSpeed = speed ?? (seed?.some(event => event.type === 'model/selection' && event.data.speed !== undefined)
+        ? 'standard' : undefined)
       let established!: Activation
       const messageId = await this.locks.run(childId, async () => {
         signal.throwIfAborted()
@@ -412,7 +416,7 @@ export class SubagentManager {
             inheritedEventCount,
             delegatedPolicies,
             descriptor,
-            initialModel,
+            initialModel: { ...initialModel, ...initialSpeed === undefined ? {} : { speed: initialSpeed } },
           },
           agentOptions,
           composition: { agentPreset: spec.agentPreset },
@@ -696,19 +700,19 @@ export class SubagentManager {
           this.authorizeSelection(childId, root, ancestors, authority)
           const activation = this.resident.get(childId)
           if (activation === undefined) {
-            await this.validateModelSelection(this.ctx, selected, signal)
+            if (selected.speed === undefined) await this.validateModelSelection(this.ctx, selected, signal)
             const restored = await this.restoreTarget(root, childId, signal, selected)
-            await this.selectWhileMaintained(restored, selected, root, authority)
-            return { selected }
+            return { selected: await this.selectWhileMaintained(restored, selected, root, authority, signal) }
           }
           if (activation.root !== root) throw new SubagentError('target belongs to another subagent tree', 'UNAUTHORIZED')
           const { handle } = requireLocalActivation(activation)
-          await this.validateModelSelection(this.ctx, selected, signal)
+          const choice = selected.speed === undefined ? selected : this.speedSelection(handle.agent, selected)
+          await this.validateModelSelection(this.ctx, choice, signal)
           signal.throwIfAborted()
           this.authorizeSelection(childId, root, activation.ancestors, authority)
           if (activation.closing !== undefined) return { closing: activation.closing }
-          await this.recordSelection(handle.agent, selected)
-          return { selected }
+          await this.recordSelection(handle.agent, choice)
+          return { selected: choice }
         })
         if ('selected' in result) return result.selected
         await Promise.allSettled([result.closing])
@@ -736,11 +740,24 @@ export class SubagentManager {
       throw new SubagentError('cannot validate the selected subagent model because the LLM service is unavailable', 'MODEL_UNAVAILABLE')
     }
     try {
-      await llm.resolveCallConfig(selection, signal)
+      const config = await llm.resolveCallConfig(selection, signal)
+      if (selection.speed !== undefined && config.speed !== selection.speed) {
+        throw new LlmError(`Model "${selection.model}" does not support speed "${selection.speed}".`, 'UNSUPPORTED_SPEED')
+      }
     } catch (error: unknown) {
       signal.throwIfAborted()
       throw error
     }
+  }
+
+  /** Apply a speed choice only to the child's current route, preserving its effort. */
+  private speedSelection(agent: Agent, selection: ModelSelection): ModelSelection {
+    const current = agent.model.current()
+    if (current?.provider !== selection.provider || current.model !== selection.model) {
+      throw new SubagentError('The child model changed. Reopen its model menu.', 'STALE_MODEL_SELECTION')
+    }
+    const { reasoningEffort: _effort, ...route } = selection
+    return { ...route, ...current.reasoningEffort === undefined ? {} : { reasoningEffort: current.reasoningEffort } }
   }
 
   /**
@@ -751,18 +768,26 @@ export class SubagentManager {
    * `CONTINUATION_UNAVAILABLE`, and the release cancels the started turn.
    */
   private async selectWhileMaintained(
-    activation: Activation, selection: ModelSelection, root: Agent, authority: SubagentInterruptAuthority,
-  ): Promise<void> {
+    activation: Activation, selection: ModelSelection, root: Agent, authority: SubagentInterruptAuthority, signal: AbortSignal,
+  ): Promise<ModelSelection> {
     let closed: Promise<void> | undefined
     const close = (): Promise<void> => closed ??= this.close(activation, () => this.finishDisposal(activation, false))
     try {
       const { agent } = requireLocalActivation(activation).handle
-      let maintained: Promise<void>
+      let maintained: Promise<ModelSelection>
       try {
-        maintained = agent.runMaintenance(async () => {
+        maintained = agent.runMaintenance(async (maintenanceSignal) => {
           try {
             this.authorizeSelection(activation.childId, root, activation.ancestors, authority)
-            await this.recordSelection(agent, selection)
+            const choice = selection.speed === undefined ? selection : this.speedSelection(agent, selection)
+            if (choice.speed !== undefined) {
+              const validationSignal = AbortSignal.any([signal, maintenanceSignal])
+              await this.validateModelSelection(this.ctx, choice, validationSignal)
+              validationSignal.throwIfAborted()
+              this.authorizeSelection(activation.childId, root, activation.ancestors, authority)
+            }
+            await this.recordSelection(agent, choice)
+            return choice
           } finally {
             // Begin release while this task owns the idle phase; the outer finally observes its outcome.
             void close().catch(() => undefined)
@@ -776,7 +801,7 @@ export class SubagentManager {
           { cause: error },
         )
       }
-      await maintained
+      return await maintained
     } finally {
       try {
         await close()

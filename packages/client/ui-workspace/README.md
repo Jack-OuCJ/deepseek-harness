@@ -35,6 +35,8 @@ History rows without a stored title use the localized unnamed label (未命名 /
 
 **Mark as read / Mark as unread** in each Session menu saves shared reading state on the Host; archived Sessions read as read and offer neither. Unread reminders survive browser reloads while the Host runs, and reset on Host restart or plugin reload, appear alongside live activity, and do not imply successful completion. Window focus confirms natural unread content. Manual unread stays until the main view switches to the Session or an explicit read mark arrives, and automatic confirmation always waits for the content to arrive. See [Session status](../ui-session-status/README.md) for synchronization and lifetime limits.
 
+The [macOS Dock badge](../../../apps/desktop/README.md#closing-the-window-and-quitting) counts unread Sessions in the default sidebar catalog, regardless of search, collapsed groups, or row limits. Blank, archived, subagent, and side Sessions are excluded. Browser clients do not publish a native badge.
+
 Without hover, Workspace actions appear only while expanded, Session More buttons stay visible, and search-result actions remain visible. Toolbar tooltips render outside the sidebar so its drawer animation does not crop them. Search and rename inputs use 16px text with a coarse pointer; a fine pointer keeps their compact sizes.
 
 ### Reordering and view options

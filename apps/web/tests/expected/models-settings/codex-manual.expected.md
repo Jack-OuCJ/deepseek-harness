@@ -1,0 +1,10 @@
+- region "ChatGPT 登录":
+  - status: 请在 ChatGPT 登录页面继续
+  - button "取消登录"
+  - link "打开登录页面":
+    - /url: https://auth.openai.com/oauth/authorize?{{query}}
+  - paragraph: "Complete login in your browser, or paste the authorization code / redirect URL here:"
+  - text: 授权码或回调地址
+  - textbox "授权码或回调地址":
+    - /placeholder: http://localhost:1455/auth/callback
+  - button "继续" [disabled]

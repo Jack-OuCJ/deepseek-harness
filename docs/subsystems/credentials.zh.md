@@ -126,6 +126,46 @@ async begin(request: AuthorizationRequest): Promise<AuthorizationOutcome>
 
 Source: [`packages/credentials/authorization/src/index.ts`](../../packages/credentials/authorization/src/index.ts)
 
+<a id="ctxauthorizationcontroller--authorizationcontroller"></a>
+
+### `ctx.authorizationController` — `AuthorizationController`
+
+Exposes each OAuth attempt only to its initiating owner stream.
+
+```ts cordis-catalog
+/**
+ * Report opaque grant presence and whether this key has an attempt in progress.
+ * @param key - joined credential key, in `<scope>/<id>` form.
+ * @returns status, or `undefined` if OAuth for this key is unavailable.
+ * @throws RemoteError for non-owners, invalid keys, or credential status failures.
+ */
+@Remote async describe(key: string): Promise<AuthorizationGrantStatus | undefined>
+
+/**
+ * Start OAuth for a credential key. Only the initiating stream can answer
+ * prompts or withdraw this attempt. Once a credential commit is admitted,
+ * authorization waits for storage to settle instead of aborting the write.
+ * @param key - joined credential key, in `<scope>/<id>` form.
+ * @param signal - lifetime of the Remote stream, including cancellation and disconnection.
+ * @returns notices, prompts, prompt withdrawals, and one terminal outcome on success or cancellation.
+ * @throws RemoteError for non-owners, invalid keys, unavailable or busy flows, invalid answers, or provider failures.
+ */
+@Remote({ mode: 'stream' }) async *signIn(key: string, signal: AbortSignal): RemoteStream<AuthorizationFrame, AuthorizationAnswer>
+
+/**
+ * Remove the locally stored grant for an OAuth-only flow. An absent grant is a no-op.
+ * Does not revoke the grant at its issuer or change settings or API-key credentials.
+ * Sign-in through this controller cannot start until the removal settles.
+ * @param key - joined credential key, in `<scope>/<id>` form.
+ * @throws RemoteError for non-owners, invalid keys, unsupported credentials, busy keys, or storage failures.
+ */
+@Remote async signOut(key: string): Promise<void>
+```
+
+Types: [RemoteStream](typert.zh.md)
+
+Source: [`packages/api/settings-controller/src/authorization.ts`](../../packages/api/settings-controller/src/authorization.ts)
+
 <a id="ctxcredentials--credentialprovider-abstract-seam"></a>
 
 ### `ctx.credentials` — `CredentialProvider` (abstract seam)

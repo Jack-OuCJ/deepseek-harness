@@ -116,6 +116,23 @@ describe('Session model selection', () => {
     expect(h.state()).toBe(state)
   })
 
+  it('restores the saved speed through effort and request changes and gives a new Session no preference', async () => {
+    const h = await harness()
+    expect(h.current()).toEqual(INITIAL)
+    h.record({ ...INITIAL, speed: 'ultrafast' })
+    h.record({ ...INITIAL, reasoningEffort: brandString<ReasoningEffortId>('high') })
+    h.header({ ...INITIAL, reasoningEffort: brandString<ReasoningEffortId>('high'), speed: 'standard' })
+
+    const restored = Session.create(brandString<SessionId>('restored-speed'), h.session.snapshotEvents())
+    const projection = await h.ctx.sessionProjections.register(modelSelectionProjectionDefinition)
+    const model = new AgentModel(() => projection.stateOf(restored), restored, {})
+    expect(model.current()).toEqual({ ...INITIAL, reasoningEffort: 'high', speed: 'ultrafast' })
+    expect(h.ctx.sessionProjections.snapshot(h.session).values.modelSelection).toMatchObject({ speed: 'ultrafast' })
+
+    const fresh = h.ctx.sessions.create(brandString<SessionId>('new-speed'))
+    expect(new AgentModel(() => projection.stateOf(fresh), fresh, INITIAL).current()).toEqual(INITIAL)
+  })
+
   it('leaves adapter-defaulted reasoning unselected while retaining explicit effort', async () => {
     const h = await harness()
     const selected = { provider: 'beta', model: 'b1' }

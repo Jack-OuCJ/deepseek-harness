@@ -3,20 +3,20 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/api/settings-controller/README.md
 /:
-  en: a3cc85cfbefc88fe
-  zh: 67550210b403fe0d
+  en: 3f61619a998d96c4
+  zh: cf948464c3f0e658
 /settings-controller:
   en: 7fecb4d8800e8f97
   zh: 3e2c3fdb29b73cd0
 /settings-controller/summary:
-  en: e5068267079e62d0
-  zh: 9e2d663a6ca02c58
+  en: 9be1c4c28742d4ad
+  zh: b0fc1dc1f626dd30
 /settings-controller/table-of-contents:
   en: 3a654e12f423946b
   zh: 4e3a19aaee58f8a7
 /settings-controller/use-this-package:
-  en: 40b15565ed552a0e
-  zh: 3b0f125e3308aa13
+  en: 137839153c5e1db2
+  zh: 027f2f3c97388e84
 /settings-controller/configuration:
   en: e0297f144b649af7
   zh: e70ed56edffd97f0

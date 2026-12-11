@@ -8,7 +8,7 @@ import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-test
 import { brandString } from '@deepseek-ai/dsh-brand'
 import GoalService, { GoalId } from '@deepseek-ai/dsh-goal'
 import * as GoalRoundDriver from '@deepseek-ai/dsh-goal-round-driver'
-import { createUserMessage, type ReasoningEffortId, type LlmModelReasoningInfo } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, type ReasoningEffortId, type LlmModelReasoningInfo, type LlmResolvedModelInfo } from '@deepseek-ai/dsh-llm'
 import PermissionPresetService from '@deepseek-ai/dsh-permission-presets'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
 import ShellExecutor from '@deepseek-ai/dsh-shell'
@@ -193,6 +193,48 @@ describe('SDK persisted session resume', () => {
       provider: 'mock', model,
       ...expected === undefined ? {} : { reasoningEffort: expected },
     })
+  })
+
+  it('seeds only the addressed new Session and preserves its saved speed across resume', async () => {
+    class SpeedAdapter extends MockAdapter {
+      override async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+        const info = await super.resolveModel(provider, model)
+        return { ...info, speeds: model === 'fast-only' ? ['standard', 'fast'] : ['standard', 'fast', 'ultrafast'] }
+      }
+    }
+    const root = await storageRoot()
+    const sessionId = 'saved-speed'
+    const first = await runtime(root)
+    const firstAdapter = new SpeedAdapter([textResponse('unrelated'), textResponse('first')])
+    first.ctx.llm.registerAdapter(['openai-codex'], firstAdapter)
+    await first.server.handleRequest('initialize', {
+      cwd: root, provider: 'openai-codex', model: 'fast-only',
+      initialSessionSpeed: { sessionId, speed: 'ultrafast' },
+    })
+    await first.server.prompt({ sessionId: 'unrelated', contentBlocks: [{ type: 'text', text: 'unrelated' }] })
+    await first.server.wait({ sessionId: 'unrelated' })
+    expect(first.ctx.agents.get(brandString<SessionId>('unrelated'))?.model.current()?.speed).toBeUndefined()
+    await first.server.prompt({ sessionId, contentBlocks: [{ type: 'text', text: 'first request' }] })
+    await first.server.wait({ sessionId })
+    expect(firstAdapter.requests).toMatchObject([
+      { provider: 'openai-codex', model: 'fast-only', speed: 'standard' },
+      { provider: 'openai-codex', model: 'fast-only', speed: 'standard' },
+    ])
+    expect(first.ctx.agents.get(brandString<SessionId>(sessionId))?.model.current()?.speed).toBe('ultrafast')
+    await first.server.shutdown()
+    await first.ctx.fiber.dispose()
+
+    const second = await runtime(root)
+    const secondAdapter = new SpeedAdapter([textResponse('resumed')])
+    second.ctx.llm.registerAdapter(['openai-codex'], secondAdapter)
+    await second.server.handleRequest('initialize', {
+      cwd: root, provider: 'openai-codex', model: 'gpt-6.2-sol',
+      initialSessionSpeed: { sessionId, speed: 'fast' },
+    })
+    await second.server.resume({ sessionId })
+    await second.server.prompt({ sessionId, contentBlocks: [{ type: 'text', text: 'resumed request' }] })
+    await second.server.wait({ sessionId })
+    expect(secondAdapter.requests).toMatchObject([{ provider: 'openai-codex', model: 'gpt-6.2-sol', speed: 'ultrafast' }])
   })
 
   it('restores due reminders through the SDK owner after initialization and shares client resume', async () => {

@@ -17,7 +17,7 @@ import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-j
 import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
 import * as SubagentFork from '@deepseek-ai/dsh-subagent-fork-in-process'
 import * as SubagentControl from '@deepseek-ai/dsh-tool-subagent-control'
-import type { ContentBlock, GenerateOptions, MessageId, StreamChunk } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, GenerateOptions, LlmResolvedModelInfo, MessageId, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { type ToolCallId, createAssistantMessage, createUserMessage, LlmAdapter, type ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { createScope } from '@deepseek-ai/dsh-scope'
@@ -882,6 +882,133 @@ describe('SubagentRuntime.startActivation', () => {
 })
 
 describe('continuable model selection', () => {
+  it.each(['spawn', 'fork'] as const)('binds each %s request to the child model and restores its inherited speed on cold resume', async (provider) => {
+    const high = brandString<ReasoningEffortId>('high')
+    const low = brandString<ReasoningEffortId>('low')
+    class SpeedAdapter extends MockAdapter {
+      override async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+        const info = await super.resolveModel(provider, model)
+        if (model === 'fast-only') return { ...info, speeds: ['standard', 'fast'] }
+        if (model === 'gpt-6.2-sol') return { ...info, speeds: ['standard', 'fast', 'ultrafast'] }
+        return info
+      }
+    }
+    const adapter = new SpeedAdapter(Array.from({ length: 5 }, () => textResponse('answer')), {
+      efforts: [{ id: low, name: 'Low' }, { id: high, name: 'High' }],
+      defaultEffort: low,
+    })
+    const { ctx, parent } = await setupWith(adapter)
+    ctx.llm.registerAdapter(['openai-codex'], adapter)
+    const route = { provider: 'openai-codex', model: 'gpt-6.2-sol', reasoningEffort: high }
+    try {
+      parent.model.select({ ...route, speed: 'fast' })
+      parent.followup(createUserMessage({ content: message('parent work'), source: { kind: 'user' } }))
+      await parent.whenIdle()
+      parkParent(ctx, parent)
+      parent.model.select({ ...route, speed: 'ultrafast' })
+
+      const eligible = await ctx.subagents.startActivation({ ...startSpec(parent, provider), delivery: 'parent' })
+      await waitNoActivation(ctx, eligible.childId)
+      for (const model of ['fast-only', 'no-speed']) {
+        const child = await ctx.subagents.startActivation({
+          ...startSpec(parent, provider), delivery: 'parent', agentOptions: { model },
+        })
+        await waitNoActivation(ctx, child.childId)
+      }
+
+      parent.model.select({ ...route, speed: 'standard' })
+      await humanPrompt(ctx, eligible.childId, 'continue with the child speed', 'queue')
+      await waitNoActivation(ctx, eligible.childId)
+      expect(adapter.requests.map(({ model, speed, reasoningEffort }) => ({ model, speed, reasoningEffort }))).toEqual([
+        { model: 'gpt-6.2-sol', speed: 'fast', reasoningEffort: high },
+        { model: 'gpt-6.2-sol', speed: 'ultrafast', reasoningEffort: high },
+        { model: 'fast-only', speed: 'standard', reasoningEffort: low },
+        { model: 'no-speed', speed: undefined, reasoningEffort: low },
+        { model: 'gpt-6.2-sol', speed: 'ultrafast', reasoningEffort: high },
+      ])
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('lets a user reset a cold child to Standard without changing its model, effort, or parent preference', async () => {
+    const high = brandString<ReasoningEffortId>('high')
+    class SpeedAdapter extends MockAdapter {
+      override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+        return super.resolveModel(provider, model).then(info => ({ ...info, speeds: ['standard', 'fast'] }))
+      }
+
+      override listModels(provider: string) {
+        return Promise.resolve([{ provider, id: 'model', name: 'Fast-only model' }, { provider, id: 'other', name: 'Other model' }])
+      }
+    }
+    const adapter = new SpeedAdapter([textResponse('initial'), textResponse('continued')], {
+      efforts: [{ id: high, name: 'High' }],
+      defaultEffort: high,
+    })
+    const { ctx, parent } = await setupWith(adapter)
+    const route = { provider: 'mock', model: 'model' }
+    parent.model.select({ ...route, reasoningEffort: high, speed: 'fast' })
+    parkParent(ctx, parent)
+    try {
+      const { childId } = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
+      await waitNoActivation(ctx, childId)
+      const request = { ...route, childSessionId: childId }
+
+      await expect(ctx.subagents.selectModelByUser({ ...request, model: 'other', speed: 'standard' }, testSignal))
+        .rejects.toMatchObject({ code: 'model-selection/stale-model' })
+      await expect(ctx.subagents.selectModelByUser({ ...request, speed: 'ultrafast' }, testSignal))
+        .rejects.toMatchObject({ code: 'model-selection/unsupported-speed' })
+      await expect(ctx.subagents.selectModelByUser({ ...request, speed: 'standard' }, testSignal))
+        .resolves.toEqual({ selected: { ...route, reasoningEffort: high, speed: 'standard' } })
+      await humanPrompt(ctx, childId, 'continue at Standard', 'queue')
+      await waitNoActivation(ctx, childId)
+      expect(adapter.requests.map(({ speed, reasoningEffort }) => ({ speed, reasoningEffort }))).toEqual([
+        { speed: 'fast', reasoningEffort: high },
+        { speed: 'standard', reasoningEffort: high },
+      ])
+      expect(parent.model.current()?.speed).toBe('fast')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('keeps a fork on Standard when the parent sets its first speed during startup', async () => {
+    const entered = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    class SpeedAdapter extends MockAdapter {
+      override async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+        if (model === 'fork-route') {
+          entered.resolve(undefined)
+          await release.promise
+        }
+        return { ...await super.resolveModel(provider, model), speeds: ['standard', 'fast'] }
+      }
+    }
+    const adapter = new SpeedAdapter([textResponse('parent work'), textResponse('child work')])
+    const { ctx, parent } = await setupWith(adapter)
+    const starting = ctx.subagents.startActivation({
+      ...startSpec(parent, 'fork'), delivery: 'parent', agentOptions: { model: 'fork-route' },
+    })
+    try {
+      await entered.promise
+      parent.model.select({ provider: 'mock', model: 'mock', speed: 'fast' })
+      parent.followup(createUserMessage({ content: message('finish while child starts'), source: { kind: 'user' } }))
+      await parent.whenIdle()
+      parkParent(ctx, parent)
+      release.resolve(undefined)
+      const started = await starting
+      await waitNoActivation(ctx, started.childId)
+      expect(adapter.requests.map(({ model, speed }) => ({ model, speed }))).toEqual([
+        { model: 'mock', speed: 'fast' },
+        { model: 'fork-route', speed: 'standard' },
+      ])
+    } finally {
+      release.resolve(undefined)
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('restores a fork initial model before its first request without inheriting later parent choices', async () => {
     const { ctx, parent, adapter } = await setup([textResponse('parent work'), textResponse('resumed child')])
     parent.model.select({ provider: 'mock', model: 'parent-before-fork' })

@@ -1284,6 +1284,18 @@ describe('HarnessSdkJsonRpcServer', () => {
     }
   })
 
+  it.each([null, 42, { speed: 'fast' }, { sessionId: '', speed: 'fast' }, { sessionId: 'child', speed: 'invalid' }])(
+    'rejects invalid initialize session speed %j', async (initialSessionSpeed) => {
+      const server = new HarnessSdkJsonRpcServer(testContext(), new FakeTransport())
+      try {
+        await expect(server.handleRequest('initialize', {
+          cwd: '.', provider: 'mock', model: 'model', initialSessionSpeed,
+        })).rejects.toThrow('initialize initialSessionSpeed requires a sessionId and a speed of standard, fast, or ultrafast')
+      } finally {
+        await server.shutdown()
+      }
+    })
+
   it('rejects an unavailable exact model during initialize', async () => {
     const storageDir = await mkdtemp(join(tmpdir(), 'dsh-jsonrpc-invalid-route-'))
     const ctx = await makeHarness(storageDir)

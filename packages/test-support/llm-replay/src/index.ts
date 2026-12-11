@@ -29,6 +29,7 @@ import type {
   LlmProviderInfo,
   LlmResolvedModelInfo,
   ModelModality,
+  ModelSpeed,
   ResolvedRetryPolicy,
   RetryPolicyConfig,
   StreamChunk,
@@ -107,6 +108,8 @@ export interface ReplayModelConfig {
    * {@link reasoningEfforts} or call resolution rejects the route.
    */
   defaultReasoningEffort?: string
+  /** Optional speed tiers advertised by this replay route. */
+  speeds?: readonly ModelSpeed[]
   /** Optional in-history system prompt replacement for a keyless replay route. */
   systemPromptUpdate?: SystemPromptUpdate
   /** Optional mid-conversation tool declaration mode for a keyless replay route. */
@@ -886,6 +889,7 @@ class ReplayAdapter extends LlmAdapter {
       name: model.name ?? model.id,
       ...model.description === undefined ? {} : { description: model.description },
       ...model.inputModalities === undefined ? {} : { inputModalities: [...model.inputModalities] },
+      ...model.speeds === undefined ? {} : { speeds: [...model.speeds] },
       ...model.badge === undefined ? {} : { badge: model.badge },
     })))
   }
@@ -906,6 +910,7 @@ class ReplayAdapter extends LlmAdapter {
       ...configuredModel?.contextWindow === undefined
         ? {}
         : { context: { contextWindow: configuredModel.contextWindow } },
+      ...configuredModel?.speeds === undefined ? {} : { speeds: [...configuredModel.speeds] },
       ...configuredModel?.defaultMaxTokens === undefined
         ? {}
         : { defaultMaxTokens: configuredModel.defaultMaxTokens },
@@ -1166,6 +1171,15 @@ function validateConfiguredModels(providers: ReplayProviderConfig[] | undefined)
         throw new Error(
           `llm-replay: provider "${provider.id}" model "${model.id}" imageRequestTokens `
           + 'requires inputModalities to include "image"',
+        )
+      }
+      const speeds: unknown = model.speeds
+      if (speeds !== undefined && (!Array.isArray(speeds) || !speeds.includes('standard')
+        || speeds.length < 2 || speeds.length !== new Set(speeds).size
+        || speeds.some(speed => speed !== 'standard' && speed !== 'fast' && speed !== 'ultrafast'))) {
+        throw new Error(
+          `llm-replay: provider "${provider.id}" model "${model.id}" speeds `
+          + 'must list "standard" and at least one unique accelerated tier ("fast" or "ultrafast")',
         )
       }
       const systemPromptUpdate: unknown = model.systemPromptUpdate

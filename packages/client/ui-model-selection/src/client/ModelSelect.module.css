@@ -276,7 +276,7 @@
 }
 
 @media (hover: hover) {
-  .option:not(.modelOption):hover:not(:disabled) {
+  .option:not(.modelOption):hover:not(:disabled, [aria-disabled="true"]) {
     background: var(--dsw-alias-interactive-bg-hover);
   }
 }
@@ -287,7 +287,7 @@
   background: transparent;
 }
 
-.option:disabled {
+.option:is(:disabled, [aria-disabled="true"]) {
   color: var(--dsw-alias-label-dimmed);
   cursor: default;
 }
@@ -391,4 +391,22 @@
   width: 12px;
   height: 12px;
   color: var(--dsw-alias-label-tertiary);
+}
+
+.speedStatus {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.speedStatusLabel {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
 }

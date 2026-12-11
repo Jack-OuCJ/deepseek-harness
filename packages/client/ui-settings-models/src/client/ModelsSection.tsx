@@ -34,6 +34,7 @@ import { CustomProviderCard } from './CustomProviderCard.tsx'
 import { deriveKeyRef, PI_AI_ADAPTER_NS, PI_AI_PROFILE_PATH, protocolChoices, providerUsable, reasoningLevelChoices } from './store.ts'
 import type { ModelsSettingsStore, ProviderRow } from './store.ts'
 import type { ModelsOperations } from './operations.ts'
+import type { CodexAuthorizationControls } from './codex-authorization.ts'
 import type { SettingsSchemaOperations } from './schema-operations.ts'
 import { ProviderEditor, type ProviderEditorProps } from './ProviderEditor.tsx'
 import type { en } from './locales.ts'
@@ -121,6 +122,7 @@ interface ProviderEditorRenderProps extends Pick<
 > {
   target: EditorTarget
   row: ProviderRow
+  refreshAuthorization: () => Promise<void>
 }
 
 /** Whether a settings layer holds no field: an absent layer, or one without a key. */
@@ -128,8 +130,19 @@ function emptyLayer(layer: unknown): boolean {
   return typeof layer !== 'object' || layer === null || Object.keys(layer).length === 0
 }
 
+function authorizationOf(
+  row: ProviderRow | undefined,
+  operations: ModelsOperations,
+  refresh: () => Promise<void>,
+): CodexAuthorizationControls | undefined {
+  const status = row?.codexAuthorization
+  const actions = operations.codexAuthorization
+  return status === undefined || actions === undefined ? undefined : { ...actions, status, refresh }
+}
+
 /** Render an editor for either the setup posture or an expanded provider row. */
-function renderProviderEditor({ target, row, ...props }: ProviderEditorRenderProps): ReactNode {
+function renderProviderEditor({ target, row, refreshAuthorization, ...props }: ProviderEditorRenderProps): ReactNode {
+  const authorization = authorizationOf(row, props.operations, refreshAuthorization)
   return (
     <ProviderEditor
       // A route's settings address changes when a provider row starts or stops serving it; a draft and
@@ -145,6 +158,7 @@ function renderProviderEditor({ target, row, ...props }: ProviderEditorRenderPro
       {...target.nativeAuth === undefined ? {} : { nativeAuth: target.nativeAuth }}
       {...row.credential === undefined ? {} : { credential: row.credential }}
       {...row.credentialChecks === undefined ? {} : { credentialChecks: row.credentialChecks }}
+      {...authorization === undefined ? {} : { codexAuthorization: authorization }}
       {...props}
     />
   )
@@ -423,6 +437,8 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
   const addRow = draft === undefined
     ? undefined
     : state.rows.find(row => row.entry.provider === draft.target.provider)
+  const refreshAuthorization = (): Promise<void> => controller.load()
+  const addAuthorization = mode === 'catalog' ? authorizationOf(addRow, operations, refreshAuthorization) : undefined
 
   return (
     <div className={styles['section']}>
@@ -464,6 +480,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                   namespace,
                   schema,
                   operations,
+                  refreshAuthorization,
                   t,
                   readOnly: !state.writable,
                   onClose: (changed) => { closeSetup(changed, target) },
@@ -473,6 +490,8 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
           }
           const open = !addOpen && editing?.provider === row.entry.provider
           const credentialConfigured = row.credential?.configured === true
+          const signedIn = row.codexAuthorization?.kind === 'ready' && row.codexAuthorization.status.configured
+          const configuredLabel = signedIn ? t('accountSignedIn') : t('credentialConfigured')
           const credentialMissing = !credentialConfigured
             && row.apiKeyEnv !== undefined
             && row.credential?.configured === false
@@ -500,13 +519,13 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                       </span>
                     )
                     : null}
-                  {credentialConfigured
+                  {credentialConfigured || signedIn
                     ? (
                       <span
                         className={`${styles['credentialDot']} ${styles['credentialDotConfigured']}`}
                         role="img"
-                        aria-label={t('credentialConfigured')}
-                        title={t('credentialConfigured')}
+                        aria-label={configuredLabel}
+                        title={configuredLabel}
                       />
                     )
                     : credentialMissing
@@ -581,6 +600,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                     : namespace,
                   schema,
                   operations,
+                  refreshAuthorization,
                   t,
                   hideTitle: true,
                   readOnly: !state.writable,
@@ -681,6 +701,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
                       {...draft.target.baseURLEnv === undefined ? {} : { baseURLEnv: draft.target.baseURLEnv }}
                       {...draft.target.nativeAuth === undefined ? {} : { nativeAuth: draft.target.nativeAuth }}
                       {...addRow?.credentialChecks === undefined ? {} : { credentialChecks: addRow.credentialChecks }}
+                      {...addAuthorization === undefined ? {} : { codexAuthorization: addAuthorization }}
                       t={t}
                       readOnly={!state.writable}
                       onClose={(changed) => { closeEditor(changed, draft.target) }}

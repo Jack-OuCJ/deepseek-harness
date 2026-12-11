@@ -8,7 +8,7 @@
 import type { ModelSelection } from '@deepseek-ai/dsh-agent/types'
 import type { PromptContentPart } from '@deepseek-ai/dsh-attachment/types'
 import type { Branded } from '@deepseek-ai/dsh-brand'
-import type { MessageId } from '@deepseek-ai/dsh-llm/types'
+import type { MessageId, ModelSpeed } from '@deepseek-ai/dsh-llm/types'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { KnownSubagentCatalogFields } from './projection-types.ts'
 // Type-only: the Workspace registry's archive-admission family map this runtime merges `subagent` into.
@@ -106,8 +106,10 @@ export interface SubagentSelectModelRequest {
   readonly childSessionId: SessionId
   readonly provider: string
   readonly model: string
-  /** Omission clears an explicit effort and uses the selected model's default. */
+  /** Omission uses the model's default. A speed choice keeps the child's current effort. */
   readonly reasoningEffort?: string
+  /** Update the saved speed for the child's current model. */
+  readonly speed?: ModelSpeed
 }
 
 /** Choice returned after the child's persistence barrier confirms it. */

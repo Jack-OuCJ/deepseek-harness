@@ -6,7 +6,7 @@ import type {
   ImageAttachmentLimits, ImageAttachmentRef, ImageMediaType,
 } from '@deepseek-ai/dsh-attachment'
 import type { Branded } from '@deepseek-ai/dsh-brand'
-import type { LlmAttemptId, MessageId } from '@deepseek-ai/dsh-llm/types'
+import type { LlmAttemptId, MessageId, ModelSpeed } from '@deepseek-ai/dsh-llm/types'
 import type { LlmModelBadge, TextBlock } from '@deepseek-ai/dsh-llm'
 import type { SessionId, SessionOrigin, SessionSeq, SessionSeqCursor } from '@deepseek-ai/dsh-session/types'
 import type { SessionProjectionMap, SessionProjectionSummaryExcluded, SessionProjectionSummaryValues } from '@deepseek-ai/dsh-session-projection/types'
@@ -84,6 +84,8 @@ export interface ModelSelection {
   readonly provider: string
   readonly model: string
   readonly reasoningEffort?: string
+  /** Explicit speed change for the current Session model. */
+  readonly speed?: ModelSpeed
 }
 
 /** One adapter-owned reasoning effort for an exact model route. */
@@ -105,6 +107,8 @@ export interface ModelCatalogModel {
   readonly name: string
   readonly description?: string
   readonly reasoning?: ModelReasoning
+  /** Selectable conversation speed tiers for this model. */
+  readonly speeds?: readonly ModelSpeed[]
   /** Provider-authored label shown beside the name; display data only. */
   readonly badge?: LlmModelBadge
 }

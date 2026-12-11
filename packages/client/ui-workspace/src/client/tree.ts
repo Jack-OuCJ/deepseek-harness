@@ -245,8 +245,13 @@ export type ArchivedFilter = 'default' | 'show' | 'only'
  * conversations open from their source Session's right Sidebar; archived
  * sessions follow the archived filter, while their accounting slots remain
  * either way so unarchiving restores position.
+ * @param session - Catalog row to check.
+ * @param current - Current Session identity, if blank rows may be shown.
+ * @param archived - Archived Session identities.
+ * @param archivedFilter - Archive visibility policy.
+ * @returns Whether the row is eligible for the list.
  */
-function sessionVisible(
+export function sessionVisible(
   session: SessionSummary,
   current: SessionId | undefined,
   archived: ReadonlySet<SessionId>,
