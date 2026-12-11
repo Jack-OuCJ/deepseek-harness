@@ -338,10 +338,7 @@ it('overlays the conversation and closes after navigation without losing its sid
       expect(await workspaceTree.getByRole('treeitem', { selected: true }).count()).toBe(0)
       await expect.poll(() => selectedRow.getByLabel('Pinned', { exact: true }).count()).toBe(1)
       expect(await unpin.isVisible()).toBe(true)
-      const timestamp = selectedRow.getByText(/^(?:now|\d+min)$/, { exact: true })
-      expect(await timestamp.count()).toBe(1)
-      expect(await timestamp.textContent()).toMatch(/^(?:now|\d+min)$/)
-      expect(await timestamp.isVisible()).toBe(false)
+      expect(await selectedRow.getByText(/^(?:now|\d+(?:min|h|d))$/).count()).toBe(0)
       const unpinBox = (await unpin.boundingBox())!
       const moreBox = (await more.boundingBox())!
       const folderMoreBox = (await workspaceButtons.nth(0).boundingBox())!
@@ -620,7 +617,7 @@ it('overlays the conversation and closes after navigation without losing its sid
         'reduced motion: drawer and mask settle without transitions',
         'Web header: only the sidebar opener remains, with 48px leading clearance',
         'below 768px: plugin and automation pages use 20px insets; Web view tabs align at 20px, while Desktop and wider Web tabs retain 28px',
-        'touch selected Session: More remains visible; update time is hidden; pinned rows offer Unpin before More with Workspace action spacing',
+        'touch selected Session: More remains visible; no update time is shown; pinned rows offer Unpin before More with Workspace action spacing',
         'touch Workspace: actions appear only while expanded, including after folding the focused row',
         'fine pointer: folded Workspace actions remain available on hover',
         'fine pointer: selected Session actions stay hidden until hover, including at 390px',

@@ -1601,11 +1601,11 @@ export async function readPersistedEvents(scaffold: WebScaffold, id: SessionId):
 /**
  * Relative-time buckets rendered by a dated row, in both dictionaries.
  *
- * Opt-in per capture: a session-tree golden asserts its own literal age (a
- * fresh row reads `now`, an older one does not), so collapsing the vocabulary
- * everywhere would delete that assertion. A region whose rows are dated from
- * live wall-clock state asks for it instead. Anchored on an aria label's
- * closing quote, where the bucket is always last.
+ * Opt-in per capture: a golden may assert a literal age, so collapsing the
+ * vocabulary everywhere would delete that assertion. A region whose rows are
+ * dated from live wall-clock state, such as the `@` Session menu, asks for it
+ * instead. Anchored on an aria label's closing quote, where the bucket is
+ * always last.
  */
 const ARIA_AGE =
   /(?:now|\d+min|\d+h|\d+d|\d+mo|\d+y|刚刚|\d+分钟|\d+小时|\d+天|\d+个月|\d+年)(?=")/g

@@ -147,7 +147,7 @@ it('shares a manual reminder on restored history without claiming its outcome', 
   expect(await errors(first)).toBe(0)
   expect(await row(first).getByText('Unread', { exact: true }).count()).toBe(1)
   await compareOrRefreshGolden(FAILED_EXPECTED, await captureStableAria(
-    first, `[data-row-key="session:${failedSessionId}"]`, scaffold.workspaceCwd, { normalizeAge: true },
+    first, `[data-row-key="session:${failedSessionId}"]`, scaffold.workspaceCwd,
   ), webSnapshotMode())
   const consoleState = watchConsole(second)
   const warningStart = consoleState.warnings.length
