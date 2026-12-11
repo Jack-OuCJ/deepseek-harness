@@ -923,6 +923,7 @@ async function runScenario(scenario: CorpusScenario): Promise<{
       return { answers: [{ id: question.id, selected: [choice === 'approve' ? 'Approve' : 'Keep planning'],
         ...choice === 'keep' ? { custom: 'Add rollback.' } : {} }] }
     }
+  const sessionId = 'fixture-root-session'
   const createHarness = (model = route.model): DeepSeekHarness => new DeepSeekHarness({
     profile: scenario.manifest.profile,
     ...(assertions.approvalOutcomes === undefined ? {} : { approvalRequests: true }),
@@ -935,7 +936,7 @@ async function runScenario(scenario: CorpusScenario): Promise<{
     cwd,
     provider: route.provider,
     model,
-    ...assertions.speed === undefined ? {} : { speed: assertions.speed },
+    ...assertions.speed === undefined ? {} : { initialSessionSpeed: { sessionId, speed: assertions.speed } },
     ...onUserQuestion === undefined ? {} : { onUserQuestion },
   })
   let harness = createHarness()
@@ -943,7 +944,6 @@ async function runScenario(scenario: CorpusScenario): Promise<{
     const notifications: HarnessNotification[] = []
     const observedMethods = new Set<string>()
     const results: RunResult[] = []
-    const sessionId = 'fixture-root-session'
     const liveSessions: (string | undefined)[] = [sessionId]
     if (assertions.approvalOutcomes !== undefined) {
       const outcomes = [...assertions.approvalOutcomes]

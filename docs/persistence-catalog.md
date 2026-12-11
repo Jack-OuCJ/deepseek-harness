@@ -201,7 +201,7 @@ Source: [`packages/interaction/action-cards/src/types.ts:71`](../packages/intera
 }
 ```
 
-Source: [`packages/core/agent/src/types.ts:114`](../packages/core/agent/src/types.ts)
+Source: [`packages/core/agent/src/types.ts:121`](../packages/core/agent/src/types.ts)
 
 ### `agent-preset/*`
 
@@ -717,7 +717,7 @@ Source: [`packages/llm/llm-retry/src/types.ts:11`](../packages/llm/llm-retry/src
 'model/selection': ModelSelection
 ```
 
-Source: [`packages/core/agent/src/types.ts:125`](../packages/core/agent/src/types.ts)
+Source: [`packages/core/agent/src/types.ts:132`](../packages/core/agent/src/types.ts)
 
 ### `permission/*`
 
@@ -4031,7 +4031,7 @@ Array of [`ImageOffloadTarget`](#persistence-type-sha256-1cde1bedde79c5e8a56aee9
 
 SHA-256: `96f4a9c81fc0f940ef71528a8cc66731ae4cf1f40d79680c5fe3c39f96d7723c`
 
-Sources: [`packages/core/agent/src/types.ts:40`](../packages/core/agent/src/types.ts)
+Sources: [`packages/core/agent/src/types.ts:47`](../packages/core/agent/src/types.ts)
 
 One of:
 
@@ -4609,7 +4609,7 @@ Sources: [`packages/llm/llm/src/message.ts:23`](../packages/llm/llm/src/message.
 
 SHA-256: `32172212c4235d747606f8c7193f3a12329d268281f4a9ce16c6e83bb99044c8`
 
-Sources: [`packages/core/agent/src/types.ts:79`](../packages/core/agent/src/types.ts)
+Sources: [`packages/core/agent/src/types.ts:86`](../packages/core/agent/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -6855,7 +6855,7 @@ Sources: [`packages/core/session/src/types.ts:447`](../packages/core/session/src
 
 SHA-256: `97d8a1aedb2a9e902529ee57f557c236b960a8210c1e79f64b2f65597282b2a3`
 
-Sources: [`packages/core/agent/src/types.ts:114`](../packages/core/agent/src/types.ts)
+Sources: [`packages/core/agent/src/types.ts:121`](../packages/core/agent/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
