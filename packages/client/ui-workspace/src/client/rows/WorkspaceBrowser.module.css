@@ -118,6 +118,11 @@
   transition-delay: 0s, 0s, 0s, 0s, 180ms;
 }
 
+/* The toolbar controls also apply to Pinned; both list titles sit by their rows. */
+.sectionLabelWithPins {
+  visibility: hidden;
+}
+
 .searchSlot {
   flex: 1;
   max-width: 28px;
@@ -393,6 +398,25 @@
   padding-bottom: 16px;
 }
 
+.pinnedSection {
+  margin-bottom: 8px;
+}
+
+/* Match the ordinary list's clearance above the shell's bottom fade. */
+.pinnedSection:last-child {
+  margin-bottom: 16px;
+}
+
+.listHeading {
+  margin: 0;
+  padding: 6px calc(var(--dsh-sidebar-row-padding) - 1px);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: 20px;
+}
+
+.pinnedList > * + *,
 .flatList > * + *,
 .searchTree > [role='treeitem'] + [role='treeitem'],
 .groupSection > * + * {

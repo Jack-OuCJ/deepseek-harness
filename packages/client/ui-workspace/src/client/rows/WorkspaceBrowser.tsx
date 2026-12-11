@@ -1,8 +1,8 @@
 /**
  * The workspace/session browsing region filling the sidebar shell's
  * `sidebar.workspaces` hole: section header (title + view options + add
- * workspace), search, the grouped tree or flat list, and the workspace
- * dialogs. Wide state renders the full browser; rail state renders the two
+ * workspace), search, the pinned section, the grouped tree or flat list, and
+ * the workspace dialogs. Wide state renders the full browser; rail state renders the two
  * region icons (search / add workspace) as 36px controls on the shell's shared
  * rail entry path, each requesting expansion through the owner share. Adding
  * is the header button's one action, so it raises the directory flow with no
@@ -14,7 +14,9 @@
  * are slot entries with their own behavior, so this component threads no
  * action callbacks and hosts no action surface.
  */
-import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Component, type CSSProperties, type ReactNode, type RefCallback, type RefObject, useCallback, useEffect, useMemo, useRef, useState,
+} from 'react'
 import clsx from 'clsx'
 import { WorkspaceDialogs } from './WorkspaceDialogs.tsx'
 import {
@@ -35,7 +37,7 @@ import type { WorkspaceBrowserProps } from '../contract/slots.ts'
 import type { ArchivedFilter, GroupNode, SessionNode, SessionOrderBy, SessionRowState } from '../tree.ts'
 import {
   currentRowSessionId, deriveFlat, deriveGroups, deriveSearchResults, orderByRecency, sessionSearchIndex, owningGroupKey,
-  owningParentFolder, pinCurrentBlank, reconcileManualOrder, sessionMemberIds, UNGROUPED_KEY,
+  owningParentFolder, pinCurrentBlank, pinnedSectionMembers, reconcileManualOrder, sessionMemberIds, UNGROUPED_KEY,
 } from '../tree.ts'
 import { ProjectRowItem, SearchResultItem, SessionNodeItem } from './Rows.tsx'
 import { FLAT_SESSION_ORDER_KEY, type SessionGroupBy } from '../stores.ts'
@@ -208,8 +210,6 @@ interface DragState {
   /** Workspace id, or {@link UNGROUPED_KEY} for the browser-local loose-session account. */
   accountKey: string
   sessionId: SessionNode['id']
-  /** Source row was pinned at drag start; drop targets share the pinned block. */
-  pinned: boolean
   /** Row the marker sits on and which half (insert above/below it). */
   over: { id: SessionNode['id']; half: 'before' | 'after' } | null
 }
@@ -224,11 +224,9 @@ function sessionDragOrder(
   const source = rows.find(row => row.id === drag.sessionId)
   const target = rows.find(row => row.id === over.id)
   if (source === undefined || target === undefined || source.blank
-    || source.pinned !== drag.pinned || target.pinned !== drag.pinned
     || source.id === target.id || !order.includes(source.id)) return
-  const section = rows.filter(row => row.pinned === drag.pinned)
-  const sourceIndex = section.findIndex(row => row.id === source.id)
-  const withoutSource = section.filter(row => row.id !== source.id)
+  const sourceIndex = rows.findIndex(row => row.id === source.id)
+  const withoutSource = rows.filter(row => row.id !== source.id)
   const insertAt = withoutSource.findIndex(row => row.id === target.id) + (over.half === 'after' ? 1 : 0)
   if (insertAt === sourceIndex) return
   const next = order.filter(id => id !== source.id)
@@ -284,6 +282,8 @@ type SessionTreeProps = Pick<
   setSessionOrder: (accountKey: string, order: readonly string[]) => void
   /** Registry-global pin and archive sets plus the archived-visibility choice. */
   rowState: SessionRowState
+  /** Visible Sessions rendered outside this tree in the top-level pinned section. */
+  pinnedIds: ReadonlySet<SessionId>
   /** Switch the archived filter back to the default hide-archived view. */
   onLeaveArchivedOnly: () => void
   /** Open the rename dialog from a row title double-click. */
@@ -313,7 +313,7 @@ function EmptySessions({ rowState, onLeaveArchivedOnly, t }: Pick<SessionTreePro
 /** The scrolling session tree; unmounting drops the sessions subscription and the session watermarks. */
 function SessionTree({
   list, useSessionStatus, startSession, open, workspaces, ungroupedSessionIds,
-  rowState, onLeaveArchivedOnly,
+  rowState, onLeaveArchivedOnly, pinnedIds,
   workspaceReady, animationResetKey, usePanelInfo, useSessionAccess, useWorkspaceAccess,
   onSessionRenameRequest,
   renderSlot, renderFactorySlot, useContextMenuOpener, useContextMenu,
@@ -341,7 +341,7 @@ function SessionTree({
   const workspaceDropCommitted = useRef(false)
   const nativeDragActive = drag !== null || workspaceDrag !== null
   useNativeDragAcceptance(nativeDragActive)
-  const currentGroup = current === undefined || !workspaceReady
+  const currentGroup = current === undefined || !workspaceReady || pinnedIds.has(current)
     ? undefined
     : owningGroupKey(workspaces, current)
   useEffect(() => {
@@ -398,6 +398,14 @@ function SessionTree({
   // A group hidden by a folded ancestor keeps its own expansion and rows but must not raise its watermark.
   const requiredWatermarks = new Map([...baselines].filter(([key]) => !underFoldedAncestor(key)))
   const sessionWatermarks = raiseWatermarks(storedWatermarks, requiredWatermarks)
+  if (drag !== null) {
+    const group = groups.find(candidate => candidate.key === drag.accountKey)
+    const visible = group !== undefined && !underFoldedAncestor(group.key)
+      && watermarkRows(group.sessions, sessionWatermarks[group.key] ?? SESSION_WATERMARK_BASE).rows
+        .some(row => row.id === drag.sessionId)
+    // A pin transfer can remove the source or push it below the watermark without dragend.
+    if (!visible) setDrag(null)
+  }
   // Raising during render keeps the watermark monotonic without committing a lower frame first.
   if (sessionWatermarks !== storedWatermarks) setStoredWatermarks(marks => raiseWatermarks(marks, requiredWatermarks))
   const dropWatermarks = (drop: (key: string) => boolean): void => {
@@ -575,18 +583,16 @@ function SessionTree({
           </div>
         )}
         {sessions.map((node) => {
-        // Session drag never leaves its browser-local account, and pinned
-        // rows reorder only within their leading pinned block.
+          // Session drag never leaves its browser-local account.
           const sameGroupDrag = drag !== null && drag.accountKey === group.key
-          const compatibleTarget = sameGroupDrag && drag.pinned === node.pinned
           const normalizeHalf = (half: 'before' | 'after'): 'before' | 'after' =>
             node.blank ? 'after' : half
           const dragProps = {
             start: () => {
               sessionDropCommitted.current = false
-              setDrag({ accountKey: group.key, sessionId: node.id, pinned: node.pinned, over: null })
+              setDrag({ accountKey: group.key, sessionId: node.id, over: null })
             },
-            active: compatibleTarget,
+            active: sameGroupDrag,
             marker: sameGroupDrag && drag.over?.id === node.id ? drag.over.half : null,
             hover: (half: 'before' | 'after') => {
             /* v8 ignore next -- narrowing guard: Rows gates hover on `active`, which is false while the drag state is null. */
@@ -653,30 +659,35 @@ function SessionTree({
     )
   }
 
+  if (groups.length === 0 && pinnedIds.size > 0) return null
   const groupRows = rootGroups.map(group => renderGroup(group, 0))
   return (
-    <HoverCardGroup className={clsx(css.treeBody, css.wide)}>
-      {workspaceDropAtListStart && <span className={css.listTopDropIndicator} aria-hidden="true" />}
-      <AnimatedRows
-        className={clsx(css.list, workspaceDropAtListStart && css.listTopDropActive)}
-        role="tree"
-        label={t('section.sessions')}
-        rowKeys={rowKeys}
-        ready={list.phase === 'ready' && workspaceReady && !nativeDragActive}
-        resetKey={JSON.stringify([animationResetKey, watermarkMotionKey])}
-      >
-        {groups.length === 0 && (
-          <EmptySessions rowState={rowState} onLeaveArchivedOnly={onLeaveArchivedOnly} t={t} />
-        )}
-        {groupRows}
-      </AnimatedRows>
-    </HoverCardGroup>
+    <>
+      {pinnedIds.size > 0 && <h2 className={css.listHeading}>{t('section.workspaces')}</h2>}
+      <HoverCardGroup className={clsx(css.treeBody, css.wide)}>
+        {workspaceDropAtListStart && <span className={css.listTopDropIndicator} aria-hidden="true" />}
+        <AnimatedRows
+          className={clsx(css.list, workspaceDropAtListStart && css.listTopDropActive)}
+          role="tree"
+          label={t('section.sessions')}
+          rowKeys={rowKeys}
+          ready={list.phase === 'ready' && workspaceReady && !nativeDragActive}
+          resetKey={JSON.stringify([animationResetKey, watermarkMotionKey])}
+        >
+          {groups.length === 0 && (
+            <EmptySessions rowState={rowState} onLeaveArchivedOnly={onLeaveArchivedOnly} t={t} />
+          )}
+          {groupRows}
+        </AnimatedRows>
+      </HoverCardGroup>
+    </>
   )
 }
 
-/** The flat "In one list" body: every session is one draggable top-level row. */
+/** A flat browsing section with its own drag targets and the shared flat order. */
 function FlatList({
-  list, sessionIds, rowState, onLeaveArchivedOnly, useSessionStatus, useSessionAccess, open, onSessionRenameRequest,
+  list, sessionIds, rowIds, pinnedSection = false, showHeading, rowState, onLeaveArchivedOnly,
+  useSessionStatus, useSessionAccess, open, onSessionRenameRequest,
   usePanelInfo, setSessionOrder, workspaceReady, animationResetKey,
   revealSessionId, onSessionRevealed, renderSlot, renderFactorySlot, useContextMenuOpener, useContextMenu, home, t,
 }: Pick<
@@ -699,15 +710,21 @@ function FlatList({
   | 't'
 > & {
   list: SessionListState
+  /** Complete flat account, including hidden rows, for drag writes. */
   sessionIds: readonly SessionId[]
+  /** The selected section's subset of that account. */
+  rowIds: readonly SessionId[]
+  pinnedSection?: boolean
+  showHeading: boolean
 }) {
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
   const statuses = useSessionStatus(s => s)
   const rows = useMemo(
-    () => deriveFlat(list, sessionIds, rowState, statuses),
-    [list, sessionIds, rowState, statuses],
+    () => deriveFlat(list, rowIds, rowState, statuses),
+    [list, rowIds, rowState, statuses],
   )
   const [drag, setDrag] = useState<DragState | null>(null)
+  if (drag !== null && !rows.some(row => row.id === drag.sessionId)) setDrag(null)
   const dropCommitted = useRef(false)
   useNativeDragAcceptance(drag !== null)
   const currentId = panelActive
@@ -720,13 +737,16 @@ function FlatList({
     const nextOrder = sessionDragOrder(sessionIds, rows, activeDrag, over)
     if (nextOrder !== undefined) setSessionOrder(FLAT_SESSION_ORDER_KEY, nextOrder)
   }
+  if (rows.length === 0 && showHeading) return null
   const now = Date.now()
+  const label = t(pinnedSection ? 'section.pinned' : 'section.sessions')
   return (
-    <HoverCardGroup className={clsx(css.treeBody, css.wide)}>
+    <HoverCardGroup className={clsx(css.treeBody, css.wide, pinnedSection && css.pinnedSection)}>
+      {showHeading && <h2 className={css.listHeading}>{label}</h2>}
       <AnimatedRows
-        className={clsx(css.list, css.flatList)}
+        className={clsx(pinnedSection ? css.pinnedList : css.list, !pinnedSection && css.flatList)}
         role="tree"
-        label={t('section.sessions')}
+        label={label}
         rowKeys={rows.length === 0 ? ['empty'] : rows.map(row => `session:${row.id}`)}
         ready={list.phase === 'ready' && workspaceReady && drag === null}
         resetKey={animationResetKey}
@@ -735,7 +755,7 @@ function FlatList({
           <EmptySessions rowState={rowState} onLeaveArchivedOnly={onLeaveArchivedOnly} t={t} />
         )}
         {rows.map((node) => {
-          const active = drag !== null && drag.pinned === node.pinned
+          const active = drag !== null
           const normalizeHalf = (half: 'before' | 'after'): 'before' | 'after' =>
             node.blank ? 'after' : half
           return (
@@ -756,7 +776,7 @@ function FlatList({
               drag={{
                 start: () => {
                   dropCommitted.current = false
-                  setDrag({ accountKey: FLAT_SESSION_ORDER_KEY, sessionId: node.id, pinned: node.pinned, over: null })
+                  setDrag({ accountKey: FLAT_SESSION_ORDER_KEY, sessionId: node.id, over: null })
                 },
                 active,
                 marker: active && drag.over?.id === node.id ? drag.over.half : null,
@@ -782,6 +802,44 @@ function FlatList({
       </AnimatedRows>
     </HoverCardGroup>
   )
+}
+
+interface WorkspaceListAreaProps {
+  listRef: RefObject<HTMLDivElement | null>
+  bindList: RefCallback<HTMLDivElement>
+  pinnedIds: ReadonlySet<SessionId>
+  children: ReactNode
+}
+
+/** Preserve focus when a pin transfer remounts the focused row under a different tree. */
+class WorkspaceListArea extends Component<WorkspaceListAreaProps, object, HTMLElement | null> {
+  override getSnapshotBeforeUpdate(previous: WorkspaceListAreaProps): HTMLElement | null {
+    if (previous.pinnedIds === this.props.pinnedIds) return null
+    const row = document.activeElement?.closest<HTMLElement>('[data-row-key^="session:"]')
+    const key = row?.dataset.rowKey
+    if (row === undefined || row === null || key === undefined || !this.props.listRef.current?.contains(row)) return null
+    const id = key.slice('session:'.length) as SessionId
+    return previous.pinnedIds.has(id) === this.props.pinnedIds.has(id) ? null : row
+  }
+
+  override componentDidUpdate(_previous: WorkspaceListAreaProps, _state: object, oldRow: HTMLElement | null): void {
+    if (oldRow === null || oldRow.isConnected || document.activeElement !== document.body) return
+    const list = this.props.listRef.current
+    if (list === null) return
+    const nextRow = Array.from(list.querySelectorAll<HTMLElement>('[data-row-key^="session:"]'))
+      .find(row => row.dataset.rowKey === oldRow.dataset.rowKey)
+    // The original Workspace may be folded or the returned row below its watermark.
+    if (nextRow === undefined) list.focus({ preventScroll: true })
+    else nextRow.focus()
+  }
+
+  override render() {
+    return (
+      <div ref={this.props.bindList} className={css.listArea} data-sidebar-list-area="" tabIndex={-1}>
+        {this.props.children}
+      </div>
+    )
+  }
 }
 
 interface RemoteSearchState {
@@ -1026,6 +1084,11 @@ export function WorkspaceBrowser({
       currentBlank !== undefined && flatMemberIds.includes(currentBlank) ? currentBlank : undefined,
     )
   }, [currentBlank, flatMemberIds, list.byId, orderBy, orderState, sessionOrderByAccount])
+  const pinnedIds = useMemo(() => pinnedSectionMembers(list, rowState), [list, rowState])
+  const pinnedRowIds = useMemo(() => orderedFlatSessionIds.filter(id => pinnedIds.has(id)), [orderedFlatSessionIds, pinnedIds])
+  const ordinaryRowIds = useMemo(() => orderedFlatSessionIds.filter(id => !pinnedIds.has(id)), [orderedFlatSessionIds, pinnedIds])
+  // Settle transfers between sections immediately rather than leaving an exit copy in the old one.
+  const animationResetKey = JSON.stringify([groupBy, orderBy, archivedFilter, [...pinnedIds].sort()])
   const activeSessionOrders = useMemo<Readonly<Record<string, readonly SessionId[]>>>(() => Object.fromEntries([
     ...orderedWorkspaces.map(workspace => [workspace.workspaceId, workspace.sessionIds] as const),
     [UNGROUPED_KEY, orderedUngroupedSessionIds] as const,
@@ -1102,6 +1165,8 @@ export function WorkspaceBrowser({
   }
   const [revealSessionId, setRevealSessionId] = useState<SessionId | undefined>(undefined)
   const normalizedQuery = sanitizeSearchQuery(query).trim()
+  const hasPinnedRows = normalizedQuery === '' && pinnedRowIds.length > 0
+  const revealPinned = revealSessionId !== undefined && pinnedIds.has(revealSessionId)
   const [remoteSearch, setRemoteSearch] = useState<RemoteSearchState>({
     query: '',
     status: 'idle',
@@ -1113,6 +1178,11 @@ export function WorkspaceBrowser({
   // The list area is this section's own vertical scroller; the sidebar hands wheel
   // scrolling over its viewport to it once the navigation has moved away.
   const { bindScrollerRef } = useSectionScroller()
+  const listRef = useRef<HTMLDivElement>(null)
+  const bindList = useCallback((node: HTMLDivElement | null) => {
+    listRef.current = node
+    if (wide) return bindScrollerRef(node)
+  }, [bindScrollerRef, wide])
   const focusSearch = useCallback(() => {
     searchInput.current?.focus({ preventScroll: true })
   }, [])
@@ -1225,11 +1295,42 @@ export function WorkspaceBrowser({
       console.warn('session unarchive rejected:', reason)
     })
   }
+  const renderFlatSection = (rowIds: readonly SessionId[], pinnedSection = false) => (
+    <FlatList
+      useSessionAccess={useSessionAccess}
+      usePanelInfo={usePanelInfo}
+      list={list}
+      sessionIds={orderedFlatSessionIds}
+      rowIds={rowIds}
+      pinnedSection={pinnedSection}
+      showHeading={hasPinnedRows}
+      rowState={rowState}
+      onLeaveArchivedOnly={leaveArchivedOnly}
+      workspaceReady={workspaceReady}
+      animationResetKey={animationResetKey}
+      useSessionStatus={useSessionStatus}
+      open={guardedOpen}
+      onSessionRenameRequest={requestSessionRename}
+      renderSlot={renderSlot}
+      renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
+      useContextMenuOpener={useContextMenuOpener}
+      setSessionOrder={saveSessionOrder}
+      revealSessionId={pinnedSection === revealPinned ? revealSessionId : undefined}
+      onSessionRevealed={acknowledgeSessionReveal}
+      home={home}
+      t={t}
+    />
+  )
   return (
     <div className={clsx(css.root, !wide && css.rail)}>
       <div className={clsx(css.sectionHeader, wide && searchSpacingMotionEnabled && css.searchSpacingMotion)} data-sidebar-workspace-header="">
         {wide && (
-          <span className={clsx(css.sectionLabel, css.wide, searchExpanded && css.sectionLabelHidden)}>
+          <span
+            className={clsx(
+              css.sectionLabel, css.wide, searchExpanded && css.sectionLabelHidden, hasPinnedRows && css.sectionLabelWithPins,
+            )}
+            aria-hidden={hasPinnedRows || undefined}
+          >
             {groupBy === 'flat' ? t('section.sessions') : t('section.workspaces')}
           </span>
         )}
@@ -1361,7 +1462,8 @@ export function WorkspaceBrowser({
 
       {/* Always-mounted seat keeps the region's flex slot while the list
           itself is wide-only. */}
-      <div ref={wide ? bindScrollerRef : undefined} className={css.listArea} data-sidebar-list-area="">
+      <WorkspaceListArea listRef={listRef} bindList={bindList} pinnedIds={pinnedIds}>
+        {wide && hasPinnedRows && renderFlatSection(pinnedRowIds, true)}
         {wide && (normalizedQuery !== ''
           ? (
             <SearchResults
@@ -1381,29 +1483,7 @@ export function WorkspaceBrowser({
             />
           )
           : groupBy === 'flat'
-            ? (
-              <FlatList
-                useSessionAccess={useSessionAccess}
-                usePanelInfo={usePanelInfo}
-                list={list}
-                sessionIds={orderedFlatSessionIds}
-                rowState={rowState}
-                onLeaveArchivedOnly={leaveArchivedOnly}
-                workspaceReady={workspaceReady}
-                animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}`}
-                useSessionStatus={useSessionStatus}
-                open={guardedOpen}
-                onSessionRenameRequest={requestSessionRename}
-                renderSlot={renderSlot}
-                renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
-                useContextMenuOpener={useContextMenuOpener}
-                setSessionOrder={saveSessionOrder}
-                revealSessionId={revealSessionId}
-                onSessionRevealed={acknowledgeSessionReveal}
-                home={home}
-                t={t}
-              />
-            )
+            ? renderFlatSection(ordinaryRowIds)
             : (
               <SessionTree
                 useSessionAccess={useSessionAccess}
@@ -1420,7 +1500,8 @@ export function WorkspaceBrowser({
                 ungroupedSessionIds={orderedUngroupedSessionIds}
                 workspaceReady={workspaceReady}
                 nestWorkspaces={groupBy === 'workspace-tree'}
-                animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}`}
+                animationResetKey={animationResetKey}
+                pinnedIds={pinnedIds}
                 groupExpansion={groupExpansion}
                 setGroupExpanded={actions.setGroupExpanded}
                 setSessionOrder={saveSessionOrder}
@@ -1429,13 +1510,13 @@ export function WorkspaceBrowser({
                 startSession={startSession}
                 open={guardedOpen}
                 insertWorkspaceBefore={insertWorkspaceBefore}
-                revealSessionId={revealSessionId}
+                revealSessionId={revealPinned ? undefined : revealSessionId}
                 onSessionRevealed={acknowledgeSessionReveal}
                 home={home}
                 t={t}
               />
             ))}
-      </div>
+      </WorkspaceListArea>
 
       {workspaceActionRequest !== null && <WorkspaceDialogs key={`${workspaceActionRequest.action}/${workspaceActionRequest.workspaceId}`}
         request={workspaceActionRequest} workspaces={workspaces} renameWorkspace={renameWorkspace} deleteWorkspace={deleteWorkspace}
