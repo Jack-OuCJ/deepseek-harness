@@ -33,8 +33,11 @@
   en: e46a141f9126c45f
   zh: 15f6011c36baa20c
 /deepseek-ai-dsh-subagent/use-this-package/child-presets:
-  en: 3486c481e0a21ad6
-  zh: e41ad433198c8e90
+  en: b2bf30fcc725dc0f
+  zh: 45ac962be6cb3b0d
+/deepseek-ai-dsh-subagent/use-this-package/child-roles:
+  en: 7488eabadbf00a07
+  zh: 96a4b868ad8d872f
 /deepseek-ai-dsh-subagent/use-this-package/child-model-choices:
   en: 68a4bba6ac0d9535
   zh: ed9a54f973b1686f
@@ -60,11 +63,11 @@
   en: ba22f6dd5f15f405
   zh: a469c6a4e49adea9
 /deepseek-ai-dsh-subagent/understand-the-implementation/restoring-child-composition:
-  en: a8ae8fec313bbf63
-  zh: b2711228c67b2885
+  en: 927d4358b3a03a42
+  zh: d9bcfc2a59c169ee
 /deepseek-ai-dsh-subagent/understand-the-implementation/ownership-and-invariants:
-  en: 46ecefd726b0c2f1
-  zh: 15c3ee54f2e49add
+  en: f04a88b933a19166
+  zh: 4b164ebd1347328a
 /deepseek-ai-dsh-subagent/further-exploration:
   en: 5b0f408dd901d90a
   zh: e11866d5fd878327
@@ -125,6 +128,18 @@
 /deepseek-ai-dsh-subagent/model-experience/child-delegation-scope-statement/kv-cache-effect:
   en: 59e848fca82a46fb
   zh: fcd6a8a2bb58609f
+/deepseek-ai-dsh-subagent/model-experience/role-instructions-and-tools:
+  en: 6dab5ba26f9c4ffb
+  zh: 1947d7443c361a21
+/deepseek-ai-dsh-subagent/model-experience/role-instructions-and-tools/what-the-model-sees:
+  en: e71263726adf171e
+  zh: 2a888e07716ed60f
+/deepseek-ai-dsh-subagent/model-experience/role-instructions-and-tools/token-effect:
+  en: 9e6c07d12bd87874
+  zh: 98a251cf40233d7e
+/deepseek-ai-dsh-subagent/model-experience/role-instructions-and-tools/kv-cache-effect:
+  en: 7e46cc91620c32ef
+  zh: b72ca5e4b4fa4ba0
 /deepseek-ai-dsh-subagent/known-limitations-and-deferred-work:
   en: f529f4af8b7ecffd
   zh: a92c6e7215280529

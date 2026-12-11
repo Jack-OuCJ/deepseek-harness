@@ -28,4 +28,6 @@ The shipped child schedule deny lists are absent. Reminder schemas remain visibl
 
 ## Consequences
 
-Preset selection owns new child persona and tools. Fork cannot independently replace persona or trim inherited tools, and JavaScript configuration with the removed keys fails explicitly. Historical restoration retains its previous semantics. Focused tests cover removed-key diagnostics, historical persona/filter restoration, inherited reminder schemas and executor refusal; recorded sessions cover preset-owned tool availability, fork reminder refusals, and messaging guidance.
+Preset selection owns the child's base persona and tools. [Custom subagent roles](../feature/2026-12-11-custom-subagent-roles.md) add fixed instructions and an optional read-only policy for a fresh local spawn without restoring the removed overrides. Fork cannot independently replace persona or trim inherited tools, and JavaScript configuration with the removed keys fails explicitly. Historical restoration retains its previous semantics.
+
+Focused tests cover removed-key diagnostics, historical persona/filter restoration, inherited reminder schemas and executor refusal; recorded sessions cover preset-owned tool availability, fork reminder refusals, and messaging guidance.

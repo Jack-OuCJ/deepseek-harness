@@ -5,7 +5,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -76,6 +76,34 @@ function toolResultTexts(agent: Agent): string[] {
       .map(block => block.text)
       .join(''))
 }
+
+describe('read-only role policy', () => {
+  it('reads without granting write tools even when the parent has full access', async () => {
+    const file = join(workspace, 'existing.txt')
+    await writeFile(file, 'original content')
+    const script = [
+      toolCallResponse('read-file', 'read', { file_path: file }),
+      toolCallResponse('write-file', 'write', { file_path: file, content: 'unexpected overwrite' }),
+      textResponse('finished'),
+    ]
+    const { ctx, parent } = await setupWalled(script)
+    setSandboxMode(parent.session, 'danger-full-access')
+    const run = await startPreparedActivation({
+      ...spawnRequest(parent), role: { instructions: 'Inspect the file.', permission: 'read-only' },
+    })
+    expect((await run.result).stopReason).toBe('completed')
+    const child = run.localAgent
+    expect(child.session.snapshotEvents()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'sandbox/mode', data: { mode: 'read-only', source: 'delegation' } }),
+      expect.objectContaining({ type: 'approval/policy', data: { policy: 'never', source: 'delegation' } }),
+    ]))
+    const [read, write] = toolResultTexts(child)
+    expect(read).toContain('original content')
+    expect(write).toContain('unknown tool "write"')
+    expect(ctx.tools.get('write', parent)).toBeDefined()
+    expect(await readFile(file, 'utf8')).toBe('original content')
+  })
+})
 
 describe('in-process policy inheritance', () => {
   it.each(['auto', 'danger-full-access'] as const)(

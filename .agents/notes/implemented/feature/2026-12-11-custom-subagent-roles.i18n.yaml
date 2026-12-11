@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for 2026-12-11-custom-subagent-roles.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-12-11-custom-subagent-roles.md
+/agent-note-custom-subagent-roles:
+  en: 7ec1fe1d7be93c72
+  zh: 578f0412ce9fbdf1
+/agent-note-custom-subagent-roles/problem:
+  en: b609a44034395785
+  zh: 0c0ef257bb589b82
+/agent-note-custom-subagent-roles/decision:
+  en: 56f461dbe37ac41e
+  zh: 439c9980917e98c1
+/agent-note-custom-subagent-roles/alternatives-considered:
+  en: d5e2bf4688355798
+  zh: 4110ebdbc3c8af17
+/agent-note-custom-subagent-roles/consequences:
+  en: 5bef8f767e0496cf
+  zh: eadc21f3fcbcb299

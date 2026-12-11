@@ -1,9 +1,13 @@
-/** Staged editor for the Host-owned subagent default route and model allowlist. */
+/** Staged editor for the Host-owned subagent model settings and custom roles. */
 
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { ModelProviderGroup } from '@deepseek-ai/dsh-api-remotes/client'
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { SettingsFormScope, SettingsFormShell } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import {
+  MAX_SUBAGENT_ROLES, roleHasErrors, sameRoles, validateRoles, type SubagentRole, type SubagentRoleActions,
+  type SubagentRoleDraft, type SubagentRoleErrors, type SubagentRoleModel, type SubagentRoleModelCandidate, type SubagentRoleRow,
+} from './subagent-role-draft.ts'
 
 /** Namespace of the Host-owned subagent model-selection preference. */
 export const SUBAGENT_MODEL_SELECTION_NS = 'subagent-model-selection-settings'
@@ -22,6 +26,8 @@ export interface SubagentModelSelectionSettings {
   allowedModels: AllowedSubagentModel[]
   /** Route for children started without route fields; omission inherits the parent route. */
   defaultModel?: AllowedSubagentModel
+  /** Custom roles available independently of the model-selection switch. */
+  roles?: readonly SubagentRole[]
 }
 
 /** One catalog row joined with a stored route that may no longer be advertised. */
@@ -54,6 +60,12 @@ export interface SubagentModelSelectionCardState extends SettingsFormShell {
   catalogPartial: boolean
   /** Whether a newer Host revision invalidated the current draft. */
   conflicted: boolean
+  /** Whether the enabled allowlist currently needs at least one selected model. */
+  missingAllowedModel: boolean
+  /** Staged custom roles, including validation feedback and retained unavailable bindings. */
+  roles: readonly SubagentRoleRow[]
+  /** Currently advertised and allowed role model choices. */
+  roleModels: readonly SubagentRoleModelCandidate[]
 }
 
 /** Registration-side face for the subagent model-selection card. */
@@ -70,9 +82,11 @@ export interface SubagentModelSelectionCardFace {
   selectDefault: (key: string | undefined) => void
   /** Retry the adapter directory. */
   retryCatalog: () => void
-  /** Persist the switch and exact routes as one revision-fenced mutation. */
+  /** Stage custom role edits in this same settings draft. */
+  roleActions: SubagentRoleActions
+  /** Persist model and role changes in one revision-fenced mutation. */
   save: () => void
-  /** Drop the staged enabled state and route choices. */
+  /** Discard all staged settings in this namespace. */
   discard: () => void
 }
 
@@ -140,11 +154,14 @@ function sameRoutes(left: readonly AllowedSubagentModel[], right: readonly Allow
 /** Bridges one configuration form and the live adapter directory onto a staged card. */
 export class SubagentModelSelectionCardController {
   private catalogGroups: readonly ModelProviderGroup[] = []
-  private catalogPartial = false
+  private catalogFailedProviders: ReadonlySet<string> = new Set()
   private catalogStatus: SubagentModelSelectionCardState['catalogStatus'] = 'idle'
   private draftEnabled: boolean | undefined
   private draftRoutes: Map<string, AllowedSubagentModel> | undefined
   private draftDefault: AllowedSubagentModel | undefined
+  private draftRoles: readonly SubagentRoleDraft[] | undefined
+  private roleKeys = new Map<string, number[]>()
+  private nextRoleKey = 0
   private draftRevision: number | undefined
   private saving = false
   private failed = false
@@ -168,7 +185,7 @@ export class SubagentModelSelectionCardController {
     this.unsubscribe = scope.subscribe(() => {
       if (!this.saving && this.draftRoutes !== undefined
         && this.scope.getSnapshot().revision !== this.draftRevision) {
-        if (this.matchesHost()) this.clearDraft()
+        if (this.matchesHost()) this.clearDraft(true)
         else this.conflicted = true
       }
       if (this.catalogWanted()) void this.loadCatalog()
@@ -196,6 +213,14 @@ export class SubagentModelSelectionCardController {
       toggleModel: (key) => { this.toggleModel(key) },
       selectDefault: (key) => { this.selectDefault(key) },
       retryCatalog: () => { void this.loadCatalog() },
+      roleActions: {
+        add: () => this.addRole(),
+        remove: (key) => { this.removeRole(key) },
+        edit: (key, fields) => { this.updateRole(key, role => ({ ...role, ...fields })) },
+        toggle: (key) => { this.updateRole(key, role => ({ ...role, enabled: !role.enabled })) },
+        selectModel: (key, modelKey) => { this.selectRoleModel(key, modelKey) },
+        selectEffort: (key, effort) => { this.selectRoleEffort(key, effort) },
+      },
       save: () => { void this.save() },
       discard: () => { this.discard() },
     }
@@ -214,10 +239,38 @@ export class SubagentModelSelectionCardController {
     return this.draftRoutes === undefined ? this.currentDefault() : this.draftDefault
   }
 
-  private matchesHost(): boolean {
+  private currentRoles(): readonly SubagentRole[] {
+    return (this.scope.getSnapshot().value?.roles ?? []).map(({ model, ...role }) => {
+      if (model == null) return role
+      const { provider, model: modelId, reasoningEffort } = model
+      return { ...role, model: { provider, model: modelId, ...reasoningEffort == null ? {} : { reasoningEffort } } }
+    })
+  }
+
+  private currentRoleDrafts(): SubagentRoleDraft[] {
+    const previous = this.roleKeys
+    const keys = new Map<string, number[]>()
+    const drafts = this.currentRoles().map((role) => {
+      // Direct settings edits can contain duplicate ids; keep every occurrence editable.
+      const siblings = keys.get(role.id) ?? []
+      const key = previous.get(role.id)?.[siblings.length] ?? this.nextRoleKey++
+      siblings.push(key)
+      keys.set(role.id, siblings)
+      return { key, role }
+    })
+    this.roleKeys = keys
+    return drafts
+  }
+
+  private matchesHostModels(): boolean {
     return this.currentEnabled() === this.enabled()
       && sameRoutes(this.currentRoutes(), this.desiredRoutes())
       && sameDefault(this.currentDefault(), this.desiredDefault())
+  }
+
+  private matchesHost(): boolean {
+    return this.matchesHostModels()
+      && (this.draftRoles === undefined || sameRoles(this.currentRoles(), this.draftRoles.map(draft => draft.role)))
   }
 
   /** The default-route choice is always shown, so the catalog loads once the form is ready. */
@@ -245,6 +298,7 @@ export class SubagentModelSelectionCardController {
         snapshot.value?.allowedModels.map(route => [subagentModelKey(route), { ...route }]) ?? [],
       )
       this.draftDefault = this.currentDefault()
+      this.draftRoles = this.currentRoleDrafts()
       this.draftRevision = snapshot.revision
     }
     return this.draftRoutes
@@ -281,10 +335,79 @@ export class SubagentModelSelectionCardController {
     this.publish()
   }
 
-  private clearDraft(): void {
+  private addRole(): number | undefined {
+    if (!this.rolesWritable()) return undefined
+    const drafts = this.desiredRoleDrafts()
+    if (drafts.length >= MAX_SUBAGENT_ROLES) return undefined
+    const key = this.nextRoleKey++
+    this.stageRoles([...drafts, { key, role: { id: '', description: '', instructions: '', enabled: true, permission: 'inherit' } }])
+    return key
+  }
+
+  private removeRole(key: number): void {
+    if (!this.rolesWritable()) return
+    const drafts = this.desiredRoleDrafts()
+    const next = drafts.filter(draft => draft.key !== key)
+    if (next.length !== drafts.length) this.stageRoles(next)
+  }
+
+  private updateRole(key: number, edit: (role: SubagentRole) => SubagentRole): void {
+    if (!this.rolesWritable()) return
+    const drafts = this.desiredRoleDrafts()
+    const index = drafts.findIndex(draft => draft.key === key)
+    const draft = drafts[index]
+    if (draft === undefined) return
+    const next = edit(draft.role)
+    if (next !== draft.role) this.stageRoles(drafts.with(index, { key, role: next }))
+  }
+
+  private rolesWritable(): boolean {
+    const { status, writable } = this.scope.getSnapshot()
+    return !this.disposed && status === 'ready' && writable && !this.saving
+  }
+
+  private stageRoles(drafts: readonly SubagentRoleDraft[]): void {
+    this.beginDraft()
+    this.draftRoles = drafts
+    this.failed = false
+    this.publish()
+  }
+
+  private selectRoleModel(key: number, modelKey: string | undefined): void {
+    this.updateRole(key, (role) => {
+      if (modelKey === undefined) {
+        const { model, ...inherit } = role
+        return model === undefined ? role : inherit
+      }
+      const candidate = this.roleModels().find(model => model.key === modelKey)
+      return candidate === undefined || (role.model !== undefined && subagentModelKey(role.model) === modelKey)
+        ? role
+        : { ...role, model: { provider: candidate.provider, model: candidate.model } }
+    })
+  }
+
+  private selectRoleEffort(key: number, effort: string | undefined): void {
+    this.updateRole(key, (role) => {
+      if (role.model === undefined || role.model.reasoningEffort === effort) return role
+      const { provider, model } = role.model
+      const candidate = this.roleModels().find(candidate => candidate.provider === provider && candidate.model === model)
+      if (candidate === undefined || (effort !== undefined && !candidate.efforts.some(choice => choice.id === effort))) return role
+      return { ...role, model: { provider, model, ...effort === undefined ? {} : { reasoningEffort: effort } } }
+    })
+  }
+
+  private desiredRoleDrafts(): readonly SubagentRoleDraft[] {
+    return this.draftRoles ?? this.currentRoleDrafts()
+  }
+
+  private clearDraft(landed = false): void {
+    if (landed && this.draftRoles !== undefined) {
+      this.roleKeys = new Map(this.draftRoles.map(({ key, role }) => [role.id, [key]]))
+    }
     this.draftEnabled = undefined
     this.draftRoutes = undefined
     this.draftDefault = undefined
+    this.draftRoles = undefined
     this.draftRevision = undefined
     this.failed = false
     this.conflicted = false
@@ -321,8 +444,12 @@ export class SubagentModelSelectionCardController {
     const desiredEnabled = this.enabled()
     const desired = this.desiredRoutes()
     const desiredDefault = this.desiredDefault()
-    if (this.disposed || snapshot.status !== 'ready' || !snapshot.writable || this.saving
-      || this.matchesHost() || (desiredEnabled && desired.length === 0)) return
+    const drafts = this.desiredRoleDrafts()
+    const desiredRoles = drafts.map(draft => draft.role)
+    const rolesChanged = !sameRoles(this.currentRoles(), desiredRoles)
+    const modelsChanged = !this.matchesHostModels()
+    if (!this.rolesWritable() || (!modelsChanged && !rolesChanged) || (desiredEnabled && desired.length === 0)
+      || validateRoles(drafts).some(roleHasErrors)) return
     if (this.draftRoutes !== undefined && snapshot.revision !== this.draftRevision) {
       this.conflicted = true
       this.publish()
@@ -334,23 +461,26 @@ export class SubagentModelSelectionCardController {
     this.conflicted = false
     this.publish()
     await this.scope.mutate([
-      { op: 'set', path: ['enabled'], value: desiredEnabled },
-      {
-        op: 'set',
-        path: ['allowedModels'],
-        value: desired.map(route => ({ provider: route.provider, model: route.model })),
-      },
+      ...modelsChanged ? [
+        { op: 'set' as const, path: ['enabled'], value: desiredEnabled },
+        { op: 'set' as const, path: ['allowedModels'], value: desired.map(route => ({ ...route })) },
+      ] : [],
       ...sameDefault(this.currentDefault(), desiredDefault)
         ? []
         : [desiredDefault === undefined
           ? { op: 'unset' as const, path: ['defaultModel'] }
           : { op: 'set' as const, path: ['defaultModel'], value: { ...desiredDefault } }],
+      ...rolesChanged ? [{
+        op: 'set' as const,
+        path: ['roles'],
+        value: desiredRoles.map(({ model, ...role }) => ({ ...role, ...model === undefined ? {} : { model: { ...model } } })),
+      }] : [],
     ], this.draftRevision)
     if (generation !== this.saveGeneration) return
     const landed = this.matchesHost()
     this.saving = false
     this.failed = !landed
-    if (landed) this.clearDraft()
+    if (landed) this.clearDraft(true)
     this.publish()
   }
 
@@ -359,7 +489,7 @@ export class SubagentModelSelectionCardController {
     if (this.disposed) return
     this.catalogGeneration += 1
     this.catalogStatus = 'idle'
-    this.catalogPartial = false
+    this.catalogFailedProviders = new Set()
     if (this.catalogWanted()) void this.loadCatalog()
     else this.publish()
   }
@@ -370,6 +500,7 @@ export class SubagentModelSelectionCardController {
     this.saveGeneration += 1
     this.saving = false
     this.clearDraft()
+    this.roleKeys.clear()
     this.catalogGroups = []
     this.refreshCatalog()
   }
@@ -378,13 +509,13 @@ export class SubagentModelSelectionCardController {
     if (this.disposed || this.catalogStatus === 'loading') return
     const generation = this.catalogGeneration
     this.catalogStatus = 'loading'
-    this.catalogPartial = false
+    this.catalogFailedProviders = new Set()
     this.publish()
     const response = await this.ctx.remote.session.modelCatalog()
     if (generation !== this.catalogGeneration) return
     if (response.ok) {
       this.catalogGroups = response.value.groups
-      this.catalogPartial = response.value.failures.length > 0
+      this.catalogFailedProviders = new Set(response.value.failures.map(failure => failure.id))
       this.catalogStatus = 'ready'
     } else {
       this.catalogStatus = 'error'
@@ -392,16 +523,54 @@ export class SubagentModelSelectionCardController {
     this.publish()
   }
 
+  private roleModels(): SubagentRoleModelCandidate[] {
+    if (this.catalogStatus !== 'ready') return []
+    const allowed = this.enabled() ? this.selected() : undefined
+    return this.catalogGroups.flatMap(group => group.models.flatMap((model) => {
+      const route = { provider: group.id, model: model.id }
+      const key = subagentModelKey(route)
+      return allowed !== undefined && !allowed.has(key) ? [] : [{
+        ...route, key, providerName: group.name, modelName: model.name, efforts: model.reasoning?.efforts ?? [],
+      }]
+    }))
+  }
+
+  private bindingStatus(
+    binding: SubagentRoleModel | undefined,
+    models: ReadonlyMap<string, SubagentRoleModelCandidate>,
+    allowed: ReadonlySet<string> | undefined,
+  ): SubagentRoleRow['bindingStatus'] {
+    if (binding === undefined) return undefined
+    const key = subagentModelKey(binding)
+    if (allowed !== undefined && !allowed.has(key)) return 'unavailable'
+    if (this.catalogStatus !== 'ready' || this.catalogFailedProviders.has(binding.provider)) return 'unverified'
+    const model = models.get(key)
+    return model === undefined
+      || (binding.reasoningEffort !== undefined && !model.efforts.some(effort => effort.id === binding.reasoningEffort))
+      ? 'unavailable'
+      : undefined
+  }
+
   private projection(): SubagentModelSelectionCardState {
     const snapshot = this.scope.getSnapshot()
-    const desired = this.desiredRoutes()
     const desiredDefault = this.desiredDefault()
     const enabled = this.enabled()
+    const allowed = enabled ? this.selected() : undefined
+    const missingAllowedModel = allowed?.size === 0
+    const roleModels = this.roleModels()
+    const modelByKey = new Map(roleModels.map(model => [model.key, model]))
+    const drafts = this.desiredRoleDrafts()
+    const errors = validateRoles(drafts)
+    const roles = drafts.map((draft, index): SubagentRoleRow => {
+      const bindingStatus = this.bindingStatus(draft.role.model, modelByKey, allowed)
+      const draftErrors = errors[index] as SubagentRoleErrors // validateRoles maps this same draft array.
+      return { ...draft, errors: draftErrors, ...bindingStatus === undefined ? {} : { bindingStatus } }
+    })
     return {
       available: snapshot.status === 'ready',
       writable: snapshot.writable,
       dirty: !this.matchesHost(),
-      invalid: enabled && desired.length === 0,
+      invalid: missingAllowedModel || errors.some(roleHasErrors),
       saving: this.saving,
       failed: this.failed,
       enabled,
@@ -409,8 +578,11 @@ export class SubagentModelSelectionCardController {
       defaultCandidates: this.defaultCandidates(),
       defaultKey: desiredDefault === undefined ? undefined : subagentModelKey(desiredDefault),
       catalogStatus: this.catalogStatus,
-      catalogPartial: this.catalogPartial,
+      catalogPartial: this.catalogFailedProviders.size > 0,
       conflicted: this.conflicted,
+      missingAllowedModel,
+      roles,
+      roleModels,
     }
   }
 

@@ -13,6 +13,8 @@ import type { ReasoningEffortId, ToolCallId } from '@deepseek-ai/dsh-llm/types'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { assembleContextFor } from '@deepseek-ai/dsh-agent'
+import type { SubagentRole } from '../src/role-selection.ts'
 import SubagentRuntime, { resolveChildAgentOptions } from '@deepseek-ai/dsh-subagent'
 import type { SubagentStartRequest } from '@deepseek-ai/dsh-subagent'
 import { Session, type SessionId } from '@deepseek-ai/dsh-session'
@@ -60,9 +62,11 @@ describe('dsh-tool-subagent model selection', () => {
     agentOptions?: Agent['options'],
     supportsOverrides = true,
     agentRouteDefaults?: Readonly<{ provider: string; model: string }>,
+    hostRoles?: SubagentRole[],
   ) {
     const ctx = await setup({
       provider: 'local', withModelSelection: supportsOverrides, parentAgentOptions: PARENT_MODEL,
+      ...hostRoles === undefined ? {} : { hostRoles, hostDefaultModel: { provider: 'alpha', model: 'other-model' } },
       ...agentOptions === undefined ? {} : { agentOptions },
     })
     const root = await mkdtemp(join(tmpdir(), 'dsh-child-model-'))
@@ -74,16 +78,19 @@ describe('dsh-tool-subagent model selection', () => {
     await ctx.plugin(JsonlSessionPersistence, { root })
     await ctx.plugin(TestSessionQuery)
     const prepare = vi.fn(async () => ({}))
-    ctx.subagents.registerProvider({
+    const disposeProvider = ctx.subagents.registerProvider({
       name: 'local',
-      capabilities: { agentOptions: supportsOverrides, agentPreset: false, outputSchema: true, depthLimit: true },
+      capabilities: {
+        agentOptions: supportsOverrides, agentPreset: false, outputSchema: true, depthLimit: true,
+        ...hostRoles === undefined ? {} : { role: true },
+      },
       inheritsParentContext: false,
       ...agentRouteDefaults === undefined ? {} : { agentRouteDefaults },
       prepareContinuable: prepare,
     })
     const adapter = new MockAdapter(['hang'], REASONING)
     ctx.llm.registerAdapter(['alpha'], adapter)
-    return { ctx, parent: modelSelectionSetupAgent(ctx), prepare, adapter }
+    return { ctx, parent: modelSelectionSetupAgent(ctx), prepare, adapter, disposeProvider }
   }
 
   async function childFromResult(ctx: Context, result: Awaited<ReturnType<typeof callSubagent>>): Promise<Agent> {
@@ -104,6 +111,106 @@ describe('dsh-tool-subagent model selection', () => {
     expect(child.options.maxTokens).toBe(321)
     expect(child.session.snapshotEvents().find(event => event.type === 'model/selection')?.data)
       .toEqual({ provider: 'alpha', model: 'selected-model' })
+  })
+
+  it.each([true, false])('offers enabled roles and starts the chosen role (binding available: %s)', async (available) => {
+    const reviewer: SubagentRole = {
+      id: 'reviewer', description: 'Review an existing change', instructions: 'Report only verified findings.',
+      permission: 'inherit', enabled: true, model: { provider: 'alpha', model: 'parent-model' },
+    }
+    const { ctx, parent, prepare } = await localTool(undefined, true, undefined, [
+      reviewer, { ...reviewer, id: 'disabled', enabled: false },
+    ])
+    vi.spyOn(ctx.llm, 'isModelInCatalog').mockResolvedValue(available)
+    const assembly = await ctx.systemPrompt.assemble(assembleContextFor(parent))
+    const roles = assembly.contexts.find(part => part.name === 'tool:subagent:roles')?.text
+    expect(roles).toContain('Prefer a suitable role')
+    const { id, description, permission, model } = reviewer
+    expect(roles).toContain(JSON.stringify({ id, description, permission, model }))
+    expect(roles).not.toContain('disabled')
+    expect(roles).not.toContain(reviewer.instructions)
+    const task = { description: 'Review changes', prompt: 'Inspect the attached changes.' }
+    const disabled = await callSubagent(ctx, { ...task, role: 'disabled' })
+    expect(disabled.error?.info?.code).toBe('INVALID_ARGS')
+    expect(text(disabled)).toContain('Select an enabled subagent role')
+    const conflict = await callSubagent(ctx, { ...task, role: 'reviewer', provider: 'alpha', model: 'selected-model' })
+    expect(conflict.error?.info?.code).toBe('INVALID_ARGS')
+    expect(text(conflict)).toContain('Use `role` without `provider`')
+    expect(prepare).not.toHaveBeenCalled()
+    const child = await childFromResult(ctx, await callSubagent(ctx, { ...task, role: 'reviewer' }))
+    expect(child.model.current()).toEqual(available ? { provider: 'alpha', model: 'parent-model' } : PARENT_MODEL)
+    const childAssembly = await child.ctx.systemPrompt.assemble(assembleContextFor(child))
+    expect(childAssembly.sections.some(section => section.text.includes(reviewer.instructions))).toBe(true)
+    const free = await childFromResult(ctx, await callSubagent(ctx, { ...task, provider: 'alpha', model: 'selected-model' }))
+    expect(free.model.current()).toEqual({ provider: 'alpha', model: 'selected-model' })
+  })
+
+  it('inherits the parent route for an unbound role and retains the configured token limit', async () => {
+    const role: SubagentRole = {
+      id: 'reviewer', description: 'Review changes', instructions: 'Report verified issues.',
+      permission: 'inherit', enabled: true,
+    }
+    const { ctx, parent } = await localTool(
+      { provider: 'alpha', model: 'configured-model', maxTokens: 321 }, true, undefined, [role],
+    )
+    const assembly = await ctx.systemPrompt.assemble(assembleContextFor(parent))
+    const roles = assembly.contexts.find(part => part.name === 'tool:subagent:roles')?.text
+    const { id, description, permission } = role
+    expect(roles).toContain(JSON.stringify({ id, description, permission, model: 'inherit parent' }))
+
+    const result = await callSubagent(ctx, { description, prompt: 'Review.', role: id })
+    const child = await childFromResult(ctx, result)
+    expect(child.model.current()).toEqual(PARENT_MODEL)
+    expect(child.options.maxTokens).toBe(321)
+  })
+
+  it.each(['role', 'allowlist', 'provider'] as const)('honors a %s change while checking binding availability', async (change) => {
+    const role: SubagentRole = {
+      id: 'reviewer', description: 'Review changes', instructions: 'Report verified issues.',
+      permission: 'inherit', enabled: true, model: { provider: 'alpha', model: 'selected-model' },
+    }
+    const { ctx, prepare, disposeProvider } = await localTool(undefined, true, undefined, [role])
+    const replacement = vi.fn(async () => ({}))
+    const entered = Promise.withResolvers<undefined>()
+    const discovery = Promise.withResolvers<boolean>()
+    vi.spyOn(ctx.llm, 'isModelInCatalog').mockImplementation(async () => {
+      entered.resolve(undefined)
+      return discovery.promise
+    })
+    const pending = callSubagent(ctx, { description: 'Review changes', prompt: 'Review.', role: role.id })
+    try {
+      await entered.promise
+      if (change === 'provider') {
+        disposeProvider()
+        ctx.subagents.registerProvider({
+          name: 'local',
+          capabilities: { agentOptions: true, agentPreset: false, outputSchema: true, depthLimit: true, role: true },
+          inheritsParentContext: false,
+          prepareContinuable: replacement,
+        })
+      } else if (change === 'role') {
+        vi.spyOn(ctx.subagentModelSelection, 'roles').mockReturnValue([{ ...role, enabled: false }])
+      } else {
+        vi.spyOn(ctx.subagentModelSelection, 'allowedRoutes').mockReturnValue([{ provider: 'alpha', model: 'other-model' }])
+      }
+      discovery.resolve(true)
+      const result = await pending
+      if (change === 'provider') {
+        expect(result.error?.info).toEqual({ name: 'SubagentError', code: 'PROVIDER_CHANGED' })
+        expect(text(result)).toContain('changed while resolving the child role')
+        expect(prepare).not.toHaveBeenCalled()
+        expect(replacement).not.toHaveBeenCalled()
+      } else if (change === 'role') {
+        expect(result.error?.info?.code).toBe('INVALID_ARGS')
+        expect(prepare).not.toHaveBeenCalled()
+      } else {
+        const child = await childFromResult(ctx, result)
+        expect(child.model.current()).toEqual(PARENT_MODEL)
+      }
+    } finally {
+      discovery.resolve(false)
+      await pending
+    }
   })
 
   it('keeps the local choice fixed when the parent changes during route preflight', async () => {

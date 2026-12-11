@@ -8,7 +8,7 @@ Source: [`packages/core/tools/src/index.ts`](../../packages/core/tools/src/index
 
 ## `ToolDefinition` — a registered tool
 
-A `ToolSchema` (the model-facing fields) plus a mandatory canonical output declaration, the `execute` function, host-only scheduler metadata, an optional final-content callback, and optional UI presenters. The registry holds these; the loop dispatches calls through them. `projectToolSchema()` builds each model-facing `ToolSchema` by an explicit allowlist — `output`/`execute`/`projectContent`/`finalizeContent`/`timeoutMs`/`guidance`/`isConcurrencySafe`/`presentCall`/`presentResult` must never leak into a model request.
+A `ToolSchema` (the model-facing fields) plus a mandatory canonical output declaration, the `execute` function, host-only scheduler metadata, an optional final-content callback, and optional UI presenters. The registry holds these; the loop dispatches calls through them. `projectToolSchema()` builds each model-facing `ToolSchema` by an explicit allowlist — `output`/`readOnly`/`execute`/`projectContent`/`finalizeContent`/`timeoutMs`/`guidance`/`isConcurrencySafe`/`presentCall`/`presentResult` must never leak into a model request.
 
 ```ts type-equiv
 /** Tool-owned canonical output contract used after the body returns a JSON value. */
@@ -27,6 +27,12 @@ interface ToolOutputDefinition {
 interface ToolDefinition extends ToolSchema {
   /** Mandatory canonical output declaration. */
   readonly output: ToolOutputDefinition
+  /**
+   * Host-only opt-in for audited read-only execution. No arguments may enable
+   * external mutations, arbitrary code or commands, or delegation to another agent.
+   * Ordinary session recording, result storage and final result delivery are permitted.
+   */
+  readonly readOnly?: true
   /**
    * Run one accepted call and return only its canonical lossless-JSON value.
    * Async work must observe or forward `exec.signal` and settle only after its
@@ -228,6 +234,13 @@ A `ToolRegistry` is a set of directly callable entries. Including a registry rea
  * owns no batch execution of its entries.
  */
 interface ToolRegistry {
+  /**
+   * Optional pure predicate a filtering root uses for included registrations.
+   * `ctx.tools` applies the same predicate to their system prompt guidance.
+   * @param tool - the resolved registration in the viewing scope.
+   * @returns whether the root can expose that registration to the model.
+   */
+  admitsRegistration?(tool: ToolDefinition): boolean
   /**
    * Add one tool. A registry without scopes ignores the caller's scope.
    * @param tool - validated definition; duplicate names in the same place fail.
@@ -715,6 +728,16 @@ include(registry: Pick<ToolRegistry, 'get' | 'getAll'>): () => void
  * @throws Error when the context is unscoped, the filter is empty, a name is `run_code`, or an `allow` name is not inherited.
  */
 restrict(filter: ToolRestriction): () => void
+
+/**
+ * Check model visibility of one exact registration, including registrations
+ * a root binds inside programs rather than exposing directly.
+ * @param tool - registered tool definition to check, not its name or schema.
+ * @param scope - viewing Agent or preset; omission selects the unscoped view.
+ * @returns true when this scope resolves the definition and no root filter excludes it.
+ * @throws ToolCompositionError when the deciding scope offers conflicting definitions for this name.
+ */
+admitsRegistration(tool: ToolDefinition, scope?: ScopeKey): boolean
 
 /**
  * Resolve one entry of the root a scope selects: a native root resolves the

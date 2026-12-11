@@ -57,6 +57,12 @@ export interface ToolDefinition extends ToolSchema {
   /** Mandatory canonical output declaration. */
   readonly output: ToolOutputDefinition
   /**
+   * Host-only opt-in for audited read-only execution. No arguments may enable
+   * external mutations, arbitrary code or commands, or delegation to another agent.
+   * Ordinary session recording, result storage and final result delivery are permitted.
+   */
+  readonly readOnly?: true
+  /**
    * Run one accepted call and return only its canonical lossless-JSON value.
    * Async work must observe or forward `exec.signal` and settle only after its
    * owned work reaches quiescence. The executor preserves caller cancellation

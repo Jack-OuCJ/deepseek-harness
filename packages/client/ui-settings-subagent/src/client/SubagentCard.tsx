@@ -1,4 +1,4 @@
-/** One settings card for Subagent delegation limits and model authorization. */
+/** One settings card for Subagent delegation limits, model authorization, and roles. */
 
 import { useId } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -7,6 +7,7 @@ import { SettingsForm } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { formLabels } from './locales.ts'
 import { SubagentLimitsFields } from './SubagentLimitsFields.tsx'
 import { SubagentModelSelectionFields } from './SubagentModelSelectionFields.tsx'
+import { SubagentRoleFields } from './SubagentRoleFields.tsx'
 import { subagentCardShell, type SubagentCardFace } from './subagent-card-controller.ts'
 import css from './SubagentCard.module.css'
 
@@ -45,6 +46,15 @@ export function SubagentCard(props: SubagentCardProps) {
             <SubagentModelSelectionFields t={t} state={{ ...models, saving: state.saving }}
               toggleEnabled={props.toggleEnabled} toggleModel={props.toggleModel} retryCatalog={props.retryCatalog}
               selectDefault={props.selectDefault} />
+          </section>
+        )
+        : null}
+      {models.available
+        ? (
+          <section className={css.section} aria-labelledby={`${headingId}-roles`}>
+            <h3 className={css.heading} id={`${headingId}-roles`}>{t('subagentRolesTitle')}</h3>
+            <SubagentRoleFields t={t} rows={models.roles} models={models.roleModels}
+              disabled={!models.writable || state.saving} actions={props.roleActions} />
           </section>
         )
         : null}

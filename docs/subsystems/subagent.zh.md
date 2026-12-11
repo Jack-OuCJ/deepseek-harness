@@ -33,6 +33,8 @@ interface SubagentCapabilities {
   readonly agentPreset: boolean
   readonly outputSchema: boolean
   readonly depthLimit: boolean
+  /** Fresh local children may receive a trusted role overlay; no parent history is accepted. */
+  readonly role?: true
 }
 ```
 
@@ -94,6 +96,8 @@ interface SubagentStartRequest {
    * parent context.
    */
   readonly agentPreset?: string
+  /** Trusted Host input for a fresh local provider with {@link SubagentCapabilities.role}; never forward raw model arguments. */
+  readonly role?: SubagentRoleOverlay
   /** Optional short display label persisted with a session-backed child. */
   readonly label?: string
   /** Initial task; local continuable children record it as a message from the parent agent. */
@@ -147,7 +151,7 @@ interface ResolvedSubagentStartRequest extends SubagentStartRequest {
 
 只有 spawn 支持独立的 `agentPreset`；省略选择与 fork 都继承父方的活跃组装。[子级 preset 规则](../../packages/subagent/subagent/README.zh.md#restoring-child-composition)定义显式选择、事件顺序和历史恢复行为。
 
-本地子级模型使用 Agent 的 `modelSelection` 投影。创建在继承历史之后、发布之前记录完整的初始选择；后续切换模型不重写 descriptor。descriptor 只记录身份字段；历史组装字段仍可读取。参见[子级模型规则](../../packages/subagent/subagent/README.zh.md#child-model-choices)。
+本地子级模型使用 Agent 的 `modelSelection` 投影。创建在继承历史之后、发布之前记录完整的初始选择；后续切换模型不重写 descriptor。descriptor 记录身份和[派发时选定的角色](../../packages/subagent/subagent/README.zh.md#restoring-child-composition)（如有）；历史组装字段仍可读取。参见[子级模型规则](../../packages/subagent/subagent/README.zh.md#child-model-choices)。
 
 本地子代理拥有持久 Session，最多有一个在线 activation。Manager 预留身份和容量，通过后端准备子代理，并管理输入准入、冷恢复以及先子后父的释放顺序。activation 结果在资源释放和完成通知之后结算。释放操作单独报告清理失败，不会覆盖已捕获的结果。结构化结果提交会关闭该 activation 的输入；之后的冷恢复不会继承输出 schema。
 
@@ -467,7 +471,7 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
 
 ### `ctx.subagentModelSelection` — `SubagentModelSelectionConfig`
 
-Host settings owner whose current value authorizes explicit child routes and names the default child route in every Session.
+Host settings owner for live custom roles, child route authorization, and the default child route.
 
 ```ts cordis-catalog
 /**
@@ -485,6 +489,13 @@ allowedRoutes(): AllowedModelRoute[] | undefined
  * @returns a detached route, or undefined when the setting names none.
  */
 defaultRoute(): AllowedModelRoute | undefined
+
+/**
+ * Read the live role list independently of the explicit-model policy.
+ * @returns Detached role definitions, including disabled roles and stale model bindings.
+ * @throws {SubagentError} `INVALID_MODEL_SELECTION_SETTINGS` when an id repeats.
+ */
+roles(): SubagentRole[]
 ```
 
 Source: [`packages/subagent/tool-subagent/src/model-selection-settings.ts`](../../packages/subagent/tool-subagent/src/model-selection-settings.ts)

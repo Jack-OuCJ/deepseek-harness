@@ -8,7 +8,7 @@
 
 ## `ToolDefinition` — 一个已注册的工具
 
-由一个 `ToolSchema`（面向模型的字段）、必需的规范输出声明、`execute` 函数、仅供宿主使用的调度器元数据、可选的最终内容回调和可选 UI 展示函数组成。注册表持有这些定义，循环通过它们分派调用。`projectToolSchema()` 通过显式允许列表构建每个面向模型的 `ToolSchema`；`output`/`execute`/`projectContent`/`finalizeContent`/`timeoutMs`/`guidance`/`isConcurrencySafe`/`presentCall`/`presentResult` 绝不能泄漏到模型请求中。
+由一个 `ToolSchema`（面向模型的字段）、必需的规范输出声明、`execute` 函数、仅供宿主使用的调度器元数据、可选的最终内容回调和可选 UI 展示函数组成。注册表持有这些定义，循环通过它们分派调用。`projectToolSchema()` 通过显式允许列表构建每个面向模型的 `ToolSchema`；`output`/`readOnly`/`execute`/`projectContent`/`finalizeContent`/`timeoutMs`/`guidance`/`isConcurrencySafe`/`presentCall`/`presentResult` 绝不能泄漏到模型请求中。
 
 ```ts type-equiv
 /** Tool-owned canonical output contract used after the body returns a JSON value. */
@@ -27,6 +27,12 @@ interface ToolOutputDefinition {
 interface ToolDefinition extends ToolSchema {
   /** Mandatory canonical output declaration. */
   readonly output: ToolOutputDefinition
+  /**
+   * Host-only opt-in for audited read-only execution. No arguments may enable
+   * external mutations, arbitrary code or commands, or delegation to another agent.
+   * Ordinary session recording, result storage and final result delivery are permitted.
+   */
+  readonly readOnly?: true
   /**
    * Run one accepted call and return only its canonical lossless-JSON value.
    * Async work must observe or forward `exec.signal` and settle only after its
@@ -230,6 +236,13 @@ interface ToolRestriction {
  * owns no batch execution of its entries.
  */
 interface ToolRegistry {
+  /**
+   * Optional pure predicate a filtering root uses for included registrations.
+   * `ctx.tools` applies the same predicate to their system prompt guidance.
+   * @param tool - the resolved registration in the viewing scope.
+   * @returns whether the root can expose that registration to the model.
+   */
+  admitsRegistration?(tool: ToolDefinition): boolean
   /**
    * Add one tool. A registry without scopes ignores the caller's scope.
    * @param tool - validated definition; duplicate names in the same place fail.
@@ -717,6 +730,16 @@ include(registry: Pick<ToolRegistry, 'get' | 'getAll'>): () => void
  * @throws Error when the context is unscoped, the filter is empty, a name is `run_code`, or an `allow` name is not inherited.
  */
 restrict(filter: ToolRestriction): () => void
+
+/**
+ * Check model visibility of one exact registration, including registrations
+ * a root binds inside programs rather than exposing directly.
+ * @param tool - registered tool definition to check, not its name or schema.
+ * @param scope - viewing Agent or preset; omission selects the unscoped view.
+ * @returns true when this scope resolves the definition and no root filter excludes it.
+ * @throws ToolCompositionError when the deciding scope offers conflicting definitions for this name.
+ */
+admitsRegistration(tool: ToolDefinition, scope?: ScopeKey): boolean
 
 /**
  * Resolve one entry of the root a scope selects: a native root resolves the

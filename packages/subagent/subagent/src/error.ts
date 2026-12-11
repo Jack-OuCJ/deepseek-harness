@@ -13,6 +13,8 @@ import { HarnessError } from '@deepseek-ai/dsh-llm'
 export type SubagentErrorCode =
   /** A provider registration or a request needs a capability the selected backend lacks. */
   | 'UNSUPPORTED_CAPABILITY'
+  /** The selected composition cannot include the child's system role instructions. */
+  | 'ROLE_PROMPT_UNAVAILABLE'
   /** A provider with the same name is already registered. */
   | 'DUPLICATE_PROVIDER'
   /** No subagent provider is registered under the requested name. */

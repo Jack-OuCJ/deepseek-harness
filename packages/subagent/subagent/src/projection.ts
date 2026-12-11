@@ -178,7 +178,6 @@ export const subagentIdentityProjectionDefinition = {
     return identity === undefined ? {} : { identity }
   },
   wire: { viewSchema: identitySchema, view: state => state.identity ?? null },
-  // Bumped when the identity gained its `seq` field: an older checkpoint row
-  // would replay into a value the schema rejects, so it must refold instead.
-  stateVersion: 2,
+  // Readers that do not support role descriptors can checkpoint them as absent.
+  stateVersion: 3,
 } satisfies ProjectionDefinition<'subagent', IdentityState>

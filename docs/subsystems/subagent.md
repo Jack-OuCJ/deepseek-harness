@@ -33,6 +33,8 @@ interface SubagentCapabilities {
   readonly agentPreset: boolean
   readonly outputSchema: boolean
   readonly depthLimit: boolean
+  /** Fresh local children may receive a trusted role overlay; no parent history is accepted. */
+  readonly role?: true
 }
 ```
 
@@ -94,6 +96,8 @@ interface SubagentStartRequest {
    * parent context.
    */
   readonly agentPreset?: string
+  /** Trusted Host input for a fresh local provider with {@link SubagentCapabilities.role}; never forward raw model arguments. */
+  readonly role?: SubagentRoleOverlay
   /** Optional short display label persisted with a session-backed child. */
   readonly label?: string
   /** Initial task; local continuable children record it as a message from the parent agent. */
@@ -147,7 +151,7 @@ interface ResolvedSubagentStartRequest extends SubagentStartRequest {
 
 Spawn alone supports an independent `agentPreset`; omission and fork inherit the parent's active composition. The [child preset rules](../../packages/subagent/subagent/README.md#restoring-child-composition) define explicit selection, event ordering, and historical restoration.
 
-Local child models use the Agent's `modelSelection` projection. Creation records a complete initial choice after inherited history and before publication; later model changes never rewrite the descriptor. The descriptor records identity fields; historical composition fields remain readable. See the [child model rules](../../packages/subagent/subagent/README.md#child-model-choices).
+Local child models use the Agent's `modelSelection` projection. Creation records a complete initial choice after inherited history and before publication; later model changes never rewrite the descriptor. The descriptor records identity and any [role resolved at dispatch](../../packages/subagent/subagent/README.md#restoring-child-composition); historical composition fields remain readable. See the [child model rules](../../packages/subagent/subagent/README.md#child-model-choices).
 
 A local child has a durable Session and at most one live activation. The manager reserves identity and capacity, prepares the child through its backend, and owns input admission, cold resume, and child-first disposal. The activation result settles after resource release and completion notification. Disposal reports cleanup failure separately without replacing a captured result. Structured capture closes input for that activation; a later cold resume does not inherit the output schema.
 
@@ -465,7 +469,7 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
 
 ### `ctx.subagentModelSelection` — `SubagentModelSelectionConfig`
 
-Host settings owner whose current value authorizes explicit child routes and names the default child route in every Session.
+Host settings owner for live custom roles, child route authorization, and the default child route.
 
 ```ts cordis-catalog
 /**
@@ -483,6 +487,13 @@ allowedRoutes(): AllowedModelRoute[] | undefined
  * @returns a detached route, or undefined when the setting names none.
  */
 defaultRoute(): AllowedModelRoute | undefined
+
+/**
+ * Read the live role list independently of the explicit-model policy.
+ * @returns Detached role definitions, including disabled roles and stale model bindings.
+ * @throws {SubagentError} `INVALID_MODEL_SELECTION_SETTINGS` when an id repeats.
+ */
+roles(): SubagentRole[]
 ```
 
 Source: [`packages/subagent/tool-subagent/src/model-selection-settings.ts`](../../packages/subagent/tool-subagent/src/model-selection-settings.ts)

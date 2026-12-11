@@ -53,6 +53,7 @@ export function startPreparedActivation(request: SubagentStartRequest, prepared:
     name: provider,
     capabilities: {
       agentOptions: true, agentPreset: prepared.seed === undefined, outputSchema: true, depthLimit: true,
+      ...prepared.seed === undefined ? { role: true } : {},
     },
     inheritsParentContext: prepared.seed !== undefined,
     prepareContinuable: () => Promise.resolve(prepared),

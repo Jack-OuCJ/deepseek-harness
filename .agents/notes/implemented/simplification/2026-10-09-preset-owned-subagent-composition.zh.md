@@ -28,4 +28,6 @@ Agent Preset 已经组合 persona 和工具插件。独立的子级 persona 和�
 
 ## 后果
 
-preset 选择拥有新子级的 persona 和工具。fork 不能独立替换 persona 或裁剪继承工具，含已删除键的 JavaScript 配置会明确报错。历史恢复保留原有语义。针对性测试覆盖删除键的诊断、历史 persona／filter 恢复、继承的提醒 schema 及执行器拒绝；会话录制覆盖由 preset 控制的工具可用性、fork 提醒拒绝及消息指引。
+preset 选择决定子级的基础 persona 和工具。[自定义 subagent 角色](../feature/2026-12-11-custom-subagent-roles.zh.md)为本地 spawn 新建的子级附加固定指令和可选的只读策略，不恢复已删除的覆盖方式。fork 不能独立替换 persona 或裁剪继承工具，含已删除键的 JavaScript 配置会明确报错。历史恢复保留原有语义。
+
+针对性测试覆盖删除键的诊断、历史 persona／filter 恢复、继承的提醒 schema 及执行器拒绝；会话录制覆盖由 preset 控制的工具可用性、fork 提醒拒绝及消息指引。

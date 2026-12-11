@@ -75,6 +75,13 @@ kind: "package-reference"
 
 进程内 spawn 接受独立的 `agentPreset`；fork 与外部后端拒绝此选项。省略选择时，本地子级加入父方当前的 preset 代际。显式 id 挂载当前可用代际，即使该 id 与父方相同。通过 [`dsh-tool-subagent`](../tool-subagent/README.zh.md#selecting-a-child-preset) 配置模型可选项，并在 [preset 组装](../../preset/agent-preset-registry/README.zh.md)中配置 persona 与工具。
 
+<a id="child-roles"></a>
+### 子级角色
+
+[自定义角色](../tool-subagent/README.zh.md#selecting-a-role)在子级的系统提示词中附加指令，不替换 preset 的 persona。若组装使用完整系统提示词，或遗漏角色指令，启动与冷恢复均以 `ROLE_PROMPT_UNAVAILABLE` 拒绝。后续模型请求执行同一规则。
+
+角色可以保留常规委派权限，也可将子级设为只读。只读子级可调用其组装中经过审计的文件读取和搜索工具。工具执行器禁止修改文件、任意命令或代码执行、再次委派和 agent 间消息。内部会话记录与结构化结果交付不受该限制。
+
 <a id="child-model-choices"></a>
 ### 子级模型选择
 
@@ -153,6 +160,8 @@ kind: "package-reference"
 
 没有保存 preset 的目标使用宿主组装。保存了 persona 或工具限制的历史 descriptor 在 preset 组装后重新应用它们。持久权限策略从目标自身日志回放。恢复使用当前注册的 preset 定义，不跨重启保留旧代际。
 
+带角色的描述符保存派发时选定的指令与权限模式。冷恢复直接重新应用这两项，不读取当前角色设置，即使角色已修改、停用或删除。
+
 恢复的 Agent 从子级的 `modelSelection` 投影读取模型：待生效的选择优先于最近请求，适配器补充的默认强度保持隐式。保存了初始路由的历史 descriptor 仅在投影没有模型时提供该路由。折叠包含继承的 fork 历史，因此旧 fork 可能使用继承的父级选择恢复，而非 descriptor 中的模型。新子级在继承历史后记录自身初始选择。既没有已记录选择、也没有完整已保存路由的子级在激活前被拒绝恢复；为其选择模型后即可恢复。恢复不读取创建者或树根的当前模型。
 
 ### 所有权与不变式
@@ -160,7 +169,7 @@ kind: "package-reference"
 - **管理器拥有已接受工作**——未发布的失败会回滚；已发布句柄仅取消并释放确切 activation。所有实例归 subagent 树根管理；创建父级 id 保持不变。
 - **注册受 effect 作用域约束**——移除提供方会阻止新启动，但绝不撤销已接受的运行。
 - **Agent 消息权限由树决定**——确切在线发送者和目标必须属于同一个根。冷投递验证目标描述符和创建目录后仅恢复目标。最终收件箱准入重新检查发送者与 subagent 树根；恢复失败释放新建实例。
-- **描述符仅进日志**——它是会话事件，不进入模型历史，并跨压缩（compaction）保留；写入器记录身份与委派后端，模型选择属于子级自身的 `model/selection` 事件。历史组装字段与 one-shot 描述符仍可读取。
+- **描述符仅进日志**——它是会话事件，不进入模型历史，并跨压缩（compaction）保留。写入器记录身份、委派后端以及派发时选定的[角色信息](#restoring-child-composition)（如有）。模型选择属于子级自身的 `model/selection` 事件。历史组装字段与 one-shot 描述符仍可读取。
 - **本 runtime 为子代理回答归档准入**（[接缝](../../workspace/workspace/README.zh.md)）——活动查询、以父级原因取消和步骤执行前的拒绝都使用托管实例的创建祖先，即使中间创建者已离线。尚无已发布 Activation 的 Agent 使用在线 header 血缘；普通 fork 保持独立。名称取自当前身份投影中的最新 descriptor，且该 descriptor 必须属于孩子自身的日志；身份缺失、无效、来自继承或没有名称时只报告 id。报告不依赖 Session query 服务，并在身份投影注册完成后启用。每次取消的失败都单独收敛。Agent 注册表拥有父级回合，job 提供方拥有任务，API Session Controller 检查已归档 Session 和可用的 header 血缘。
 
 </details>
@@ -253,6 +262,20 @@ You are a delegated subagent: your permission scope was fixed when you were star
 #### KV Cache 影响
 
 子级内部前缀稳定：该声明在子 agent 生命周期内绝不变化，因此只写入第一份运行时上下文快照一次。父级侧不会直接使缓存失效；具名工具消费方共同负责请求前缀的任何变化。
+
+### 角色指令与工具
+
+#### 模型看到什么
+
+子级在系统提示词的 `## Role instructions` 下看到角色指令。只读子级只看到获准的工具 schema，并收到以下运行时上下文提示：`You are a read-only subagent. Use only the tools offered to you. You cannot modify files, run programs, delegate, or send messages to other agents.`
+
+#### Token 影响
+
+角色为子级提示词增加指令。只读模式还会替换常规委派提示，并省去未获准的工具 schema。
+
+#### KV Cache 影响
+
+角色指令在子级会话内保持不变，冷恢复后也一样。只读模式下，子级的工具前缀与不受此限制的子级不同。
 
 ## 已知限制与延期工作
 

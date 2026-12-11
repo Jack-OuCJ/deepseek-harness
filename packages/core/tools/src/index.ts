@@ -204,7 +204,7 @@ export class ToolsService extends Service implements ToolRegistry {
    * @throws ToolCompositionError when the deciding scope offers several definitions under one of the names.
    */
   private guidanceText(tools: readonly ToolDefinition[], guidance: ToolGuidance, context: AssembleContext): string {
-    const available = new Set(tools.filter(tool => this.registered(tool.name, context.scope) === tool).map(tool => tool.name))
+    const available = new Set(tools.filter(tool => this.admitsRegistration(tool, context.scope)).map(tool => tool.name))
     if (available.size === 0) return ''
     return typeof guidance.text === 'string' ? guidance.text : guidance.text([...available].sort())
   }
@@ -359,6 +359,20 @@ export class ToolsService extends Service implements ToolRegistry {
   }
 
   /**
+   * Check model visibility of one exact registration, including registrations
+   * a root binds inside programs rather than exposing directly.
+   * @param tool - registered tool definition to check, not its name or schema.
+   * @param scope - viewing Agent or preset; omission selects the unscoped view.
+   * @returns true when this scope resolves the definition and no root filter excludes it.
+   * @throws ToolCompositionError when the deciding scope offers conflicting definitions for this name.
+   */
+  admitsRegistration(tool: ToolDefinition, scope?: ScopeKey): boolean {
+    if (this.registered(tool.name, scope) !== tool) return false
+    const root = this.rootSelection(scope)?.registry
+    return root?.admitsRegistration?.(tool) ?? true
+  }
+
+  /**
    * Resolve one entry of the root a scope selects: a native root resolves the
    * scope's registrations, a PTC root only its program entry.
    * @param name - entry name.
@@ -477,10 +491,13 @@ export class ToolsService extends Service implements ToolRegistry {
    * @returns the selected root; throws when it is missing or unloaded.
    */
   private selectRoot(scope?: ScopeKey): ToolRegistry {
-    const record = [...scopeChainOf(scope), this.unscoped].map(key => this.roots.get(key)).find(found => found !== undefined)
-    const registry = record?.registry
+    const registry = this.rootSelection(scope)?.registry
     if (registry === undefined) throw new ToolRegistryUnavailableError()
     return registry
+  }
+
+  private rootSelection(scope?: ScopeKey): RootSelection | undefined {
+    return [...scopeChainOf(scope), this.unscoped].map(key => this.roots.get(key)).find(found => found !== undefined)
   }
 
   /**
