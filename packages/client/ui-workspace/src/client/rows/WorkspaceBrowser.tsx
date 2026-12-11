@@ -15,7 +15,7 @@
  * action callbacks and hosts no action surface.
  */
 import {
-  Component, type CSSProperties, type ReactNode, type RefCallback, type RefObject, useCallback, useEffect, useMemo, useRef, useState,
+  Component, createRef, type CSSProperties, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState,
 } from 'react'
 import clsx from 'clsx'
 import { WorkspaceDialogs } from './WorkspaceDialogs.tsx'
@@ -662,31 +662,28 @@ function SessionTree({
   if (groups.length === 0 && pinnedIds.size > 0) return null
   const groupRows = rootGroups.map(group => renderGroup(group, 0))
   return (
-    <>
-      {pinnedIds.size > 0 && <h2 className={css.listHeading}>{t('section.workspaces')}</h2>}
-      <HoverCardGroup className={clsx(css.treeBody, css.wide)}>
-        {workspaceDropAtListStart && <span className={css.listTopDropIndicator} aria-hidden="true" />}
-        <AnimatedRows
-          className={clsx(css.list, workspaceDropAtListStart && css.listTopDropActive)}
-          role="tree"
-          label={t('section.sessions')}
-          rowKeys={rowKeys}
-          ready={list.phase === 'ready' && workspaceReady && !nativeDragActive}
-          resetKey={JSON.stringify([animationResetKey, watermarkMotionKey])}
-        >
-          {groups.length === 0 && (
-            <EmptySessions rowState={rowState} onLeaveArchivedOnly={onLeaveArchivedOnly} t={t} />
-          )}
-          {groupRows}
-        </AnimatedRows>
-      </HoverCardGroup>
-    </>
+    <HoverCardGroup className={clsx(css.treeBody, css.wide)}>
+      {workspaceDropAtListStart && <span className={css.listTopDropIndicator} aria-hidden="true" />}
+      <AnimatedRows
+        className={clsx(css.list, workspaceDropAtListStart && css.listTopDropActive)}
+        role="tree"
+        label={t('section.sessions')}
+        rowKeys={rowKeys}
+        ready={list.phase === 'ready' && workspaceReady && !nativeDragActive}
+        resetKey={JSON.stringify([animationResetKey, watermarkMotionKey])}
+      >
+        {groups.length === 0 && (
+          <EmptySessions rowState={rowState} onLeaveArchivedOnly={onLeaveArchivedOnly} t={t} />
+        )}
+        {groupRows}
+      </AnimatedRows>
+    </HoverCardGroup>
   )
 }
 
 /** A flat browsing section with its own drag targets and the shared flat order. */
 function FlatList({
-  list, sessionIds, rowIds, pinnedSection = false, showHeading, rowState, onLeaveArchivedOnly,
+  list, sessionIds, rowIds, pinnedSection = false, hideWhenEmpty, rowState, onLeaveArchivedOnly,
   useSessionStatus, useSessionAccess, open, onSessionRenameRequest,
   usePanelInfo, setSessionOrder, workspaceReady, animationResetKey,
   revealSessionId, onSessionRevealed, renderSlot, renderFactorySlot, useContextMenuOpener, useContextMenu, home, t,
@@ -715,7 +712,7 @@ function FlatList({
   /** The selected section's subset of that account. */
   rowIds: readonly SessionId[]
   pinnedSection?: boolean
-  showHeading: boolean
+  hideWhenEmpty: boolean
 }) {
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
   const statuses = useSessionStatus(s => s)
@@ -737,12 +734,12 @@ function FlatList({
     const nextOrder = sessionDragOrder(sessionIds, rows, activeDrag, over)
     if (nextOrder !== undefined) setSessionOrder(FLAT_SESSION_ORDER_KEY, nextOrder)
   }
-  if (rows.length === 0 && showHeading) return null
+  if (rows.length === 0 && hideWhenEmpty) return null
   const now = Date.now()
   const label = t(pinnedSection ? 'section.pinned' : 'section.sessions')
   return (
     <HoverCardGroup className={clsx(css.treeBody, css.wide, pinnedSection && css.pinnedSection)}>
-      {showHeading && <h2 className={css.listHeading}>{label}</h2>}
+      {pinnedSection && <h2 className={css.pinnedHeading}>{label}</h2>}
       <AnimatedRows
         className={clsx(pinnedSection ? css.pinnedList : css.list, !pinnedSection && css.flatList)}
         role="tree"
@@ -804,38 +801,41 @@ function FlatList({
   )
 }
 
-interface WorkspaceListAreaProps {
+interface BrowseSectionsProps {
   listRef: RefObject<HTMLDivElement | null>
-  bindList: RefCallback<HTMLDivElement>
   pinnedIds: ReadonlySet<SessionId>
   children: ReactNode
 }
 
 /** Preserve focus when a pin transfer remounts the focused row under a different tree. */
-class WorkspaceListArea extends Component<WorkspaceListAreaProps, object, HTMLElement | null> {
-  override getSnapshotBeforeUpdate(previous: WorkspaceListAreaProps): HTMLElement | null {
+class BrowseSections extends Component<BrowseSectionsProps, object, HTMLElement | null> {
+  private readonly sectionsRef = createRef<HTMLDivElement>()
+
+  override getSnapshotBeforeUpdate(previous: BrowseSectionsProps): HTMLElement | null {
     if (previous.pinnedIds === this.props.pinnedIds) return null
     const row = document.activeElement?.closest<HTMLElement>('[data-row-key^="session:"]')
     const key = row?.dataset.rowKey
-    if (row === undefined || row === null || key === undefined || !this.props.listRef.current?.contains(row)) return null
+    if (row === undefined || row === null || key === undefined || !this.sectionsRef.current?.contains(row)) return null
     const id = key.slice('session:'.length) as SessionId
     return previous.pinnedIds.has(id) === this.props.pinnedIds.has(id) ? null : row
   }
 
-  override componentDidUpdate(_previous: WorkspaceListAreaProps, _state: object, oldRow: HTMLElement | null): void {
+  override componentDidUpdate(_previous: BrowseSectionsProps, _state: object, oldRow: HTMLElement | null): void {
     if (oldRow === null || oldRow.isConnected || document.activeElement !== document.body) return
     const list = this.props.listRef.current
     if (list === null) return
-    const nextRow = Array.from(list.querySelectorAll<HTMLElement>('[data-row-key^="session:"]'))
+    const nextRow = Array.from(this.sectionsRef.current?.querySelectorAll<HTMLElement>('[data-row-key^="session:"]') ?? [])
       .find(row => row.dataset.rowKey === oldRow.dataset.rowKey)
     // The original Workspace may be folded or the returned row below its watermark.
-    if (nextRow === undefined) list.focus({ preventScroll: true })
-    else nextRow.focus()
+    if (nextRow === undefined) {
+      list.focus({ preventScroll: true })
+      list.scrollIntoView({ block: 'nearest' })
+    } else nextRow.focus()
   }
 
   override render() {
     return (
-      <div ref={this.props.bindList} className={css.listArea} data-sidebar-list-area="" tabIndex={-1}>
+      <div ref={this.sectionsRef} className={css.browseSections}>
         {this.props.children}
       </div>
     )
@@ -1183,8 +1183,12 @@ export function WorkspaceBrowser({
     listRef.current = node
     if (wide) return bindScrollerRef(node)
   }, [bindScrollerRef, wide])
-  const focusSearch = useCallback(() => {
-    searchInput.current?.focus({ preventScroll: true })
+  const focusSearch = useCallback((reveal = false) => {
+    const input = searchInput.current
+    input?.focus({ preventScroll: true })
+    // The shortcut can reach a toolbar below a long pinned list. An overlay that
+    // takes focus from the input owns its own reveal.
+    if (reveal && input !== null && document.activeElement === input) input.scrollIntoView({ block: 'nearest' })
   }, [])
   // Section-header ＋ opens the picker menu (same popover in wide and rail
   // states; the menu anchors on this button).
@@ -1214,19 +1218,19 @@ export function WorkspaceBrowser({
   useEffect(() => {
     if (wide && searchOnExpand) {
       const timer = window.setTimeout(() => {
-        focusSearch()
+        focusSearch(hasPinnedRows)
         setSearchOnExpand(false)
       }, EXPAND_SLIDE_MS)
       return () => { window.clearTimeout(timer) }
     }
-  }, [wide, searchOnExpand, focusSearch])
+  }, [wide, searchOnExpand, focusSearch, hasPinnedRows])
   useEffect(() => {
     if (shortcutState.searchRequest === 0) return
     closeAddWorkspace()
     if (!wide || searchInput.current?.closest('[inert]')) {
       setSearchOnExpand(true)
       expandSidebar()
-    } else focusSearch()
+    } else focusSearch(hasPinnedRows)
   }, [shortcutState.searchRequest, focusSearch])
 
   useEffect(() => {
@@ -1303,7 +1307,7 @@ export function WorkspaceBrowser({
       sessionIds={orderedFlatSessionIds}
       rowIds={rowIds}
       pinnedSection={pinnedSection}
-      showHeading={hasPinnedRows}
+      hideWhenEmpty={hasPinnedRows}
       rowState={rowState}
       onLeaveArchivedOnly={leaveArchivedOnly}
       workspaceReady={workspaceReady}
@@ -1321,16 +1325,11 @@ export function WorkspaceBrowser({
       t={t}
     />
   )
-  return (
+  const workspaceSection = (
     <div className={clsx(css.root, !wide && css.rail)}>
       <div className={clsx(css.sectionHeader, wide && searchSpacingMotionEnabled && css.searchSpacingMotion)} data-sidebar-workspace-header="">
         {wide && (
-          <span
-            className={clsx(
-              css.sectionLabel, css.wide, searchExpanded && css.sectionLabelHidden, hasPinnedRows && css.sectionLabelWithPins,
-            )}
-            aria-hidden={hasPinnedRows || undefined}
-          >
+          <span className={clsx(css.sectionLabel, css.wide, searchExpanded && css.sectionLabelHidden)}>
             {groupBy === 'flat' ? t('section.sessions') : t('section.workspaces')}
           </span>
         )}
@@ -1462,8 +1461,7 @@ export function WorkspaceBrowser({
 
       {/* Always-mounted seat keeps the region's flex slot while the list
           itself is wide-only. */}
-      <WorkspaceListArea listRef={listRef} bindList={bindList} pinnedIds={pinnedIds}>
-        {wide && hasPinnedRows && renderFlatSection(pinnedRowIds, true)}
+      <div ref={bindList} className={css.listArea} data-sidebar-list-area="" tabIndex={-1}>
         {wide && (normalizedQuery !== ''
           ? (
             <SearchResults
@@ -1516,11 +1514,17 @@ export function WorkspaceBrowser({
                 t={t}
               />
             ))}
-      </WorkspaceListArea>
+      </div>
 
       {workspaceActionRequest !== null && <WorkspaceDialogs key={`${workspaceActionRequest.action}/${workspaceActionRequest.workspaceId}`}
         request={workspaceActionRequest} workspaces={workspaces} renameWorkspace={renameWorkspace} deleteWorkspace={deleteWorkspace}
         settleWorkspaceAction={settleWorkspaceAction} t={t} />}
     </div>
+  )
+  return (
+    <BrowseSections listRef={listRef} pinnedIds={pinnedIds}>
+      {wide && hasPinnedRows && renderFlatSection(pinnedRowIds, true)}
+      {workspaceSection}
+    </BrowseSections>
   )
 }

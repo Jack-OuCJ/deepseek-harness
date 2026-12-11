@@ -1,3 +1,7 @@
+.browseSections {
+  display: contents;
+}
+
 .root {
   --workspace-toolbar-height: 36px;
   --workspace-toolbar-gap: 0px;
@@ -116,11 +120,6 @@
   transform: translateX(-4px);
   visibility: hidden;
   transition-delay: 0s, 0s, 0s, 0s, 180ms;
-}
-
-/* The toolbar controls also apply to Pinned; both list titles sit by their rows. */
-.sectionLabelWithPins {
-  visibility: hidden;
 }
 
 .searchSlot {
@@ -398,16 +397,13 @@
   padding-bottom: 16px;
 }
 
+/* Pinned scrolls with the navigation, ahead of the Workspace scroller. */
 .pinnedSection {
+  flex: none;
   margin-bottom: 8px;
 }
 
-/* Match the ordinary list's clearance above the shell's bottom fade. */
-.pinnedSection:last-child {
-  margin-bottom: 16px;
-}
-
-.listHeading {
+.pinnedHeading {
   margin: 0;
   padding: 6px calc(var(--dsh-sidebar-row-padding) - 1px);
   color: var(--dsw-alias-label-tertiary);

@@ -192,6 +192,8 @@ describe('WorkspaceBrowser', () => {
       useWorkspaces: hook(workspaceState(items)),
     })
     const ordinary = () => screen.getByRole('tree', { name: '会话' })
+    const header = b.view.container.querySelector<HTMLElement>('[data-sidebar-workspace-header]')!
+    const headerTitle = groupBy === 'flat' ? '会话' : '工作区'
     const parent = (title: string) => within(ordinary()).getByText(title).closest('[role="treeitem"]')?.parentElement?.parentElement
     const ownerBefore = [parent('alpha-session'), parent('beta-session')]
     if (groupBy !== 'flat') expect(ownerBefore[0]).not.toBe(ownerBefore[1])
@@ -202,18 +204,24 @@ describe('WorkspaceBrowser', () => {
     const keys = within(pinned).getAllByRole('treeitem').map(row => row.getAttribute('data-row-key'))
     expect(keys).toEqual((orderBy === 'updated' ? ['alpha-session', 'beta-session'] : ['beta-session', 'alpha-session'])
       .map(id => `session:${id}`))
-    expect(pinned.compareDocumentPosition(ordinary()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(pinned.compareDocumentPosition(header) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(header.nextElementSibling).toBe(ordinary().closest('[data-sidebar-list-area]'))
+    expect(within(header).getByText(headerTitle).getAttribute('aria-hidden')).toBeNull()
+    expect(within(header).getByRole('button', { name: '视图选项' })).toBeTruthy()
+    expect(screen.getAllByText(headerTitle, { exact: true })).toHaveLength(1)
     expect(within(ordinary()).queryByText('alpha-session')).toBeNull()
     expect(within(ordinary()).queryByText('beta-session')).toBeNull()
     expect(within(ordinary()).getByText('ordinary')).toBeTruthy()
 
     rerender(b, { useWorkspaces: hook(workspaceState(items)) })
     expect(screen.queryByRole('heading', { name: '置顶' })).toBeNull()
+    expect(screen.getAllByText(headerTitle, { exact: true })).toHaveLength(1)
+    expect(header.nextElementSibling).toBe(ordinary().closest('[data-sidebar-list-area]'))
     expect(parent('alpha-session')).toBe(ownerBefore[0])
     expect(parent('beta-session')).toBe(ownerBefore[1])
   })
 
-  it.each(['workspace', 'flat'] as const)('shows only the Pinned section when it contains every visible row in %s', (mode) => {
+  it.each(['workspace', 'flat'] as const)('omits the ordinary empty-state message when Pinned has every visible row in %s', (mode) => {
     createWorkspaceViewStore().create().actions.setGroupBy(mode)
     const b = mount({
       useSessions: hook(sessionState([summary('loose-pin', 1)])),
@@ -247,7 +255,9 @@ describe('WorkspaceBrowser', () => {
     fireEvent.click(screen.getByText('alpha'))
     rerender(b, { useWorkspaces: hook(workspaceState(items)) })
     expect(screen.queryByRole('treeitem', { name: /focus-target/ })).toBeNull()
-    expect(document.activeElement).toBe(b.view.container.querySelector('[data-sidebar-list-area]'))
+    const fallback = b.view.container.querySelector('[data-sidebar-list-area]')
+    expect(document.activeElement).toBe(fallback)
+    expect(scrollIntoView.mock.instances).toContain(fallback)
   })
 
   it('reveals a pinned search result without unfolding its Workspace', () => {
@@ -2098,6 +2108,17 @@ describe('WorkspaceBrowser', () => {
     expect(committedSearchStates.length).toBeGreaterThan(0)
     expect(committedSearchStates.every(Boolean)).toBe(true)
     expect(screen.getByRole('button', { name: '搜索会话' }).getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('reveals the workspace search field beneath Pinned when opened by shortcut', () => {
+    const b = mount({
+      useSessions: hook(sessionState([summary('pinned-row', 1)])),
+      useWorkspaces: hook(workspaceState([], [], [sid('pinned-row')])),
+    })
+    act(() => { b.controls.search() })
+    const input = screen.getByPlaceholderText('搜索会话名称')
+    expect(document.activeElement).toBe(input)
+    expect(scrollIntoView.mock.instances).toContain(input)
   })
 
   it('treats a new shortcut source with no request as idle', () => {
