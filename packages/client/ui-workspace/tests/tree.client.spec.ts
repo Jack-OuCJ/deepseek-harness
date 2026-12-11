@@ -11,7 +11,8 @@ import type { SessionProjectionSnapshot } from '@deepseek-ai/dsh-api-session-con
 import {
   type ArchivedFilter,
   currentRowSessionId, deriveFlat, deriveGroups, deriveSearchResults, orderByRecency, sessionSearchIndex, owningGroupKey,
-  owningParentFolder, pinCurrentBlank, reconcileManualOrder, sessionMemberIds, visibleSessionIds, workspaceLabel, UNGROUPED_KEY,
+  owningParentFolder, pinCurrentBlank, pinnedSectionMembers, reconcileManualOrder, sessionMemberIds,
+  visibleSessionIds, workspaceLabel, UNGROUPED_KEY,
 } from '../src/client/tree.ts'
 import { createWorkspaceViewStore } from '../src/client/stores.ts'
 
@@ -140,16 +141,18 @@ describe('currentRowSessionId', () => {
 })
 
 describe('Session ordering', () => {
-  it.each(['workspace', 'ungrouped', 'flat'] as const)('keeps the current New Session before pins in %s', (mode) => {
+  it.each(['workspace', 'ungrouped', 'flat'] as const)('keeps the current New Session first among ordinary rows in %s', (mode) => {
     const sessions = withMain(list(
       summary('pin', 30),
       summary('ordinary', 20),
       { ...summary('blank', 0), blank: true },
     ), sid('blank'))
     const order = pinCurrentBlank(sessions.ids, sid('blank'))
-    const state = rowState({ pinned: ['pin'] })
+    const state = rowState({ pinned: ['pin', 'blank'] })
+    const pinned = pinnedSectionMembers(sessions, state)
+    expect([...pinned]).toEqual([sid('pin')])
     const rows = mode === 'flat'
-      ? deriveFlat(sessions, order, state, noAttention)
+      ? deriveFlat(sessions, order.filter(id => !pinned.has(id)), state, noAttention)
       : deriveGroups(
         sessions,
         mode === 'workspace' ? [workspace('alpha', order)] : [],
@@ -157,7 +160,7 @@ describe('Session ordering', () => {
         noAttention,
         view([mode === 'workspace' ? 'alpha' : UNGROUPED_KEY], order),
       )[0]!.sessions
-    expect(rows.map(row => row.id)).toEqual([sid('blank'), sid('pin'), sid('ordinary')])
+    expect(rows.map(row => [row.id, row.pinned])).toEqual([[sid('blank'), false], [sid('ordinary'), false]])
   })
 
   it('orders known members by recency with a stable identity tie-break', () => {
@@ -178,8 +181,9 @@ describe('Session ordering', () => {
       ],
     }
     const order = orderByRecency(sessions.ids, sessions.byId)
-    expect(deriveFlat(sessions, order, state, noAttention).map(row => row.id))
-      .toEqual([sid('fresh-pin'), sid('stale-pin'), sid('plain')])
+    const pinned = pinnedSectionMembers(sessions, state)
+    expect(deriveFlat(sessions, order.filter(id => pinned.has(id)), state, noAttention).map(row => row.id))
+      .toEqual([sid('fresh-pin'), sid('stale-pin')])
   })
 
   it('reconciles retained manual slots and appends newly known members by recency', () => {
@@ -254,13 +258,15 @@ describe('Session ordering', () => {
     )
     const state = rowState({ pinned: ['source', 'other-pin'] })
     const order = reconcileManualOrder(sessions.ids, ['source', 'other-pin', 'ordinary'], sessions.byId, state)
+    const pinned = pinnedSectionMembers(sessions, state)
+    expect([...pinned]).toEqual([sid('source'), sid('other-pin')])
     const rows = mode === 'flat'
-      ? deriveFlat(sessions, order, state, noAttention)
+      ? deriveFlat(sessions, order.filter(id => !pinned.has(id)), state, noAttention)
       : deriveGroups(
         sessions, mode === 'workspace' ? [workspace('alpha', order)] : [], state, noAttention,
         view([mode === 'workspace' ? 'alpha' : UNGROUPED_KEY], order),
       )[0]!.sessions
-    expect(rows.map(row => row.id)).toEqual(['source', 'other-pin', 'ordinary', 'fork'])
+    expect(rows.map(row => row.id)).toEqual(['ordinary', 'fork'])
   })
 
   it('keeps archive filtering out of complete flat membership', () => {
@@ -558,21 +564,16 @@ describe('deriveGroups', () => {
     expect(groups[0]!.sessionCount).toBe(1)
   })
 
-  it('leads expanded groups with pinned rows in the supplied order', () => {
-    const sessions = list(summary('a', 4), summary('b', 3), summary('c', 2), summary('d', 1))
+  it('excludes pinned members from Workspace and Ungrouped counts without changing membership', () => {
+    const sessions = withMain(list(summary('owned', 4), summary('loose', 3), summary('ordinary', 2)), sid('owned'))
+    const workspaces = [workspace('first', ['owned', 'ordinary'])]
     const groups = deriveGroups(
-      sessions, [workspace('first', ['a', 'c', 'b', 'd'])],
-      rowState({ pinned: ['c', 'b'] }),
-      noAttention, view(['first']),
+      sessions, workspaces, rowState({ pinned: ['owned', 'loose'] }), noAttention, view(['first', UNGROUPED_KEY]),
     )
-    // c precedes b per the supplied order even though b updated more recently:
-    // the pinned block never re-sorts, so manual pinned-to-pinned drags hold.
-    expect(groups[0]!.sessions.map(node => [node.id, node.pinned])).toEqual([
-      [sid('c'), true],
-      [sid('b'), true],
-      [sid('a'), false],
-      [sid('d'), false],
-    ])
+    expect(groups.map(group => [group.key, group.sessionCount, group.containsCurrent])).toEqual([['first', 1, false]])
+    expect(groups[0]!.sessions.map(node => node.id)).toEqual([sid('ordinary')])
+    expect(owningGroupKey(workspaces, sid('owned'))).toBe('first')
+    expect(owningGroupKey(workspaces, sid('loose'))).toBe(UNGROUPED_KEY)
   })
 
   it('keeps shown archived rows in place and never sections an archived pin', () => {
@@ -689,14 +690,23 @@ describe('deriveFlat', () => {
     expect(visibleSessionIds(list(kept, gone), archived('gone'), 'only')).toEqual([gone.id])
   })
 
-  it('leads the flat list with pinned rows in the supplied order', () => {
-    const sessions = list(summary('a', 2), summary('b', 2), summary('c', 2), summary('d', 3))
-    const rows = deriveFlat(
-      sessions, [sid('b'), sid('a'), sid('c'), sid('d')], rowState({ pinned: ['c', 'b', 'a'] }), noAttention,
+  it('maps rows in the supplied order even when pin order differs', () => {
+    const sessions = list(summary('a', 2), summary('b', 2), summary('c', 2))
+    const rows = deriveFlat(sessions, [sid('b'), sid('a'), sid('c')], rowState({ pinned: ['c', 'b'] }), noAttention)
+    expect(rows.map(row => [row.id, row.pinned])).toEqual([[sid('b'), true], [sid('a'), false], [sid('c'), true]])
+  })
+})
+
+describe('pinnedSectionMembers', () => {
+  it('suppresses archived, blank, child and missing pins', () => {
+    const sessions = list(
+      summary('visible', 5), summary('archived', 4), { ...summary('blank', 3), blank: true },
+      { ...summary('agent', 2), origin: 'subagent' }, { ...summary('side', 1), origin: 'side' },
     )
-    expect(rows.map(row => [row.id, row.pinned])).toEqual([
-      [sid('b'), true], [sid('a'), true], [sid('c'), true], [sid('d'), false],
-    ])
+    sessions.ids.push(sid('missing'))
+    const state = rowState({ pinned: [...sessions.ids, 'unknown', 'visible'], archived: ['archived'], archivedFilter: 'show' })
+    expect([...pinnedSectionMembers(sessions, state)]).toEqual([sid('visible')])
+    expect(pinnedSectionMembers(sessions, { ...state, archivedFilter: 'only' }).size).toBe(0)
   })
 })
 
