@@ -160,7 +160,7 @@ export class SubagentModelSelectionCardController {
   private draftRoutes: Map<string, AllowedSubagentModel> | undefined
   private draftDefault: AllowedSubagentModel | undefined
   private draftRoles: readonly SubagentRoleDraft[] | undefined
-  private roleKeys = new Map<string, number>()
+  private roleKeys = new Map<string, number[]>()
   private nextRoleKey = 0
   private draftRevision: number | undefined
   private saving = false
@@ -249,11 +249,13 @@ export class SubagentModelSelectionCardController {
 
   private currentRoleDrafts(): SubagentRoleDraft[] {
     const previous = this.roleKeys
-    const keys = new Map<string, number>()
+    const keys = new Map<string, number[]>()
     const drafts = this.currentRoles().map((role) => {
-      if (keys.has(role.id)) return { key: this.nextRoleKey++, role }
-      const key = previous.get(role.id) ?? this.nextRoleKey++
-      keys.set(role.id, key)
+      // Direct settings edits can contain duplicate ids; keep every occurrence editable.
+      const siblings = keys.get(role.id) ?? []
+      const key = previous.get(role.id)?.[siblings.length] ?? this.nextRoleKey++
+      siblings.push(key)
+      keys.set(role.id, siblings)
       return { key, role }
     })
     this.roleKeys = keys
@@ -400,7 +402,7 @@ export class SubagentModelSelectionCardController {
 
   private clearDraft(landed = false): void {
     if (landed && this.draftRoles !== undefined) {
-      this.roleKeys = new Map(this.draftRoles.map(({ key, role }) => [role.id, key]))
+      this.roleKeys = new Map(this.draftRoles.map(({ key, role }) => [role.id, [key]]))
     }
     this.draftEnabled = undefined
     this.draftRoutes = undefined

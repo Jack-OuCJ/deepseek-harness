@@ -78,7 +78,7 @@ describe('dsh-tool-subagent model selection', () => {
     await ctx.plugin(JsonlSessionPersistence, { root })
     await ctx.plugin(TestSessionQuery)
     const prepare = vi.fn(async () => ({}))
-    ctx.subagents.registerProvider({
+    const disposeProvider = ctx.subagents.registerProvider({
       name: 'local',
       capabilities: {
         agentOptions: supportsOverrides, agentPreset: false, outputSchema: true, depthLimit: true,
@@ -90,7 +90,7 @@ describe('dsh-tool-subagent model selection', () => {
     })
     const adapter = new MockAdapter(['hang'], REASONING)
     ctx.llm.registerAdapter(['alpha'], adapter)
-    return { ctx, parent: modelSelectionSetupAgent(ctx), prepare, adapter }
+    return { ctx, parent: modelSelectionSetupAgent(ctx), prepare, adapter, disposeProvider }
   }
 
   async function childFromResult(ctx: Context, result: Awaited<ReturnType<typeof callSubagent>>): Promise<Agent> {
@@ -145,12 +145,32 @@ describe('dsh-tool-subagent model selection', () => {
     expect(free.model.current()).toEqual({ provider: 'alpha', model: 'selected-model' })
   })
 
-  it.each(['role', 'allowlist'] as const)('honors a %s edit while checking binding availability', async (change) => {
+  it('inherits the parent route for an unbound role and retains the configured token limit', async () => {
+    const role: SubagentRole = {
+      id: 'reviewer', description: 'Review changes', instructions: 'Report verified issues.',
+      permission: 'inherit', enabled: true,
+    }
+    const { ctx, parent } = await localTool(
+      { provider: 'alpha', model: 'configured-model', maxTokens: 321 }, true, undefined, [role],
+    )
+    const assembly = await ctx.systemPrompt.assemble(assembleContextFor(parent))
+    const roles = assembly.contexts.find(part => part.name === 'tool:subagent:roles')?.text
+    const { id, description, permission } = role
+    expect(roles).toContain(JSON.stringify({ id, description, permission, model: 'inherit parent' }))
+
+    const result = await callSubagent(ctx, { description, prompt: 'Review.', role: id })
+    const child = await childFromResult(ctx, result)
+    expect(child.model.current()).toEqual(PARENT_MODEL)
+    expect(child.options.maxTokens).toBe(321)
+  })
+
+  it.each(['role', 'allowlist', 'provider'] as const)('honors a %s change while checking binding availability', async (change) => {
     const role: SubagentRole = {
       id: 'reviewer', description: 'Review changes', instructions: 'Report verified issues.',
       permission: 'inherit', enabled: true, model: { provider: 'alpha', model: 'selected-model' },
     }
-    const { ctx, prepare } = await localTool(undefined, true, undefined, [role])
+    const { ctx, prepare, disposeProvider } = await localTool(undefined, true, undefined, [role])
+    const replacement = vi.fn(async () => ({}))
     const entered = Promise.withResolvers<undefined>()
     const discovery = Promise.withResolvers<boolean>()
     vi.spyOn(ctx.llm, 'isModelInCatalog').mockImplementation(async () => {
@@ -160,11 +180,27 @@ describe('dsh-tool-subagent model selection', () => {
     const pending = callSubagent(ctx, { description: 'Review changes', prompt: 'Review.', role: role.id })
     try {
       await entered.promise
-      if (change === 'role') vi.spyOn(ctx.subagentModelSelection, 'roles').mockReturnValue([{ ...role, enabled: false }])
-      else vi.spyOn(ctx.subagentModelSelection, 'allowedRoutes').mockReturnValue([{ provider: 'alpha', model: 'other-model' }])
+      if (change === 'provider') {
+        disposeProvider()
+        ctx.subagents.registerProvider({
+          name: 'local',
+          capabilities: { agentOptions: true, agentPreset: false, outputSchema: true, depthLimit: true, role: true },
+          inheritsParentContext: false,
+          prepareContinuable: replacement,
+        })
+      } else if (change === 'role') {
+        vi.spyOn(ctx.subagentModelSelection, 'roles').mockReturnValue([{ ...role, enabled: false }])
+      } else {
+        vi.spyOn(ctx.subagentModelSelection, 'allowedRoutes').mockReturnValue([{ provider: 'alpha', model: 'other-model' }])
+      }
       discovery.resolve(true)
       const result = await pending
-      if (change === 'role') {
+      if (change === 'provider') {
+        expect(result.error?.info).toEqual({ name: 'SubagentError', code: 'PROVIDER_CHANGED' })
+        expect(text(result)).toContain('changed while resolving the child role')
+        expect(prepare).not.toHaveBeenCalled()
+        expect(replacement).not.toHaveBeenCalled()
+      } else if (change === 'role') {
         expect(result.error?.info?.code).toBe('INVALID_ARGS')
         expect(prepare).not.toHaveBeenCalled()
       } else {

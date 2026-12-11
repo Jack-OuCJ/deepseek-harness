@@ -674,6 +674,21 @@ describe('custom role drafts', () => {
     expect(host.scope.getSnapshot().value?.roles?.map(role => role.model)).toEqual(roles.map(role => role.model))
   })
 
+  it('keeps externally saved duplicate rows separately editable so a user can repair them', async () => {
+    const duplicate = { ...role, description: 'A second definition', enabled: false }
+    const { host, face, state, actions } = ready({ roles: [role, duplicate] })
+    expect(state().roles.map(row => row.errors.id)).toEqual(['duplicate', 'duplicate'])
+    const [first, second] = state().roles
+    expect(first?.key).not.toBe(second?.key)
+    if (second === undefined) throw new Error('second role missing')
+    actions.remove(second.key)
+    expect(state().roles.map(row => row.role)).toEqual([role])
+    expect(state().invalid).toBe(false)
+    face.save()
+    await vi.waitFor(() => expect(state().dirty).toBe(false))
+    expect(host.mutate).toHaveBeenCalledWith([{ op: 'set', path: ['roles'], value: [role] }], 3)
+  })
+
   it('blocks invalid and stale edits and preserves valid roles when the limit is reached', async () => {
     const roles = Array.from({ length: 31 }, (_, index) => ({ ...role, id: `review-${index}` }))
     const { host, face, actions, state } = ready({ roles })

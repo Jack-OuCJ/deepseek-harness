@@ -19,9 +19,14 @@ import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
 import * as tool from '../src/index.ts'
 import SubagentModelSelectionConfig from '../src/model-selection-settings.ts'
-import { callSubagent, ownContext, text } from './harness.ts'
+import type { SubagentRole } from '../src/role-selection.ts'
+import { callSubagent, modelSelectionSetupAgent, ownContext, setup, text } from './harness.ts'
 
 const ALLOWED_MODELS = [{ provider: 'alpha', model: 'fast-model' }]
+const REVIEWER: SubagentRole = {
+  id: 'reviewer', description: 'Review changes', instructions: 'Report verified issues.',
+  permission: 'inherit', enabled: true,
+}
 
 const selectionConfigs = new WeakMap<Context, Awaited<ReturnType<typeof liveConfig>>>()
 const subagentConfigs = new WeakMap<Context, Awaited<ReturnType<typeof liveConfig>>>()
@@ -320,18 +325,59 @@ describe('SubagentModelSelectionConfig', () => {
     }
   })
 
-  it('permits independently configured delegation tools without a settings service', async () => {
-    const ctx = ownContext(new Context())
-    await mountAgentLoopTestDependencies(ctx)
-    await mountWorkingDirectoryFixture(ctx)
-    await ctx.plugin(SubagentRuntime)
+  it('permits independent delegation tools but offers no roles without a settings service', async () => {
+    const ctx = await setup({ provider: 'spawn', modelSelection: true })
     await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
-    await ctx.plugin(tool, { provider: 'spawn', modelSelection: true })
     await ctx.plugin(tool, { provider: 'spawn', toolName: 'another_spawn', modelSelection: true })
+    const agent = modelSelectionSetupAgent(ctx)
+    const assembly = await ctx.systemPrompt.assemble(assembleContextFor(agent))
     expect(ctx.tools.get('subagent')).toBeDefined()
     expect(ctx.tools.get('another_spawn')).toBeDefined()
     expect(ctx.tools.get('list_subagent_models')).toBeUndefined()
-    await ctx.fiber.dispose()
+    expect(assembly.contexts.find(part => part.name === 'tool:subagent:roles')?.text).toBe('')
+
+    const result = await callSubagent(ctx, { description: 'Review changes', prompt: 'Review.', role: REVIEWER.id })
+    expect(result.error?.info).toEqual({ name: 'ToolArgsError', code: 'INVALID_ARGS' })
+    expect(text(result)).toContain('Select an enabled subagent role or omit `role`.')
+  })
+
+  it('rejects a stale role argument when the provider does not support roles', async () => {
+    let starts = 0
+    const ctx = await setup({ provider: 'mock', withModelSelection: true, hostRoles: [REVIEWER] }, {
+      onStart: () => { starts++ },
+    })
+    const agent = modelSelectionSetupAgent(ctx)
+    expect(ctx.tools.get('subagent', agent)?.parameters.properties).not.toHaveProperty('role')
+    const result = await callSubagent(ctx, { description: 'Review changes', prompt: 'Review.', role: REVIEWER.id })
+    expect(result.error?.info).toEqual({ name: 'ToolArgsError', code: 'INVALID_ARGS' })
+    expect(text(result)).toContain('Select an enabled subagent role or omit `role`.')
+    expect(starts).toBe(0)
+  })
+
+  it('hides role guidance when tool admission or the live depth limit blocks delegation', async () => {
+    const ctx = await boot()
+    await selectionConfigs.get(ctx)!.update({ roles: [REVIEWER] })
+    const agent = await createAgent(ctx, 'role-guidance-depth')
+    const assembled = assembleContextFor(agent)
+    const initial = await ctx.systemPrompt.assemble(assembled)
+    const roleText = (assembly: typeof initial) => assembly.contexts.find(part => part.name === 'tool:subagent:roles')?.text
+    expect(roleText(initial)).toContain(REVIEWER.id)
+
+    const restore = agent.ctx.tools.restrict({ deny: ['subagent'] })
+    try {
+      expect(roleText(ctx.systemPrompt.refreshContext(initial, assembled))).toBe('')
+      const denied = await callSubagent(ctx, { description: 'Review changes', prompt: 'Review.', role: REVIEWER.id }, { agent })
+      expect(denied.error?.info?.code).toBe('UNKNOWN_TOOL')
+    } finally {
+      restore()
+    }
+    expect(roleText(ctx.systemPrompt.refreshContext(initial, assembled))).toContain(REVIEWER.id)
+
+    await subagentConfigs.get(ctx)!.update({ maxDepth: 0 })
+    const limited = ctx.systemPrompt.refreshContext(initial, assembled)
+    expect(roleText(limited)).toBe('')
+    expect(limited.contexts.find(part => part.name === 'tool:subagent:depth')?.text).toContain('remaining levels 0')
+    expect(ctx.tools.get('subagent', agent)?.parameters.properties).toHaveProperty('role')
   })
 })
 

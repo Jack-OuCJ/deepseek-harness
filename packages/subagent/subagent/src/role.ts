@@ -31,9 +31,9 @@ function assertRolePrompt(prompt: PromptPresentation, text: string): void {
  */
 export async function validateChildRolePrompt(child: Agent, role: SubagentRoleOverlay, signal: AbortSignal): Promise<void> {
   const modelSelection = child.model.current()
-  const assembled = await child.ctx.systemPrompt.assemble({
-    ...assembleContextFor(child, signal), ...modelSelection === undefined ? {} : { modelSelection },
-  })
+  /* v8 ignore next -- Fresh activation appends the initial model; cold activation requires a recorded or recovered route. */
+  if (modelSelection === undefined) throw new SubagentError('The subagent role has no effective model.', 'ROLE_PROMPT_UNAVAILABLE')
+  const assembled = await child.ctx.systemPrompt.assemble({ ...assembleContextFor(child, signal), modelSelection })
   assertRolePrompt(assembled, roleText(role))
 }
 
@@ -47,10 +47,12 @@ function readOnlyRoot(): ToolRegistry {
   let registrations: Pick<ToolRegistry, 'get' | 'getAll'> | undefined
   return {
     admitsRegistration: permitsReadOnly,
+    /* v8 ignore next 3 -- ToolsService registers on its scoped registration source, never on this root. */
     register() {
       throw new Error('Register read-only tools through ctx.tools')
     },
     include(registry) {
+      /* v8 ignore next -- ToolsService includes its source at most once per root. */
       if (registrations !== undefined) throw new Error('The read-only root already has a registration source')
       registrations = registry
       return () => { registrations = undefined }
@@ -60,7 +62,9 @@ function readOnlyRoot(): ToolRegistry {
       return permitsReadOnly(tool) ? tool : undefined
     },
     getAll(scope) {
-      return (registrations?.getAll(scope) ?? []).filter(permitsReadOnly)
+      /* v8 ignore next -- ToolsService includes the source before serving reads and removes the root if installation fails. */
+      if (registrations === undefined) return []
+      return registrations.getAll(scope).filter(permitsReadOnly)
     },
   }
 }

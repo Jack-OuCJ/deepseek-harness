@@ -41,6 +41,17 @@ async function useLlm(check: (llm: LlmRuntime, adapter: RoleModelAdapter) => Pro
 }
 
 describe('role settings', () => {
+  it('supports programmatic settings without a role list', async () => {
+    const ctx = new Context()
+    try {
+      const { enabled, allowedModels, defaultModel } = SubagentModelSelectionConfig.Config({})
+      const settings = new SubagentModelSelectionConfig(ctx, { enabled, allowedModels, defaultModel })
+      expect(settings.roles()).toEqual([])
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('preserves role bindings across live edits to the independent whitelist and default', async () => {
     const ctx = new Context()
     try {

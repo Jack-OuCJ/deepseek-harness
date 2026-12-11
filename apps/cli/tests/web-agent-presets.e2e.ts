@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { readdirSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -214,12 +214,15 @@ async function bootWeb(
   await writeFile(join(fixtureDir, 'package.json'), JSON.stringify({ name: fixtureName, version: '1.0.0', dsh: { bundle: { patch: 'cordis.patch.yml' } } }))
   await writeFile(join(fixtureDir, 'cordis.patch.yml'), JSON.stringify(overrides))
   const manifest = JSON.parse(await readFile(join(profileDir, 'package.json'), 'utf8')) as { dsh: { profile: { bundles: string[] } } }
-  manifest.dsh.profile.bundles.push(fixtureName)
-  await writeFile(join(profileDir, 'package.json'), JSON.stringify(manifest))
+  if (!manifest.dsh.profile.bundles.includes(fixtureName)) {
+    manifest.dsh.profile.bundles.push(fixtureName)
+    await writeFile(join(profileDir, 'package.json'), JSON.stringify(manifest))
+  }
   const resolution = await createRuntimeResolution({ installAnchor: INSTALL_ANCHOR, home, profile })
   const rootConfig = join(profileDir, 'cordis.yml')
   await writeFile(rootConfig, '[]\n')
-  return await boot('dsh-test', rootConfig, [...bundlePatches, ...overrides], async (bootCtx) => {
+  const saved = existsSync(profile.patchPath) ? loadOverlayPatches('dsh-test', profile.patchPath) : []
+  return await boot('dsh-test', rootConfig, [...bundlePatches, ...overrides, ...saved], async (bootCtx) => {
     bootCtx.provide('profileContext', { name: surface, dir: profileDir, patchPath: profile.patchPath,
       installAnchor: INSTALL_ANCHOR, home, cwd: home,
       startedBundles: profileBundles ?? ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'],
@@ -424,6 +427,27 @@ describe('the shipped Web composition', () => {
       await ctx.settings.update(SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE, { enabled: false })
       await enabled.dispose()
       await disabled.dispose()
+    }
+  })
+
+  it('loads saved role fields when the Web composition boots again', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'dsh-role-settings-restart-'))
+    let booted: Context | undefined
+    const role = {
+      id: 'restart-reviewer', description: 'Review changes', instructions: 'Report verified findings.',
+      enabled: false, permission: 'read-only',
+      model: { provider: 'missing-provider', model: 'saved-model', reasoningEffort: 'high' },
+    } as const
+    try {
+      booted = await bootWeb(home)
+      expect(booted.subagentModelSelection.roles()).toEqual([])
+      await booted.settings.update(SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE, { roles: [role] })
+      await booted.fiber.dispose()
+      booted = undefined
+      booted = await bootWeb(home)
+      expect(booted.subagentModelSelection.roles()).toEqual([role])
+    } finally {
+      try { await booted?.fiber.dispose() } finally { await rm(home, { recursive: true, force: true }) }
     }
   })
 
