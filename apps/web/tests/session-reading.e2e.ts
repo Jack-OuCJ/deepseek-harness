@@ -19,6 +19,7 @@ let first: Page
 let second: Page
 let sessionId: string
 let failedSessionId: string
+const dockCount = (page: Page): Promise<string | null> => page.locator('html').getAttribute('data-test-dock-count')
 
 beforeAll(async () => {
   scaffold = await launchWebScaffold({
@@ -33,6 +34,11 @@ beforeAll(async () => {
   browser = await chromium.launch()
   first = await newEnglishPage(browser)
   second = await newEnglishPage(browser)
+  await first.addInitScript(() => {
+    Object.defineProperty(globalThis, 'dshDesktop', { value: {
+      setDockUnreadCount(count: number) { document.documentElement.dataset.testDockCount = String(count) },
+    } })
+  })
   for (const [page, platform] of [[first, 'MacIntel'], [second, 'Win32']] as const) {
     await page.addInitScript((value) => { Object.defineProperty(navigator, 'platform', { value }) }, platform)
     await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
@@ -73,6 +79,12 @@ it('synchronizes manual marks, retains them across reload, and acknowledges only
   expect(await row.locator('[data-state="done"]').count()).toBe(1)
   expect(await title.evaluate(element => getComputedStyle(element).fontWeight)).toBe(initialWeight)
   expect(await first.getByRole('alert').count()).toBe(0)
+  await expect.poll(() => dockCount(first)).toBe('1')
+  await mark(second, 'Mark as unread', failedSessionId)
+  await expect.poll(() => dockCount(first)).toBe('2')
+  await mark(second, 'Mark as read', failedSessionId)
+  await expect.poll(() => dockCount(first)).toBe('1')
+  await first.bringToFront()
 
   await row.hover()
   await row.getByRole('button', { name: /^Session actions for / }).click()
@@ -80,7 +92,8 @@ it('synchronizes manual marks, retains them across reload, and acknowledges only
   const menuSnapshot = await captureStableAria(first, '[role="menu"]', scaffold.workspaceCwd)
   const rowState = await row.locator('[data-state]').getAttribute('data-state')
   const titleWeight = await title.evaluate(element => getComputedStyle(element).fontWeight)
-  await compareOrRefreshGolden(EXPECTED, `${menuSnapshot}\nRow state: ${rowState}\nTitle font weight: ${titleWeight}`, webSnapshotMode())
+  await compareOrRefreshGolden(EXPECTED, [menuSnapshot, `Row state: ${rowState}`, `Title font weight: ${titleWeight}`,
+    `Dock badge count sent: ${String(await dockCount(first))}`].join('\n'), webSnapshotMode())
   await first.keyboard.press('Escape')
 
   const warningStart = right.warnings.length
@@ -92,6 +105,7 @@ it('synchronizes manual marks, retains them across reload, and acknowledges only
   await row.click()
   await expect.poll(() => unread(first)).toBe(0)
   await expect.poll(() => unread(second)).toBe(0)
+  await expect.poll(() => dockCount(first)).toBe('0')
   await first.bringToFront()
   await first.keyboard.press('Meta+Shift+U')
   await expect.poll(() => unread(first)).toBe(1)

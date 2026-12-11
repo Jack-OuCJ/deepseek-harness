@@ -269,8 +269,10 @@ interface SubagentSelectModelRequest {
   readonly childSessionId: SessionId
   readonly provider: string
   readonly model: string
-  /** Omission clears an explicit effort and uses the selected model's default. */
+  /** Omission uses the model's default. A speed choice keeps the child's current effort. */
   readonly reasoningEffort?: string
+  /** Update the saved speed for the child's current model. */
+  readonly speed?: ModelSpeed
 }
 ```
 

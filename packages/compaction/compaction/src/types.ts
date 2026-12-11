@@ -7,7 +7,7 @@
  * @module @deepseek-ai/dsh-compaction/types
  */
 
-import type { ContentBlock, TokenUsage } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, ModelSpeed, TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { CommandId } from '@deepseek-ai/dsh-commands/types'
 import type { SessionSeq } from '@deepseek-ai/dsh-session/types'
 import type { CompactionId } from './brand.ts'
@@ -55,8 +55,10 @@ declare module '@deepseek-ai/dsh-session/types' {
       | {
         /** Complete provider output before the backend's safe summary projection. */
         rawOutput: ContentBlock[]
-        /** Identifies exactly one call through this context's `ctx.llm.stream()`. */
+        /** Identifies exactly one call through this context's LLM stream waterfall. */
         llmStreamCall: true
+        /** Effective speed when a speed-capable adapter received this call. */
+        speed?: ModelSpeed
       }
       | {
         /** Optional complete output from an unmarked template, remote, or other summarizer. */

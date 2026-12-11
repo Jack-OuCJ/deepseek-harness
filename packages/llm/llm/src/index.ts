@@ -22,6 +22,7 @@ import type {
   LlmResolvedModelInfo,
   LlmProviderInfo,
   ModelModality,
+  ModelSpeed,
   StreamChunk,
   SystemPromptUpdate,
   ToolSchema,
@@ -56,6 +57,9 @@ export * from './retry-policy.ts'
 export { BlockAssembler } from './assembler.ts'
 export { callConfigEquals, isAgentLoopRequest, markAgentLoopRequest } from './call-config.ts'
 export type { ConfigureCall, LlmCallConfig, LlmCallConfigAdapterDefaults, LlmCallControls } from './call-config.ts'
+
+/** Resolved route and speed captured at adapter dispatch for a one-shot stream. */
+export type LlmDispatchedRoute = Readonly<Pick<LlmCallConfig, 'provider' | 'model' | 'speed'>>
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -690,6 +694,10 @@ export class LlmRuntime extends TypertRemoteService {
     return modalities === undefined ? undefined : [...modalities]
   }
 
+  private detachedSpeeds(speeds: readonly ModelSpeed[] | undefined): ModelSpeed[] | undefined {
+    return speeds?.some(speed => speed !== 'standard') === true ? [...speeds] : undefined
+  }
+
   /**
    * Discover models advertised by one registered provider. Catalog membership
    * does not constrain core routing. Catalog-driven entry points may restrict
@@ -716,6 +724,7 @@ export class LlmRuntime extends TypertRemoteService {
       }
       seen.add(model.id)
       const inputModalities = this.detachedModalities(model.inputModalities)
+      const speeds = this.detachedSpeeds(model.speeds)
       const badge = model.badge
       return {
         provider: model.provider,
@@ -723,6 +732,7 @@ export class LlmRuntime extends TypertRemoteService {
         name: model.name,
         ...model.description === undefined ? {} : { description: model.description },
         ...inputModalities === undefined ? {} : { inputModalities },
+        ...speeds === undefined ? {} : { speeds },
         ...badge === undefined ? {} : {
           badge: { text: typeof badge.text === 'string' ? badge.text : { ...badge.text }, tone: badge.tone },
         },
@@ -800,6 +810,7 @@ export class LlmRuntime extends TypertRemoteService {
     // Capability metadata rides through: an explicit modality omission is
     // negative capability downstream preflights act on (image admission).
     const inputModalities = this.detachedModalities(resolved.inputModalities)
+    const speeds = this.detachedSpeeds(resolved.speeds)
     // Widened: adapters derive this mode from catalog config, so the value is checked as a string.
     const systemPromptUpdate: string | undefined = resolved.systemPromptUpdate
     if (systemPromptUpdate !== undefined && systemPromptUpdate !== 'in-history') {
@@ -830,6 +841,7 @@ export class LlmRuntime extends TypertRemoteService {
       name: resolved.name,
       ...resolved.description === undefined ? {} : { description: resolved.description },
       ...inputModalities === undefined ? {} : { inputModalities },
+      ...speeds === undefined ? {} : { speeds },
       ...context === undefined ? {} : { context: { contextWindow: context.contextWindow } },
       ...defaultMaxTokens === undefined ? {} : { defaultMaxTokens },
       ...resolved.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: resolved.systemPromptUpdate },
@@ -932,6 +944,13 @@ export class LlmRuntime extends TypertRemoteService {
         }
         if (requested !== effective) resolvedConfig = { ...defaulted, reasoningEffort: effective }
       }
+    }
+    const preference = config.speed
+    const speed = info.speeds === undefined ? undefined
+      : preference !== undefined && info.speeds.includes(preference) ? preference : 'standard'
+    if (speed !== preference) {
+      const { speed: _speed, ...otherControls } = resolvedConfig
+      resolvedConfig = { ...otherControls, ...speed === undefined ? {} : { speed } }
     }
     return {
       config: resolvedConfig,
@@ -1063,6 +1082,7 @@ export class LlmRuntime extends TypertRemoteService {
   private async * adapterStream(
     options: GenerateOptions,
     prepared?: PreparedDispatch,
+    captureDispatch?: (route: LlmDispatchedRoute) => void,
   ): AsyncGenerator<StreamChunk> {
     let iterator: AsyncIterator<StreamChunk>
     try {
@@ -1087,11 +1107,12 @@ export class LlmRuntime extends TypertRemoteService {
           'INVALID_PREPARED_CALL',
         )
       }
-      const resolvedOptions = callConfigEquals(options, resolvedConfig)
-        ? options
-        : Object.isFrozen(options)
-          ? deepFreeze({ ...options, ...resolvedConfig })
-          : { ...options, ...resolvedConfig }
+      let resolvedOptions = options
+      if (!callConfigEquals(options, resolvedConfig)) {
+        const { speed: _speed, ...request } = options
+        resolvedOptions = { ...request, ...resolvedConfig }
+        if (Object.isFrozen(options)) deepFreeze(resolvedOptions)
+      }
       // Files are never dispatched natively: every route receives handle text.
       let projectedMessages: readonly RequestMessage[] = resolvedOptions.messages
       if (projectedMessages.some(message => contentHasFile(message.content))) {
@@ -1116,6 +1137,10 @@ export class LlmRuntime extends TypertRemoteService {
       }
       const stream = dispatch(this.forAdapter(projectedOptions, adapter))
       iterator = stream[Symbol.asyncIterator]()
+      if (captureDispatch !== undefined) {
+        const { provider, model, speed } = resolvedConfig
+        captureDispatch(Object.freeze({ provider, model, ...speed === undefined ? {} : { speed } }))
+      }
     } catch (error: unknown) {
       yield adapterFailureChunk(error, options.signal)
       return
@@ -1166,15 +1191,33 @@ export class LlmRuntime extends TypertRemoteService {
     return this.streamWithRegistration(options)
   }
 
+  /**
+   * Stream a one-shot request and expose the route and speed selected for its
+   * adapter. Middleware can route the call before dispatch or supply chunks
+   * itself. In the latter case the dispatch record stays absent.
+   * @param options - request with route and speed preference before middleware.
+   * @returns the chunk stream and its dispatch record, available after adapter dispatch.
+   */
+  streamWithDispatch(
+    options: GenerateOptions,
+  ): { readonly chunks: AsyncIterable<StreamChunk>; readonly dispatched: LlmDispatchedRoute | undefined } {
+    let dispatched: LlmDispatchedRoute | undefined
+    return {
+      chunks: this.streamWithRegistration(options, undefined, (route) => { dispatched = route }),
+      get dispatched() { return dispatched },
+    }
+  }
+
   private streamWithRegistration(
     options: GenerateOptions,
     prepared?: PreparedDispatch,
+    captureDispatch?: (route: LlmDispatchedRoute) => void,
   ): AsyncIterable<StreamChunk> {
     return this.ctx.waterfall(
       this,
       'llm/stream',
       options,
-      () => this.adapterStream(options, prepared),
+      () => this.adapterStream(options, prepared, captureDispatch),
     )
   }
 }

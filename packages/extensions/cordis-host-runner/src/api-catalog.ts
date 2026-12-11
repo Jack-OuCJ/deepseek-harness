@@ -561,6 +561,33 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'authorizationController',
+    summary: 'Exposes each OAuth attempt only to its initiating owner stream.',
+    description: 'Exposes each OAuth attempt only to its initiating owner stream.',
+    methods: [
+      {
+        signature: '@Remote async describe(key: string): Promise<AuthorizationGrantStatus | undefined>',
+        description: 'Report opaque grant presence and whether this key has an attempt in progress.',
+        parameters: [{ name: 'key', description: 'joined credential key, in `<scope>/<id>` form.' }],
+        returns: 'status, or `undefined` if OAuth for this key is unavailable.',
+        throws: ['RemoteError for non-owners, invalid keys, or credential status failures.'],
+      },
+      {
+        signature: '@Remote({ mode: \'stream\' }) async *signIn(key: string, signal: AbortSignal): RemoteStream<AuthorizationFrame, AuthorizationAnswer>',
+        description: 'Start OAuth for a credential key. Only the initiating stream can answer prompts or withdraw this attempt. Once a credential commit is admitted, authorization waits for storage to settle instead of aborting the write.',
+        parameters: [{ name: 'key', description: 'joined credential key, in `<scope>/<id>` form.' }, { name: 'signal', description: 'lifetime of the Remote stream, including cancellation and disconnection.' }],
+        returns: 'notices, prompts, prompt withdrawals, and one terminal outcome on success or cancellation.',
+        throws: ['RemoteError for non-owners, invalid keys, unavailable or busy flows, invalid answers, or provider failures.'],
+      },
+      {
+        signature: '@Remote async signOut(key: string): Promise<void>',
+        description: 'Remove the locally stored grant for an OAuth-only flow. An absent grant is a no-op. Does not revoke the grant at its issuer or change settings or API-key credentials. Sign-in through this controller cannot start until the removal settles.',
+        parameters: [{ name: 'key', description: 'joined credential key, in `<scope>/<id>` form.' }],
+        throws: ['RemoteError for non-owners, invalid keys, unsupported credentials, busy keys, or storage failures.'],
+      },
+    ],
+  },
+  {
     key: 'browserUse',
     summary: 'Owns one optional provider registration in the shared browser-use service.',
     description: 'Owns one optional provider registration in the shared browser-use service.',
@@ -2853,6 +2880,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'options', description: 'the full request; `options.provider` selects the adapter.' }],
         returns: 'the chunk stream, possibly wrapped by `llm/stream` listeners.',
       },
+      {
+        signature: 'streamWithDispatch( options: GenerateOptions, ): { readonly chunks: AsyncIterable<StreamChunk>; readonly dispatched: LlmDispatchedRoute | undefined }',
+        description: 'Stream a one-shot request and expose the route and speed selected for its adapter. Middleware can route the call before dispatch or supply chunks itself. In the latter case the dispatch record stays absent.',
+        parameters: [{ name: 'options', description: 'request with route and speed preference before middleware.' }],
+        returns: 'the chunk stream and its dispatch record, available after adapter dispatch.',
+      },
     ],
   },
   {
@@ -3774,7 +3807,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: '@Remote(\'selectModel\') selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue>',
-        description: 'Select one Session-local model after explicitly resuming the Session; save the default in the background.',
+        description: 'Select a model or change the current model speed after resuming the Session.',
         parameters: [{ name: 'request', description: 'Session identity and requested model selection.' }],
         returns: 'the normalized selection installed for the Session, without waiting for default persistence.',
       },
@@ -7197,12 +7230,24 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type AuthKind = \'none\' | \'token\' | \'oauth\';',
   },
   {
+    name: 'AuthorizationAnswer',
+    declaration: 'export type AuthorizationAnswer = {\n    readonly kind: \'answer\';\n    readonly sequence: number;\n    readonly value: string;\n} | {\n    readonly kind: \'cancel\';\n};',
+  },
+  {
     name: 'AuthorizationEntry',
     declaration: 'export interface AuthorizationEntry {\n    key: CredentialKey;\n    label: string;\n    methods: readonly AuthorizationMethod[];\n    inFlight: boolean;\n}',
   },
   {
     name: 'AuthorizationFlow',
     declaration: 'export interface AuthorizationFlow {\n    readonly key: CredentialKey;\n    readonly label: string;\n    readonly methods: readonly [\n        AuthorizationMethod,\n        ...AuthorizationMethod[]\n    ];\n    run(session: AuthorizationSession): Promise<void>;\n}',
+  },
+  {
+    name: 'AuthorizationFrame',
+    declaration: 'export type AuthorizationFrame = {\n    readonly kind: \'notice\';\n    readonly message: string;\n    readonly url?: string;\n    readonly code?: string;\n} | {\n    readonly kind: \'prompt\';\n    readonly sequence: number;\n    readonly message: string;\n    readonly prompt: \'text\' | \'secret\';\n    readonly placeholder?: string;\n} | {\n    readonly kind: \'prompt\';\n    readonly sequence: number;\n    readonly message: string;\n    readonly prompt: \'select\';\n    readonly options: readonly {\n        readonly id: string;\n        readonly label: string;\n    }[];\n} | {\n    readonly kind: \'withdrawn\';\n    readonly sequence: number;\n} | {\n    readonly kind: \'settled\';\n    readonly status: \'authorized\' | \'cancelled\';\n};',
+  },
+  {
+    name: 'AuthorizationGrantStatus',
+    declaration: 'export interface AuthorizationGrantStatus {\n    readonly configured: boolean;\n    readonly inFlight: boolean;\n}',
   },
   {
     name: 'AuthorizationInteraction',
@@ -8682,7 +8727,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'GenerateOptions',
-    declaration: 'export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {\n    provider: string;\n    model: string;\n    reasoningEffort?: ReasoningEffortId;\n    messages: RequestMessage[];\n    system?: string;\n    tools?: ToolSchema[];\n    toolHistory?: ToolHistory;\n    temperature?: number;\n    maxTokens?: number;\n    stop?: string[];\n    signal?: AbortSignal;\n    sessionId?: Branded<\'SessionId\'>;\n    purpose?: Purpose;\n}',
+    declaration: 'export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {\n    provider: string;\n    model: string;\n    reasoningEffort?: ReasoningEffortId;\n    speed?: ModelSpeed;\n    messages: RequestMessage[];\n    system?: string;\n    tools?: ToolSchema[];\n    toolHistory?: ToolHistory;\n    temperature?: number;\n    maxTokens?: number;\n    stop?: string[];\n    signal?: AbortSignal;\n    sessionId?: Branded<\'SessionId\'>;\n    purpose?: Purpose;\n}',
   },
   {
     name: 'GenericCallView',
@@ -9250,7 +9295,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmCallControls',
-    declaration: 'export interface LlmCallControls {\n    reasoningEffort?: ReasoningEffortId;\n    temperature?: number;\n    maxTokens?: number;\n    stop?: string[];\n}',
+    declaration: 'export interface LlmCallControls {\n    reasoningEffort?: ReasoningEffortId;\n    speed?: ModelSpeed;\n    temperature?: number;\n    maxTokens?: number;\n    stop?: string[];\n}',
   },
   {
     name: 'LlmConfigurableProvider',
@@ -9259,6 +9304,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'LlmDiscoveredModel',
     declaration: 'export interface LlmDiscoveredModel {\n    id: string;\n    name?: string;\n    contextWindow?: number;\n    maxTokens?: number;\n    inputModalities?: readonly ModelModality[];\n}',
+  },
+  {
+    name: 'LlmDispatchedRoute',
+    declaration: 'export type LlmDispatchedRoute = Readonly<Pick<LlmCallConfig, \'provider\' | \'model\' | \'speed\'>>;',
   },
   {
     name: 'LlmFailure',
@@ -9290,7 +9339,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmModelInfo',
-    declaration: 'export interface LlmModelInfo {\n    provider: string;\n    id: string;\n    name: string;\n    description?: string;\n    inputModalities?: readonly ModelModality[];\n    badge?: LlmModelBadge;\n}',
+    declaration: 'export interface LlmModelInfo {\n    provider: string;\n    id: string;\n    name: string;\n    description?: string;\n    inputModalities?: readonly ModelModality[];\n    speeds?: readonly ModelSpeed[];\n    badge?: LlmModelBadge;\n}',
   },
   {
     name: 'LlmModelReasoningInfo',
@@ -9670,7 +9719,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ModelCatalogModel',
-    declaration: 'export interface ModelCatalogModel {\n    readonly id: string;\n    readonly name: string;\n    readonly description?: string;\n    readonly reasoning?: ModelReasoning;\n    readonly badge?: LlmModelBadge;\n}',
+    declaration: 'export interface ModelCatalogModel {\n    readonly id: string;\n    readonly name: string;\n    readonly description?: string;\n    readonly reasoning?: ModelReasoning;\n    readonly speeds?: readonly ModelSpeed[];\n    readonly badge?: LlmModelBadge;\n}',
   },
   {
     name: 'ModelMessageSource',
@@ -9695,6 +9744,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ModelReasoningEffort',
     declaration: 'export interface ModelReasoningEffort {\n    readonly id: string;\n    readonly name: string;\n    readonly description?: string;\n}',
+  },
+  {
+    name: 'ModelSpeed',
+    declaration: 'export type ModelSpeed = \'standard\' | \'fast\' | \'ultrafast\';',
   },
   {
     name: 'ModEvents',
@@ -9942,7 +9995,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PiAiCompatProfile',
-    declaration: 'export interface PiAiCompatProfile {\n    supportsStore?: boolean;\n    supportsDeveloperRole?: boolean;\n    supportsReasoningEffort?: boolean;\n    supportsUsageInStreaming?: boolean;\n    supportsFinishReason?: boolean;\n    maxTokensField?: NonNullable<OpenAICompletionsCompat[\'maxTokensField\']>;\n    requiresToolResultName?: boolean;\n    requiresAssistantAfterToolResult?: boolean;\n    requiresThinkingAsText?: boolean;\n    requiresReasoningContentOnAssistantMessages?: boolean;\n    thinkingFormat?: PiAiThinkingFormat;\n    chatTemplateKwargs?: NonNullable<OpenAICompletionsCompat[\'chatTemplateKwargs\']>;\n    chatTemplateArgs?: NonNullable<OpenAICompletionsCompat[\'chatTemplateArgs\']>;\n    supportsThinkingTokenBudget?: boolean;\n    thinkingTokenBudgetField?: PiAiThinkingTokenBudgetField;\n    vllmPriority?: number;\n    supportsMaxOutputTokens?: boolean;\n    supportsStrictMode?: boolean;\n    cacheControlFormat?: NonNullable<OpenAICompletionsCompat[\'cacheControlFormat\']>;\n    supportsLongCacheRetention?: boolean;\n    supportsEagerToolInputStreaming?: boolean;\n    supportsCacheControlOnTools?: boolean;\n    supportsTemperature?: boolean;\n    forceAdaptiveThinking?: boolean;\n    allowEmptySignature?: boolean;\n    supportsStrictTools?: boolean;\n}',
+    declaration: 'export interface PiAiCompatProfile {\n    supportsStore?: boolean;\n    supportsDeveloperRole?: boolean;\n    supportsReasoningEffort?: boolean;\n    supportsUsageInStreaming?: boolean;\n    supportsFinishReason?: boolean;\n    maxTokensField?: NonNullable<OpenAICompletionsCompat[\'maxTokensField\']>;\n    requiresToolResultName?: boolean;\n    requiresAssistantAfterToolResult?: boolean;\n    requiresThinkingAsText?: boolean;\n    requiresReasoningContentOnAssistantMessages?: boolean;\n    thinkingFormat?: PiAiThinkingFormat;\n    chatTemplateKwargs?: ConfiguredValue<NonNullable<OpenAICompletionsCompat[\'chatTemplateKwargs\']>>;\n    chatTemplateArgs?: ConfiguredValue<NonNullable<OpenAICompletionsCompat[\'chatTemplateArgs\']>>;\n    supportsThinkingTokenBudget?: boolean;\n    thinkingTokenBudgetField?: PiAiThinkingTokenBudgetField;\n    vllmPriority?: number;\n    supportsMaxOutputTokens?: boolean;\n    supportsStrictMode?: boolean;\n    cacheControlFormat?: NonNullable<OpenAICompletionsCompat[\'cacheControlFormat\']>;\n    supportsLongCacheRetention?: boolean;\n    supportsEagerToolInputStreaming?: boolean;\n    supportsCacheControlOnTools?: boolean;\n    supportsTemperature?: boolean;\n    forceAdaptiveThinking?: boolean;\n    allowEmptySignature?: boolean;\n    supportsStrictTools?: boolean;\n}',
   },
   {
     name: 'PiAiModality',
@@ -11410,7 +11463,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionTitleProviderRequest',
-    declaration: 'export interface SessionTitleProviderRequest {\n    readonly session: Session;\n    readonly messages: readonly SessionTitleUserMessage[];\n    readonly route?: SessionTitleModelIdentity;\n    readonly currentTitle?: SessionTitleSnapshot;\n    readonly signal: AbortSignal;\n}',
+    declaration: 'export interface SessionTitleProviderRequest {\n    readonly session: Session;\n    readonly messages: readonly SessionTitleUserMessage[];\n    readonly route?: SessionTitleModelIdentity;\n    readonly speed?: ModelSpeed;\n    readonly currentTitle?: SessionTitleSnapshot;\n    readonly signal: AbortSignal;\n}',
   },
   {
     name: 'SessionTitleProviderResult',
@@ -11898,7 +11951,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SubagentSelectModelRequest',
-    declaration: 'export interface SubagentSelectModelRequest {\n    readonly childSessionId: SessionId;\n    readonly provider: string;\n    readonly model: string;\n    readonly reasoningEffort?: string;\n}',
+    declaration: 'export interface SubagentSelectModelRequest {\n    readonly childSessionId: SessionId;\n    readonly provider: string;\n    readonly model: string;\n    readonly reasoningEffort?: string;\n    readonly speed?: ModelSpeed;\n}',
   },
   {
     name: 'SubagentSendMessageOptions',

@@ -25,6 +25,7 @@ const CONTROL_ID_SCHEMAS = {
     provider: z.string().min(1),
     model: z.string().min(1),
     reasoningEffort: z.string().min(1).optional(),
+    speed: z.enum(['standard', 'fast', 'ultrafast']).optional(),
   }),
 } as const
 
@@ -130,10 +131,15 @@ export function rejectModelSelection(error: unknown, childSessionId: SessionId, 
   }
   // LLM validation names the rejected provider, model, or effort.
   if (error instanceof LlmError) {
+    if (error.code === 'UNSUPPORTED_SPEED') {
+      throw new RemoteError('model-selection/unsupported-speed', error.message, { sessionId: childSessionId }, { cause: error })
+    }
     throw new RemoteError('subagent/model-unavailable', error.message, { childSessionId }, { cause: error })
   }
   if (error instanceof SubagentError) {
     switch (error.code) {
+      case 'STALE_MODEL_SELECTION':
+        throw new RemoteError('model-selection/stale-model', error.message, { sessionId: childSessionId }, { cause: error })
       case 'MODEL_UNAVAILABLE':
         throw new RemoteError(
           'subagent/model-unavailable', 'the selected subagent model is unavailable; choose another model or retry',

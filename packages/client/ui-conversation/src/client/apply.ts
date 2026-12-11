@@ -15,7 +15,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
-import type { ShortcutCommandId, ShortcutFixedCommand } from '@deepseek-ai/dsh-client-shortcuts/client'
+import type { ShortcutBinding, ShortcutCommandId, ShortcutFixedCommand } from '@deepseek-ai/dsh-client-shortcuts/client'
 import { UiConversation } from './conversation/assembly.ts'
 import { UserText, PlainUserText, SessionReference } from './user-text/UserText.tsx'
 import { sessionReferenceRule } from './user-text/session-reference-rule.ts'
@@ -49,6 +49,7 @@ import { ConversationSession, ConversationSessionHeader } from './skeleton/Conve
 import { InputBar } from './skeleton/InputBar.tsx'
 import { todoDockEntry } from './skeleton/TodoPanel.tsx'
 import { installStopShortcut } from './stop-shortcut.ts'
+import { resolveModelMenuShortcut } from './model-menu-shortcut.ts'
 import { TRAJECTORY_VIEW_ID, resolveActiveView } from './view-selection.ts'
 import { createViewPins } from './view-pins.ts'
 import { en, ja, es, fr, de, ru, pt, NS, zh, type ConversationKey } from './locales.ts'
@@ -269,6 +270,22 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
   }
   const stopShortcut = createSnapshotStore<readonly string[]>([])
   ctx.inject(['shortcuts'], (scope) => {
+    const modelMenuBinding: ShortcutBinding = { code: 'KeyM', modifiers: ['primary', 'alt', 'shift'] }
+    scope.effect(() => scope.shortcuts.register({
+      id: 'model.open' as ShortcutCommandId,
+      label: () => t('shortcut.modelMenu'),
+      aliases: ['model picker', 'select model', 'switch model'],
+      defaults: {
+        'desktop:macos': modelMenuBinding,
+        'desktop:windows': modelMenuBinding,
+        'desktop:linux': modelMenuBinding,
+        'web:macos': modelMenuBinding,
+        'web:windows': modelMenuBinding,
+      },
+      regions: ['page', 'editable'],
+      modals: [],
+      resolve: resolveModelMenuShortcut,
+    }), 'ui-conversation: model.open')
     const fixedInputs: readonly ShortcutFixedCommand[] = [
       { id: 'fixed.send' as ShortcutCommandId, label: () => t('input.send'), keys: ['Enter'],
         bindings: [{ code: 'Enter', modifiers: [] }], group: 'input' },

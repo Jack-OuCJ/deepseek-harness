@@ -427,8 +427,10 @@ export class ReactLoopAgent implements Agent {
 
     const { assembly } = decision
     let firstAttempt = true
+    let capturedSpeed: { speed: LlmCallConfig['speed'] } | undefined
     while (true) {
-      const { config, preparedCall } = await this.prepareRequest(turn, step, decision.selection, signal)
+      const { config, preparedCall } = await this.prepareRequest(turn, step, decision.selection, signal, capturedSpeed)
+      capturedSpeed ??= { speed: config.speed }
       const currentContext = this.loopCtx.systemPrompt.refreshContext(assembly, {
         ...assembleContextFor(this, signal), modelSelection: decision.selection,
       })
@@ -596,6 +598,7 @@ export class ReactLoopAgent implements Agent {
     step: number,
     selection: Readonly<ModelSelection>,
     signal: AbortSignal,
+    capturedSpeed?: { speed: LlmCallConfig['speed'] },
   ): Promise<{ config: LlmCallConfig; preparedCall?: PreparedLlmCall }> {
     const { session } = this
 
@@ -606,8 +609,9 @@ export class ReactLoopAgent implements Agent {
       // oxlint-disable-next-line typescript/no-non-null-assertion -- the instance logged the header it now folds
       ? requestProposal(session.requestHeader()!)
       : maxTokens === undefined ? {} : { maxTokens }
-    const { provider: _provider, model: _model, reasoningEffort: _effort, ...controls } = persisted
-    const seedConfig = deepFreeze(structuredClone({ ...controls, ...selection }))
+    const { provider: _provider, model: _model, reasoningEffort: _effort, speed: _speed, ...controls } = persisted
+    const { speed: preference, ...route } = selection
+    const seedConfig = deepFreeze(structuredClone({ ...controls, ...route }))
     const proposedConfig = await this.dispatch.waterfall(
       'agent/request', { turn, step, signal },
       () => Promise.resolve(seedConfig),
@@ -619,17 +623,26 @@ export class ReactLoopAgent implements Agent {
     if (proposedConfig.reasoningEffort !== selection.reasoningEffort) {
       throw new Error(`agent "${this.id}": agent/request proposed reasoning effort "${proposedConfig.reasoningEffort ?? 'adapter default'}" after step preparation fixed "${selection.reasoningEffort ?? 'adapter default'}"; use agent.model.select() before step preparation`)
     }
+    const { speed: _proposedSpeed, ...proposedControls } = proposedConfig
+    const speed = capturedSpeed === undefined ? preference : capturedSpeed.speed
+    const requestConfig = { ...proposedControls, ...speed === undefined ? {} : { speed } }
     let config: LlmCallConfig
     let preparedCall: PreparedLlmCall | undefined
     try {
-      preparedCall = await this.loopCtx.llm.prepareCall(proposedConfig, signal)
+      preparedCall = await this.loopCtx.llm.prepareCall(requestConfig, signal)
       config = preparedCall.config
     } catch (error: unknown) {
       // Middleware may serve an unregistered route; terminal dispatch still requires an adapter.
-      if (!(error instanceof LlmError) || error.code !== 'NO_ADAPTER') throw error
-      config = proposedConfig
+      if (!(error instanceof LlmError) || error.code !== 'NO_ADAPTER' || capturedSpeed?.speed !== undefined) throw error
+      config = requestConfig
     }
     signal.throwIfAborted()
+    if (capturedSpeed !== undefined && config.speed !== capturedSpeed.speed) {
+      throw new LlmError(
+        `Cannot retry "${config.provider}/${config.model}" with its captured speed "${capturedSpeed.speed ?? 'omitted'}"; model speed support changed.`,
+        'UNSUPPORTED_SPEED',
+      )
+    }
     return { config, ...preparedCall === undefined ? {} : { preparedCall } }
   }
 

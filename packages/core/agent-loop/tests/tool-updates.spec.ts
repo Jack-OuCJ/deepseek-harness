@@ -5,7 +5,7 @@ import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime, { createUserMessage, type ToolCallId } from '@deepseek-ai/dsh-llm'
-import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, LlmResolvedModelInfo, ModelSpeed, StreamChunk } from '@deepseek-ai/dsh-llm'
 import SessionStore, { type SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -31,9 +31,9 @@ async function harness(adapter: MockAdapter) {
   await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(AgentLoop, { agents: [] })
-  ctx.llm.registerAdapter(['mock'], adapter)
+  const registration = ctx.llm.registerAdapter(['mock'], adapter)
   const agent = await ctx.agentLoop.create(brandString<SessionId>('tool-updates'), { provider: 'mock', model: 'model' })
-  return { ctx, agent }
+  return { ctx, agent, registration }
 }
 
 async function send(agent: Agent, text: string) {
@@ -271,4 +271,80 @@ describe('step tool capture', () => {
     ])
     expect(ToolStep.capture(ctx.tools, agent).declarations.map(tool => tool.name).sort()).toEqual(['kept', 'replaced'])
   })
+})
+
+it('resolves the saved tier for each selected model and replaces it only on an explicit speed choice', async () => {
+  const preferred = { provider: 'mock', model: 'model' }
+  const fastOnly = { provider: 'mock', model: 'fast-only' }
+  const speeds: Readonly<Record<string, readonly ModelSpeed[]>> = {
+    [preferred.model]: ['standard', 'fast', 'ultrafast'],
+    [fastOnly.model]: ['standard', 'fast'],
+  }
+  const adapter = new class extends MockAdapter {
+    override async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+      const tiers = speeds[model]
+      return { ...await super.resolveModel(provider, model), ...tiers === undefined ? {} : { speeds: tiers } }
+    }
+  }(Array.from({ length: 6 }, () => textResponse('done')))
+  const { agent } = await harness(adapter)
+
+  agent.model.select({ ...preferred, speed: 'ultrafast' })
+  await send(agent, 'Use the saved tier')
+  agent.model.select(fastOnly)
+  await send(agent, 'Switch to Fast-only')
+  agent.model.select({ provider: 'mock', model: 'no-speed' })
+  await send(agent, 'Switch to an unaccelerated model')
+  agent.model.select(preferred)
+  await send(agent, 'Restore the saved tier')
+  agent.model.select(fastOnly)
+  agent.model.select({ ...fastOnly, speed: 'fast' })
+  await send(agent, 'Save Fast explicitly')
+  agent.model.select(preferred)
+  await send(agent, 'Use Fast after switching back')
+
+  expect(adapter.requests.map(request => [request.model, request.speed])).toEqual([
+    ['model', 'ultrafast'],
+    ['fast-only', 'standard'],
+    ['no-speed', undefined],
+    ['model', 'ultrafast'],
+    ['fast-only', 'fast'],
+    ['model', 'fast'],
+  ])
+})
+
+it.each([
+  { initial: ['standard', 'fast'] as const, rebound: ['standard', 'fast', 'ultrafast'] as const, effective: 'standard', retry: true },
+  { initial: ['standard', 'fast', 'ultrafast'] as const, rebound: ['standard', 'fast'] as const, effective: 'ultrafast', retry: false },
+  { initial: undefined, rebound: ['standard', 'fast'] as const, effective: undefined, retry: false },
+])('retains $effective when retry preparation rebinds the adapter', async ({ initial, rebound, effective, retry }) => {
+  class SpeedAdapter extends MockAdapter {
+    constructor(private readonly speeds: readonly ModelSpeed[] | undefined, response: StreamChunk[]) {
+      super([response])
+    }
+
+    override async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+      return { ...await super.resolveModel(provider, model), ...this.speeds === undefined ? {} : { speeds: this.speeds } }
+    }
+  }
+  const adapter = new SpeedAdapter(initial, [
+    { type: 'finish', reason: { kind: 'error', failure: { code: 'SERVER', message: 'retry' } } },
+  ])
+  const replacement = new SpeedAdapter(rebound, textResponse('done'))
+  const { ctx, agent, registration } = await harness(adapter)
+  agent.model.select({ provider: 'mock', model: 'model', speed: 'ultrafast' })
+  ctx.on('agent/request-error', async () => {
+    registration()
+    ctx.llm.registerAdapter(['mock'], replacement)
+    return { kind: 'retry' }
+  })
+
+  await send(agent, 'Retry with the same effective tier')
+
+  expect(adapter.requests.map(request => request.speed)).toEqual([effective])
+  expect(replacement.requests.map(request => request.speed)).toEqual(retry ? [effective] : [])
+  expect(agent.session.snapshotEvents().at(-1)).toMatchObject({
+    type: 'turn/end',
+    data: { reason: retry ? { kind: 'completed' } : { kind: 'error', error: { code: 'UNSUPPORTED_SPEED' } } },
+  })
+  expect(agent.model.current()?.speed).toBe('ultrafast')
 })

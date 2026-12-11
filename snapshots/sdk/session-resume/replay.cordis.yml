@@ -9,3 +9,12 @@
             contextWindow: 1000000
           - id: deepseek-v4-pro
             contextWindow: 1000000
+            speeds: [standard, fast, ultrafast]
+- insert:
+    - id: session-speed-resume
+      name: ../../../scripts/fixtures/session-speed-resume.mjs
+
+- id: session-persistence-jsonl
+  config:
+    root: !!js dshHomePath('sessions')
+    compression: none

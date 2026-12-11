@@ -34,6 +34,8 @@
     "prepare:desktop": "pnpm --filter @deepseek-ai/dsh-desktop run prepare:package",
     "package:desktop": "pnpm --filter @deepseek-ai/dsh-desktop run package",
     "package:desktop:dir": "pnpm --filter @deepseek-ai/dsh-desktop run package:dir",
+    "package:desktop:mac:local": "pnpm --filter @deepseek-ai/dsh-desktop run package --unsigned --dir --stage-local",
+    "install:desktop:mac:local": "tsx apps/desktop/scripts/install-macos-local.ts",
     "package:desktop:mac:arm64": "pnpm --filter @deepseek-ai/dsh-desktop run package:mac:arm64",
     "package:desktop:mac:arm64:unsigned": "pnpm --filter @deepseek-ai/dsh-desktop run package:mac:arm64:unsigned",
     "package:desktop:mac:arm64:dir": "pnpm --filter @deepseek-ai/dsh-desktop run package:mac:arm64:dir",

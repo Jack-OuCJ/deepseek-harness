@@ -33,6 +33,8 @@ export type SubagentErrorCode =
   | 'MODEL_ROUTE_NOT_ALLOWED'
   /** The child model choice is incomplete, or no LLM service can validate it; LLM validation failures keep their `LlmError` code. */
   | 'MODEL_UNAVAILABLE'
+  /** The child now uses a different model than the one targeted by a speed choice. */
+  | 'STALE_MODEL_SELECTION'
   /** The requested LLM provider is not registered with the LLM runtime. */
   | 'LLM_PROVIDER_NOT_FOUND'
   /** The child's target model cannot accept image input. */

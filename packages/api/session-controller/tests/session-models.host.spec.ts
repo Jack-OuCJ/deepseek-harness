@@ -176,6 +176,37 @@ function currentSelection(ctx: Context, sessionId: SessionId) {
 }
 
 describe('Web session model selection', () => {
+  it('applies a supported speed to the current Session and keeps profile defaults speed-free', async () => {
+    const codex = { provider: 'openai-codex', model: 'gpt-6.2-sol' }
+    const { ctx, agent, sessionId } = await harness({ ...codex, reasoningEffort: brandString<ReasoningEffortId>('high') })
+    onTestFinished(() => ctx.fiber.dispose())
+    ctx.llm.registerAdapter([codex.provider], new class extends CatalogAdapter {
+      override async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+        return { ...await super.resolveModel(provider, model), speeds: ['standard', 'fast', 'ultrafast'] }
+      }
+    }('OpenAI Codex', [{ provider: codex.provider, id: codex.model, name: 'GPT-6.2 Sol' }], REASONING))
+    const remote = await createSessionTestRemote(ctx, {
+      defaultModelSelection: () => ({ ...codex, reasoningEffort: brandString<ReasoningEffortId>('max') }),
+      cwd: '/tmp',
+    })
+
+    expect(expectValue(await remote.modelCatalog()).groups.find(group => group.id === codex.provider)?.models)
+      .toMatchObject([{ id: codex.model, speeds: ['standard', 'fast', 'ultrafast'] }])
+    expect(expectValue(await remote.selectModel({ sessionId, ...codex, speed: 'ultrafast' }))).toMatchObject({
+      selected: { ...codex, reasoningEffort: 'high', speed: 'ultrafast' },
+    })
+    expect(agent.model.current()).toEqual({ ...codex, reasoningEffort: 'high', speed: 'ultrafast' })
+    expect(ctx.agentDefaultModel.currentSelection()).toEqual({ ...codex, reasoningEffort: 'max' })
+
+    const different = { provider: 'deepseek-official', model: 'deepseek-chat' }
+    expect((await remote.selectModel({ sessionId, ...different })).ok).toBe(true)
+    expect(await remote.selectModel({ sessionId, ...codex, speed: 'fast' })).toMatchObject({
+      ok: false,
+      error: { code: 'model-selection/stale-model' },
+    })
+    expect(agent.model.current()).toEqual({ ...different, speed: 'ultrafast' })
+  })
+
   it('validates an ordered image batch before persisting any member', async () => {
     const { ctx, agent, sessionId } = await harness()
     const validateImage = vi.fn((_input: { data: Uint8Array }) => Promise.resolve())

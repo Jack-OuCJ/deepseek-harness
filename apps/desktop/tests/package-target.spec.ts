@@ -87,6 +87,18 @@ describe('desktop package target', () => {
       .toThrow(/cannot use --prepare-only/u)
   })
 
+  it('stages only unsigned macOS directory builds selected for local installation', () => {
+    expect(parseDesktopPackageInvocation(['--unsigned', '--dir'], 'darwin', 'arm64').stageLocal).toBe(false)
+    expect(parseDesktopPackageInvocation(['--unsigned', '--dir', '--stage-local'], 'darwin', 'arm64'))
+      .toMatchObject({ stageLocal: true, target: { name: 'mac-arm64' } })
+    expect(() => parseDesktopPackageInvocation(['--dir', '--stage-local'], 'darwin', 'arm64'))
+      .toThrow(/requires an unsigned macOS directory build/u)
+    expect(() => parseDesktopPackageInvocation(['--unsigned', '--stage-local'], 'darwin', 'arm64'))
+      .toThrow(/requires an unsigned macOS directory build/u)
+    expect(() => parseDesktopPackageInvocation(['--unsigned', '--dir', '--stage-local'], 'win32', 'x64'))
+      .toThrow(/requires an unsigned macOS directory build/u)
+  })
+
   it('removes ambient certificate inputs for unsigned builds and overrides an inherited signing mode', () => {
     const environment = {
       DSH_DESKTOP_APP_ID: 'com.example.desktop',

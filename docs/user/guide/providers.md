@@ -24,6 +24,12 @@ A saved key appears as read-only text: its masked preview, followed by the **Rep
 
 An editable, nonempty key draft has an eye button. Select **Show secret** to check what you typed, and **Hide secret** to mask it again. Changing the input or returning to read-only text masks it again. Native password fields do not offer cut; select the draft and press Backspace to erase it, or reveal it before cutting. Stored credentials remain write-only.
 
+### Sign in to Codex
+
+Add or edit `openai-codex`, then select **Sign in with ChatGPT**. Choose a sign-in method and follow the prompts. If the browser cannot complete the callback, paste the authorization code or callback URL into the prompt in DSH. When the card shows **Signed in**, choose **Apply** to save any model changes or add the provider. **Cancel sign-in** stops the attempt without changing the model draft.
+
+The green dot beside `openai-codex` means DSH has saved a ChatGPT credential. To switch accounts or reauthorize after a subscription change, edit the provider, select **Sign out** beside **Signed in**, then sign in again. This removes DSH's saved credential without changing the model settings or signing you out of ChatGPT in the browser.
+
 ## Add a custom model API
 
 Switch the card to **Custom model API** for a relay, a company gateway, a self-hosted server, or any provider absent from the installed catalog. Supply a lowercase Provider ID, base URL, API protocol, credential, and at least one model. The **API protocol** must be the one your gateway speaks, and the picker offers four: OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and Gemini API, stored in the active profile's `cordis.patch.yml` as `openai-completions`, `openai-responses`, `anthropic-messages`, and `google-generative-ai`. A Gemini API base URL includes the API version, such as `https://gateway.example/v1beta`. A provider speaks one protocol, so a gateway that serves two needs two providers.

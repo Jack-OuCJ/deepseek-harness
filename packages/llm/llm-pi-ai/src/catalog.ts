@@ -14,11 +14,13 @@
 
 import { builtinProviders, getAllBuiltinModels, getBuiltinModels } from '@earendil-works/pi-ai/providers/all'
 import type { BuiltinProvider } from '@earendil-works/pi-ai/providers/all'
+import type { ModelSpeed } from '@deepseek-ai/dsh-llm/types'
 import type {
   AnthropicMessagesCompat,
   Api,
   BedrockCompat,
   ChatTemplateKwargValue,
+  GoogleCompat,
   KnownApi,
   MistralConversationsCompat,
   Model,
@@ -29,6 +31,17 @@ import type {
   Provider,
   ThinkingLevelMap,
 } from '@earendil-works/pi-ai'
+
+const CODEX_SPEEDS: readonly ModelSpeed[] = ['standard', 'fast', 'ultrafast']
+
+/**
+ * List the DSH speed tiers for models using the Codex Responses protocol.
+ * @param model - materialized model after any route overrides.
+ * @returns selectable tiers, or undefined for other protocols.
+ */
+export function codexSpeeds(model: Model<Api>): readonly ModelSpeed[] | undefined {
+  return model.api === 'openai-codex-responses' ? CODEX_SPEEDS : undefined
+}
 
 /**
  * Pricing for a model the installed catalog does not describe. The harness
@@ -253,6 +266,9 @@ const COMPLETIONS_COMPAT_GATE = {
   supportsFinishReason: 'offer',
   maxTokensField: 'offer',
   requiresToolResultName: 'offer',
+  requiresNonNullAssistantContent: 'withhold',
+  requiresToolsWithToolHistory: 'withhold',
+  promptCacheKeyMode: 'withhold',
   requiresAssistantAfterToolResult: 'offer',
   requiresThinkingAsText: 'offer',
   requiresReasoningContentOnAssistantMessages: 'offer',
@@ -286,6 +302,7 @@ const RESPONSES_COMPAT_GATE = {
   supportsAdditionalTools: 'withhold',
   supportsToolSearch: 'withhold',
   supportsExplicitPromptCacheMode: 'withhold',
+  promptCacheKeyMode: 'withhold',
   supportsMidConvoSystemMessages: 'withhold',
   supportsMidConvoEffort: 'withhold',
 } as const satisfies Record<keyof OpenAIResponsesCompat, CompatDisposition>
@@ -305,17 +322,24 @@ const ANTHROPIC_COMPAT_GATE = {
   supportsMidConvoToolChanges: 'withhold',
   supportsMidConvoEffort: 'withhold',
   allowedFallbackModels: 'withhold',
+  supportsMessageThreads: 'withhold',
 } as const satisfies Record<keyof AnthropicMessagesCompat, CompatDisposition>
 
 /** Disposition of every `BedrockCompat` field; a drift gate like the one above. */
 const BEDROCK_COMPAT_GATE = {
   supportsStrictMode: 'offer',
+  supportsReasoningReplay: 'withhold',
 } as const satisfies Record<keyof BedrockCompat, CompatDisposition>
 
 /** Disposition of every `MistralConversationsCompat` field. */
 const MISTRAL_COMPAT_GATE = {
   supportsMidConvoSystemMessages: 'withhold',
+  supportsStrictMode: 'withhold',
 } as const satisfies Record<keyof MistralConversationsCompat, CompatDisposition>
+
+const GOOGLE_COMPAT_GATE = {
+  supportsStrictMode: 'withhold',
+} as const satisfies Record<keyof GoogleCompat, CompatDisposition>
 
 /**
  * Every wire protocol pi-ai gives a compat type. Derived from `Model.compat`'s
@@ -343,6 +367,8 @@ const COMPAT_GATES: Readonly<Record<ApiWithCompat, Readonly<Record<string, Compa
   'openai-codex-responses': RESPONSES_COMPAT_GATE,
   'anthropic-messages': ANTHROPIC_COMPAT_GATE,
   'bedrock-converse-stream': BEDROCK_COMPAT_GATE,
+  'google-generative-ai': GOOGLE_COMPAT_GATE,
+  'google-vertex': GOOGLE_COMPAT_GATE,
 }
 
 /**
@@ -367,15 +393,16 @@ type OfferedCompatField =
   | OfferedIn<typeof BEDROCK_COMPAT_GATE>
   // oxlint-disable-next-line typescript/no-redundant-type-constituents -- Include gates whose current offering is empty.
   | OfferedIn<typeof MISTRAL_COMPAT_GATE>
+  // oxlint-disable-next-line typescript/no-redundant-type-constituents -- Include gates whose current offering is empty.
+  | OfferedIn<typeof GOOGLE_COMPAT_GATE>
 
 /**
  * pi-ai wire-compatibility switches, set on the route (its models' default) or
  * per model (winning over the route, field by field).
  *
  * pi-ai decides each of these from the provider id and baseURL when no layer
- * sets it, and a private gateway's URL says nothing: for an endpoint it does
- * not recognize the detection answers as though it were OpenAI itself, which
- * is wrong for most OpenAI-compatible gateways. So every field here is one a
+ * sets it. Its inferred defaults may differ from what a private gateway
+ * supports. Each field here is one a
  * deployment must be able to state because nothing can infer it, while the
  * fields pi-ai's catalog sets for a named vendor stay withheld.
  *
@@ -423,9 +450,9 @@ export interface PiAiCompatProfile {
    * entry or from pi-ai's own baseURL detection, neither of which resolution
    * can read, so kwargs set beside another format are sent nowhere.
    */
-  chatTemplateKwargs?: NonNullable<OpenAICompletionsCompat['chatTemplateKwargs']>
+  chatTemplateKwargs?: ConfiguredValue<NonNullable<OpenAICompletionsCompat['chatTemplateKwargs']>>
   /** Arguments sent as `chat_template_args` under the `baseten` thinking format; `openai-completions`. */
-  chatTemplateArgs?: NonNullable<OpenAICompletionsCompat['chatTemplateArgs']>
+  chatTemplateArgs?: ConfiguredValue<NonNullable<OpenAICompletionsCompat['chatTemplateArgs']>>
   /** Alias for `thinkingTokenBudgetField: "thinking_token_budget"`; an explicit field wins. `openai-completions`. */
   supportsThinkingTokenBudget?: boolean
   /** Request field carrying the reasoning budget from `thinkingBudgets`; omitted unless configured. `openai-completions`. */
@@ -480,7 +507,21 @@ export type EveryOfferedFieldIsDocumented = AssertNever<Exclude<OfferedCompatFie
 type AssertTrue<T extends true> = T
 
 /** Every compat type a gate classifies, merged so one `Pick` reaches all offered fields. */
-type UpstreamCompat = OpenAICompletionsCompat & OpenAIResponsesCompat & AnthropicMessagesCompat & BedrockCompat & MistralConversationsCompat
+type UpstreamCompat =
+  & OpenAICompletionsCompat
+  & OpenAIResponsesCompat
+  & AnthropicMessagesCompat
+  & BedrockCompat
+  & MistralConversationsCompat
+  & GoogleCompat
+
+/** Configured values omit absent fields. YAML has no explicit undefined value. */
+type ConfiguredValue<T> = T extends object ? { [K in keyof T]: ConfiguredValue<Exclude<T[K], undefined>> } : T
+
+/** YAML-configurable value for one pi-ai chat template argument. */
+export type PiAiChatTemplateKwargValue = ConfiguredValue<ChatTemplateKwargValue>
+
+type ConfiguredUpstreamCompat = ConfiguredValue<Pick<UpstreamCompat, OfferedCompatField>>
 
 /**
  * Proof that each documented field carries its upstream type, not a hand-copied
@@ -492,8 +533,8 @@ type UpstreamCompat = OpenAICompletionsCompat & OpenAIResponsesCompat & Anthropi
  * union would otherwise leave configuration silently behind.
  */
 export type EveryProfileFieldMatchesUpstream = AssertTrue<
-  PiAiCompatProfile extends Partial<Pick<UpstreamCompat, OfferedCompatField>>
-    ? Partial<Pick<UpstreamCompat, OfferedCompatField>> extends PiAiCompatProfile ? true : false
+  PiAiCompatProfile extends ConfiguredUpstreamCompat
+    ? ConfiguredUpstreamCompat extends PiAiCompatProfile ? true : false
     : false
 >
 
@@ -774,7 +815,13 @@ function resolveModelReasoning(
 }
 
 /** The compat block a materialized model carries, whichever protocol it speaks. */
-type ModelCompat = OpenAICompletionsCompat | OpenAIResponsesCompat | AnthropicMessagesCompat | BedrockCompat | MistralConversationsCompat
+type ModelCompat =
+  | OpenAICompletionsCompat
+  | OpenAIResponsesCompat
+  | AnthropicMessagesCompat
+  | BedrockCompat
+  | MistralConversationsCompat
+  | GoogleCompat
 
 /**
  * Resolve one model's compat block from the profile's switches.

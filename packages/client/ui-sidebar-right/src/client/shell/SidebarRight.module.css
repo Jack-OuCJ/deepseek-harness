@@ -9,12 +9,8 @@
  * One content tree uses the frame's width normally and fills the viewport in
  * fullscreen. The frame retains a shown wide panel's track in both modes.
  *
- * Hidden, docked Grid items translate off the frame's right edge rather than
- * unmounted, so showing and hiding are one slide in both presentations. The
- * transform rides the same variables as the frame's track transition (ui-theme
- * base.css); while squeezing, the panel's left edge and the conversation's right
- * edge therefore travel together. Visibility flips after the slide so the box
- * is out of reach once off-edge, and flips back before the slide starts.
+ * Hidden, docked Grid items move off the frame's right edge without a
+ * transition or unmount. Floating windows remain visible.
  *
  * The normal panel is below frame overlays (20); fullscreen (40) covers the
  * frame and remains below independently floating panels (60). The common
@@ -54,48 +50,18 @@
   pointer-events: none;
 }
 
-/* A split pane slides the full panel width, not its own width. An open panel
-   needs this inherited distance only for items mounting during an animated opening. */
+/* Move each hidden split pane by the full panel width, not its own width. */
 .panel:not([data-sidebar-right-open]) {
   --dsh-sidebar-width: var(--dsh-sidebar-right-panel-width);
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .panel[data-sidebar-right-opening] {
-    --dsh-sidebar-width: var(--dsh-sidebar-right-panel-width);
-  }
-}
-
-/* Only docked Grid items slide. Their common ancestor remains untransformed
+/* Only docked Grid items move. Their common ancestor remains untransformed
    and without a stacking context, so fixed floating children escape. */
-.panel :global([data-dockkit-host='dock']),
-.panel :global([data-dockkit-empty]),
-.panel :global([data-dockkit-divider]) {
+.panel:not([data-sidebar-right-open]) :global([data-dockkit-host='dock']),
+.panel:not([data-sidebar-right-open]) :global([data-dockkit-empty]),
+.panel:not([data-sidebar-right-open]) :global([data-dockkit-divider]) {
   transform: translateX(var(--dsh-sidebar-width));
   visibility: hidden;
-  transition:
-    transform var(--ds-transition-duration-slow) var(--ds-ease-in-out),
-    visibility 0s linear var(--ds-transition-duration-slow);
-}
-
-.panel[data-sidebar-right-open] :global([data-dockkit-host='dock']),
-.panel[data-sidebar-right-open] :global([data-dockkit-empty]),
-.panel[data-sidebar-right-open] :global([data-dockkit-divider]) {
-  transform: none;
-  visibility: visible;
-  transition: transform var(--ds-transition-duration-slow) var(--ds-ease-in-out);
-}
-
-/* An item mounted by the opening has no closed style to slide from; it starts
-   at the closed position like the items already mounted. Only an opening
-   marks the panel, so items that mount while it stays open, or that a
-   Session switch shows, appear in place. */
-@starting-style {
-  .panel[data-sidebar-right-opening] :global([data-dockkit-host='dock']),
-  .panel[data-sidebar-right-opening] :global([data-dockkit-empty]),
-  .panel[data-sidebar-right-opening] :global([data-dockkit-divider]) {
-    transform: translateX(var(--dsh-sidebar-width));
-  }
 }
 
 .panel[data-sidebar-right-panel='fullscreen'] {
@@ -135,17 +101,6 @@
    preload); the first pane's strip keeps only the ordinary inset. */
 :global([data-platform='darwin'][data-fullscreen]) .panel[data-sidebar-right-panel='fullscreen'] :global([data-dockkit-host='dock'][data-dockkit-column='0']) {
   --dsh-dockkit-strip-inline-start: 10px;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .panel :global([data-dockkit-host='dock']),
-  .panel :global([data-dockkit-empty]),
-  .panel :global([data-dockkit-divider]),
-  .panel[data-sidebar-right-open] :global([data-dockkit-host='dock']),
-  .panel[data-sidebar-right-open] :global([data-dockkit-empty]),
-  .panel[data-sidebar-right-open] :global([data-dockkit-divider]) {
-    transition: none;
-  }
 }
 
 /* The geometry of a message's action row button (ui-chat MessageIconActions),

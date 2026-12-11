@@ -7,7 +7,7 @@ import { mountWorkingDirectoryFixture } from '../../subagent/tests/working-direc
  * quiescent disposal are all exercised end to end. No model, no key.
  */
 
-import { startExternalActivation } from '../../subagent/tests/external-activation-helpers.ts'
+import { externalTestParent, startExternalActivation } from '../../subagent/tests/external-activation-helpers.ts'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -243,24 +243,34 @@ describe('dsh-subagent-dsh-sdk provider', () => {
     }
   })
 
-  it('isolates complete per-run route overrides on concurrent children', async () => {
+  it('isolates route overrides and inherited speeds on concurrent children', async () => {
     const tmp = mkdtempSync(join(tmpdir(), 'subagent-dsh-sdk-routes-'))
     const recordFile = join(tmp, 'init.jsonl')
     try {
       const ctx = await setup({ FAKE_RECORD_INIT: recordFile }, { maxTokens: 4096 })
+      const fastParent = await externalTestParent(ctx, process.cwd())
+      fastParent.model.current = () => ({ provider: 'parent-provider', model: 'parent-model', speed: 'fast' })
+      const ultrafastParent = await externalTestParent(ctx, process.cwd())
+      ultrafastParent.model.current = () => ({ provider: 'parent-provider', model: 'parent-model', speed: 'ultrafast' })
       const runs = await Promise.all([
-        startExternalActivation(ctx, 'dsh-sdk', request('first', new AbortController().signal, {
-          provider: 'provider-a',
-          model: 'model-a',
-          reasoningEffort: brandString<ReasoningEffortId>('high'),
-          maxTokens: 111,
-        })),
-        startExternalActivation(ctx, 'dsh-sdk', request('second', new AbortController().signal, {
-          provider: 'provider-b',
-          model: 'model-b',
-          reasoningEffort: brandString<ReasoningEffortId>('max'),
-          maxTokens: 222,
-        })),
+        startExternalActivation(ctx, 'dsh-sdk', {
+          ...request('first', new AbortController().signal, {
+            provider: 'provider-a',
+            model: 'model-a',
+            reasoningEffort: brandString<ReasoningEffortId>('high'),
+            maxTokens: 111,
+          }),
+          parent: fastParent,
+        }),
+        startExternalActivation(ctx, 'dsh-sdk', {
+          ...request('second', new AbortController().signal, {
+            provider: 'provider-b',
+            model: 'model-b',
+            reasoningEffort: brandString<ReasoningEffortId>('max'),
+            maxTokens: 222,
+          }),
+          parent: ultrafastParent,
+        }),
       ])
       await Promise.all(runs.map(run => run.result))
       await Promise.all(runs.map(run => run.dispose()))
@@ -274,6 +284,7 @@ describe('dsh-subagent-dsh-sdk provider', () => {
           provider: 'provider-a',
           model: 'model-a',
           reasoningEffort: 'high',
+          initialSessionSpeed: { sessionId: expect.stringMatching(/^session-[a-f0-9]{32}$/), speed: 'fast' },
           maxTokens: 111,
         },
         {
@@ -281,6 +292,7 @@ describe('dsh-subagent-dsh-sdk provider', () => {
           provider: 'provider-b',
           model: 'model-b',
           reasoningEffort: 'max',
+          initialSessionSpeed: { sessionId: expect.stringMatching(/^session-[a-f0-9]{32}$/), speed: 'ultrafast' },
           maxTokens: 222,
         },
       ])

@@ -28,6 +28,7 @@ import type {
   GenerateOptions,
   LlmResolvedModelInfo,
   Message,
+  ModelSpeed,
   ReasoningEffortId,
 } from '@deepseek-ai/dsh-llm'
 import { deadline, MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
@@ -55,6 +56,8 @@ export interface SessionTitleLlmRequestEventData {
   readonly maxTokens: number
   /** Resolved reasoning effort when recorded; older requests can omit it. */
   readonly reasoningEffort?: ReasoningEffortId
+  /** Effective speed captured for the title model, when that route supports speed. */
+  readonly speed?: ModelSpeed
 }
 
 declare module '@deepseek-ai/dsh-session/types' {
@@ -227,7 +230,7 @@ function terminalFinish(finish: FinishReason): SessionTitleLlmFinish {
  * exact `session/title-llm-request` record, and stream assembly.
  * @param ctx - context exposing the registered LLM service.
  * @param config - validated execution controls.
- * @param request - service-owned session, route, message snapshot, current title, and cancellation.
+ * @param request - service-owned session, route, message snapshot, title, optional speed preference, and cancellation.
  * @param titleProvider - registered title-provider identity recorded with the request.
  * @param prepared - provider system prompt, input, source-message seqs, and reasoning selector.
  * @returns assembled response blocks, terminal finish, and the exact route used.
@@ -258,6 +261,7 @@ export async function executeSessionTitleLlm(
   const call = await ctx.llm.prepareCall({
     ...route,
     maxTokens,
+    ...request.speed === undefined ? {} : { speed: request.speed },
   }, callDeadline.signal, (controls, model) => {
     const effort = prepared.selectReasoningEffort(model)
     return { ...controls, ...effort === undefined ? {} : { reasoningEffort: effort } }
@@ -278,6 +282,7 @@ export async function executeSessionTitleLlm(
     messages,
     maxTokens,
     ...call.config.reasoningEffort === undefined ? {} : { reasoningEffort: call.config.reasoningEffort },
+    ...call.config.speed === undefined ? {} : { speed: call.config.speed },
   })
   callDeadline.signal.throwIfAborted()
   const assembler = new BlockAssembler()

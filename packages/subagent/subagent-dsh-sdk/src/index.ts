@@ -3,8 +3,8 @@
  * Harness runtime in its own process — own named profile and patch composition,
  * session, model route, and tools — driven over stdio JSON-RPC through the
  * TypeScript SDK client, so it shares no Cordis context. It accepts the
- * provider/model/reasoning/maxTokens subset of `agentOptions`; other start
- * features remain unsupported. The child retains its parent's origin directory
+ * provider/model/reasoning/maxTokens subset of `agentOptions` and inherits the
+ * parent's saved speed preference. The child retains its parent's origin directory
  * while starting in the directory selected by the subagent service. This plugin uses named
  * exports only; a default would hide its loader metadata (see
  * `docs/postmortem/0001-acp-default-export-drops-inject.md`).
@@ -144,6 +144,7 @@ class SdkSubagentProvider implements SubagentProvider {
       throw failure
     }
     const route = resolveSdkRoute(this.config, request.agentOptions)
+    const speed = request.parent.model.current()?.speed
     const spec: SdkRunSpec = {
       ...this.config.dshBin === undefined ? {} : { dshBin: this.config.dshBin },
       profile: this.config.profile,
@@ -152,6 +153,7 @@ class SdkSubagentProvider implements SubagentProvider {
       cwd,
       originCwd: request.parent.session.header.cwd,
       ...route,
+      ...speed === undefined ? {} : { speed },
       env: this.config.env,
       shutdownTimeoutMs: this.config.shutdownTimeoutMs,
       disposeEofGraceMs: this.config.disposeEofGraceMs,

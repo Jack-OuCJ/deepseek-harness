@@ -34,6 +34,7 @@
         model: mock-routed
         env:
           DSH_TELEMETRY_DISABLED: '1'
+          DSH_TEST_CHILD_SPEEDS: !!js process.env.DSH_TEST_CHILD_SPEEDS ?? ''
 
     - id: subagent-model-selection-settings
       name: '@deepseek-ai/dsh-tool-subagent/model-selection-settings'

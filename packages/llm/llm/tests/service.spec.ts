@@ -1021,6 +1021,31 @@ describe('LlmRuntime', () => {
     expect(second.lastOptions).toBeUndefined()
   })
 
+  it('omits speed from the model catalog and dispatched requests when only Standard is declared', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    const route = { provider: 'route', model: 'model' }
+    const info = { provider: route.provider, id: route.model, name: 'Standard-only model', speeds: ['standard'] } as const
+    const adapter = new class extends RecordingAdapter {
+      override listModels(): Promise<readonly LlmModelInfo[]> {
+        return Promise.resolve([info])
+      }
+
+      override resolveModel(): Promise<LlmResolvedModelInfo> {
+        return Promise.resolve(info)
+      }
+    }(SCRIPT)
+    ctx.llm.registerAdapter([route.provider], adapter)
+
+    const prepared = await ctx.llm.prepareCall({ ...route, speed: 'ultrafast' })
+    await collect(prepared.stream({ ...prepared.config, messages: [] }))
+    expect(adapter.lastOptions).toBeDefined()
+    expect(adapter.lastOptions).not.toHaveProperty('speed')
+    expect(await ctx.llm.listModels(route.provider)).toEqual([
+      { provider: route.provider, id: route.model, name: 'Standard-only model' },
+    ])
+  })
+
   it('prepares a one-shot registration-bound call and rejects config drift', async () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
