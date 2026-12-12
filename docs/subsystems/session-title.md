@@ -64,7 +64,7 @@ interface SessionTitleSnapshot extends SessionTitleEventData {
 
 ## Auxiliary request record
 
-The shared execution module records each validated, dispatchable title request before calling the model. The payload reproduces the model-visible system and message input, routing, output limit, resolved reasoning effort, provider ownership, and source-message attribution even when generation later fails.
+The shared execution module records each validated, dispatchable title request before calling the model. The payload reproduces the model-visible system and message input, routing, output limit, resolved reasoning effort, effective speed, provider ownership, and source-message attribution even when generation later fails.
 
 ```ts type-equiv
 /** Exact model-visible request recorded before one auxiliary title dispatch. */
@@ -83,12 +83,16 @@ interface SessionTitleLlmRequestEventData {
   readonly maxTokens: number
   /** Resolved reasoning effort when recorded; older requests can omit it. */
   readonly reasoningEffort?: ReasoningEffortId
+  /** Effective speed captured for the title model, when that route supports speed. */
+  readonly speed?: ModelSpeed
 }
 ```
 
 ## Provider input and output
 
 The service snapshots eligible messages through one revision and, immediately before each provider call, the latest accepted title including the fallback it just ensured. A provider returns only seqs from that request; service-owned acceptance verifies ordering, normalizes the title, enforces the byte limit, and appends the title with its source-message seqs and source kind.
+
+Automatic work captures the owning conversation’s saved speed. The auxiliary route resolves the tier against its own model.
 
 ```ts type-equiv
 /** One eligible human text message exposed to title providers. */
@@ -114,6 +118,8 @@ interface SessionTitleProviderRequest {
   readonly messages: readonly SessionTitleUserMessage[]
   /** Exact current logged main-request route, when one has been recorded. */
   readonly route?: SessionTitleModelIdentity
+  /** Owning conversation's saved speed for automatic generation, resolved against the title model. */
+  readonly speed?: ModelSpeed
   /**
    * Latest accepted title captured at invocation, including an accepted
    * fallback whose event may follow the last eligible message. Absent before
@@ -146,7 +152,7 @@ interface SessionTitleProvider {
   readonly automatic: SessionTitleAutomaticMode
   /**
    * Produce one title revision.
-   * @param request - message snapshot, current title, current route, session, and cancellation.
+   * @param request - message snapshot, current title, route, optional speed preference, session, and cancellation.
    * @returns proposed title plus exact input seqs and the optional provider/model route used to generate it.
    */
   generate(request: SessionTitleProviderRequest): Promise<SessionTitleProviderResult>

@@ -1,0 +1,43 @@
+# Bilingual-pair consistency record for 2026-12-05-codex-conversation-speed.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/proposed/feature/2026-12-05-codex-conversation-speed.md
+/agent-note-dsh-codex-conversation-speed-tier-specification:
+  en: 0fb6b3e7acc62a4d
+  zh: 3b0ef5f6c9dc81a5
+/agent-note-dsh-codex-conversation-speed-tier-specification/problem:
+  en: 70a969dce3283824
+  zh: 70a969dce3283824
+/agent-note-dsh-codex-conversation-speed-tier-specification/problem/problem-statement:
+  en: 6d957b259e036aa7
+  zh: 1958a58ade7756f6
+/agent-note-dsh-codex-conversation-speed-tier-specification/proposal:
+  en: 986dd8097aac4d3d
+  zh: 986dd8097aac4d3d
+/agent-note-dsh-codex-conversation-speed-tier-specification/proposal/solution:
+  en: b502067e7702dbfd
+  zh: 1e5ab25f8bb3b056
+/agent-note-dsh-codex-conversation-speed-tier-specification/proposal/user-stories:
+  en: 128bf88fba2750dc
+  zh: 663d0df4802a14e1
+/agent-note-dsh-codex-conversation-speed-tier-specification/proposal/implementation-decisions:
+  en: 28dad41646c86294
+  zh: 928660e58b07d906
+/agent-note-dsh-codex-conversation-speed-tier-specification/proposal/testing-decisions:
+  en: 53d4d3a18348a2df
+  zh: 44132df1d939fbd2
+/agent-note-dsh-codex-conversation-speed-tier-specification/proposal/out-of-scope:
+  en: 77d6ea9947fa2aa6
+  zh: ba10ce30c6490505
+/agent-note-dsh-codex-conversation-speed-tier-specification/proposal/further-notes:
+  en: f94b495e8d9d712e
+  zh: f86750bd9aff718b
+/agent-note-dsh-codex-conversation-speed-tier-specification/alternatives-considered:
+  en: dcb86f50cbef49b6
+  zh: 18f0a5f9ee74cb50
+/agent-note-dsh-codex-conversation-speed-tier-specification/acceptance-criteria:
+  en: dccacdb9c0054607
+  zh: 485e8dd8da5f0032
+/agent-note-dsh-codex-conversation-speed-tier-specification/risks:
+  en: 05379e8897ba3bef
+  zh: 983fa9868fa863ff

@@ -53,8 +53,8 @@ export interface CancelOptions {
 /** Agent-owned access to the model choice for future steps. */
 export interface Model {
   /**
-   * Resolve the choice for the next step to begin preparation. Recorded choices
-   * take precedence over the last request and then the Agent's live options.
+   * Resolve the choice for the next step, including the saved speed preference.
+   * Recorded choices take precedence over the last request and the Agent's live options.
    * This read neither starts a step nor changes an already-prepared step.
    * @returns a detached choice, or undefined when no source names both provider and model.
    */
@@ -63,10 +63,11 @@ export interface Model {
   /**
    * Replace the next step's complete selection. Omitted effort follows adapter
    * defaults without inheriting a previous effort or resolving defaults here.
+   * Omitting speed preserves the Session preference.
    * An equal recorded choice is a no-op; an options-only fallback is
    * always recorded. Callers own model availability and capability validation.
    * The append uses the Session's existing persistence and failure guarantees.
-   * @param selection - complete provider, model, and optional explicit effort.
+   * @param selection - complete provider, model, optional effort, and an optional speed change.
    */
   select(selection: Readonly<ModelSelection>): void
 }

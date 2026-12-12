@@ -8,7 +8,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { contentHasImage, BlockAssembler, LlmError } from '@deepseek-ai/dsh-llm'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import type {
-  ContentBlock, FinishReason, GenerateOptions, Message, RequestMessage, TokenUsage, ToolSchema,
+  ContentBlock, FinishReason, GenerateOptions, Message, ModelSpeed, RequestMessage, TokenUsage, ToolSchema,
 } from '@deepseek-ai/dsh-llm'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 
@@ -77,8 +77,10 @@ export type SummaryResult = {
   | {
     /** Complete provider output before the text-only summary projection. */
     rawOutput: ContentBlock[]
-    /** Identifies exactly one call through this context's `ctx.llm.stream()`. */
+    /** Identifies exactly one call through this context's LLM stream waterfall. */
     llmStreamCall: true
+    /** Effective speed when a speed-capable adapter received this call. */
+    speed?: ModelSpeed
   }
   | {
     /** Optional complete output from an unmarked template, remote, or other summarizer. */
@@ -89,13 +91,13 @@ export type SummaryResult = {
 )
 
 /**
- * Run the default cache-reusing `ctx.llm.stream()` summarization call: replay
+ * Run the default cache-reusing LLM summarization call: replay
  * the conversation prefix, then append the compaction instruction as the final
  * user message so the provider's warm prefix cache is reused.
  * @param ctx - context providing the LLM service.
  * @param config - resolved backend configuration.
  * @param input - replayed conversation prefix (system, tools, and leading messages) to condense.
- * @param agent - supplies tool history and session id.
+ * @param agent - supplies the tool history, session id, and current speed preference.
  * @param conversation - route used when `config` names no summary target; `undefined` when the conversation has none.
  * @param signal - optional cancellation forwarded to the adapter.
  * @returns safe text-only summary blocks and the exact call envelope and output.
@@ -126,6 +128,7 @@ export async function summarizeWithLlm(
       content: [{ type: 'text', text: COMPACTION_INSTRUCTION }],
     }),
   ]
+  const speed = agent.model.current()?.speed
   const options: GenerateOptions = {
     provider: target.provider,
     model: target.model,
@@ -135,9 +138,11 @@ export async function summarizeWithLlm(
     maxTokens: config.maxTokens,
     sessionId: agent.session.id,
     purpose: 'compaction',
+    ...speed === undefined ? {} : { speed },
     ...signal === undefined ? {} : { signal },
   }
-  for await (const chunk of ctx.llm.stream(options)) assembler.push(chunk)
+  const stream = ctx.llm.streamWithDispatch(options)
+  for await (const chunk of stream.chunks) assembler.push(chunk)
   const error = finishError(assembler.finish)
   if (error !== undefined) throw error
 
@@ -146,13 +151,15 @@ export async function summarizeWithLlm(
   if (!summary.some(block => block.text.trim().length > 0)) {
     throw new Error('summarization produced no text summary content')
   }
+  const { dispatched } = stream
   return {
     summary,
     rawOutput,
     llmStreamCall: true,
-    provider: options.provider,
-    model: options.model,
+    provider: dispatched?.provider ?? options.provider,
+    model: dispatched?.model ?? options.model,
     maxTokens: config.maxTokens,
+    ...dispatched?.speed === undefined ? {} : { speed: dispatched.speed },
     ...(assembler.usage === undefined ? {} : { usage: assembler.usage }),
   }
 }

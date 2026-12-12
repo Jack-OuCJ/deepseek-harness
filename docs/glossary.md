@@ -32,6 +32,10 @@ Domain vocabulary for DeepSeek Harness uses one canonical term per concept. Term
 - **command plane** — discovery, parsing, dispatch, cancellation, and result rendering owned by UI adapters and command plugins. Command output is UI state unless the handler separately mutates a durable domain.
 - **goal command** — the `/goal` human command contributed by `dsh-command-goal`; it observes or mutates the current goal directly while the goal domain owns every durable, model-visible record.
 
+## Model request
+
+- **Speed tier** specifies the service level requested for a model, such as Standard, Fast, or Ultrafast. Reasoning effort independently controls how much reasoning the model uses.
+
 ## loop hierarchy
 
 - **turn** — one drain of admitted input in a session, ending after the model and its tools stop or a terminal policy intervenes. <a id="turn"></a>

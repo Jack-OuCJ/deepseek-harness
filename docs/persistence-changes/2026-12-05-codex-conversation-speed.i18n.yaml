@@ -1,0 +1,28 @@
+# Bilingual-pair consistency record for 2026-12-05-codex-conversation-speed.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/persistence-changes/2026-12-05-codex-conversation-speed.md
+/:
+  en: 3d5a424ae7d7e46b
+  zh: c22a8e4a62d8cc1a
+/2026-12-05-codex-conversation-speed:
+  en: 510903014f1f9040
+  zh: 7319753d97f83b46
+/2026-12-05-codex-conversation-speed/summary:
+  en: 16a10a1980b88297
+  zh: 7cd7c1aa8b6cb164
+/2026-12-05-codex-conversation-speed/table-of-contents:
+  en: 6cf314a069ceb451
+  zh: 9adff678e9ecab3b
+/2026-12-05-codex-conversation-speed/declaration:
+  en: 6907136f28e48c90
+  zh: 02f8298485f3d8e7
+/2026-12-05-codex-conversation-speed/compatibility:
+  en: 5a34c5ce410798d5
+  zh: e4d1c2dab9ce1f9f
+/2026-12-05-codex-conversation-speed/verification:
+  en: 87c849ed0c5b12a2
+  zh: 0ef990eb9f56c20d
+/2026-12-05-codex-conversation-speed/dev-note:
+  en: b75c8458928b72b9
+  zh: 003ba4e17b4b5269

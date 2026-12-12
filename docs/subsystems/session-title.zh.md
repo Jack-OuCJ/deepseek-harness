@@ -64,7 +64,7 @@ interface SessionTitleSnapshot extends SessionTitleEventData {
 
 ## 辅助请求记录
 
-共享执行模块会在调用模型前，记录每一项已经过验证且可分发的标题请求。即使后续生成失败，载荷仍会复现模型可见的系统输入与消息输入、路由、输出上限、解析后的推理强度、提供方归属和源消息归因。
+共享执行模块会在调用模型前，记录每一项已经过验证且可分发的标题请求。即使后续生成失败，载荷仍会复现模型可见的系统输入与消息输入、路由、输出上限、解析后的推理强度、有效速度档位、提供方归属和源消息归因。
 
 ```ts type-equiv
 /** Exact model-visible request recorded before one auxiliary title dispatch. */
@@ -83,12 +83,16 @@ interface SessionTitleLlmRequestEventData {
   readonly maxTokens: number
   /** Resolved reasoning effort when recorded; older requests can omit it. */
   readonly reasoningEffort?: ReasoningEffortId
+  /** Effective speed captured for the title model, when that route supports speed. */
+  readonly speed?: ModelSpeed
 }
 ```
 
 ## 提供方输入与输出
 
 服务会对截至某一修订的合格消息、以及在每次提供方调用前刚刚确保的回退和最新已接纳标题创建快照。提供方返回的 seq 仅可来自该请求；由服务负责的接纳流程会验证顺序、规范化标题、强制执行字节上限，并追加标题及其来源消息 seq 和来源类型。
+
+自动生成捕获所属对话保存的速度偏好。辅助请求按自身模型解析档位。
 
 ```ts type-equiv
 /** One eligible human text message exposed to title providers. */
@@ -114,6 +118,8 @@ interface SessionTitleProviderRequest {
   readonly messages: readonly SessionTitleUserMessage[]
   /** Exact current logged main-request route, when one has been recorded. */
   readonly route?: SessionTitleModelIdentity
+  /** Owning conversation's saved speed for automatic generation, resolved against the title model. */
+  readonly speed?: ModelSpeed
   /**
    * Latest accepted title captured at invocation, including an accepted
    * fallback whose event may follow the last eligible message. Absent before
@@ -146,7 +152,7 @@ interface SessionTitleProvider {
   readonly automatic: SessionTitleAutomaticMode
   /**
    * Produce one title revision.
-   * @param request - message snapshot, current title, current route, session, and cancellation.
+   * @param request - message snapshot, current title, route, optional speed preference, session, and cancellation.
    * @returns proposed title plus exact input seqs and the optional provider/model route used to generate it.
    */
   generate(request: SessionTitleProviderRequest): Promise<SessionTitleProviderResult>

@@ -4,7 +4,7 @@
  * @module @deepseek-ai/dsh-agent/types
  */
 
-import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm/types'
+import type { ModelSpeed, ReasoningEffortId } from '@deepseek-ai/dsh-llm/types'
 import type { UserMessage } from '@deepseek-ai/dsh-llm/types'
 // Type-only: the Workspace registry's archive-admission family map this registry merges `turn` into.
 import type {} from '@deepseek-ai/dsh-workspace/types'
@@ -33,6 +33,13 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   interface TypertContextMap {
     /** Agent Context identity shared by Host and Client adapters. */
     agent: TypertContext<SessionId>
+  }
+
+  interface RemoteErrorDetailsMap {
+    /** The speed choice no longer targets the Session's current model. */
+    'model-selection/stale-model': { readonly sessionId: SessionId }
+    /** The selected model cannot use the requested speed. */
+    'model-selection/unsupported-speed': { readonly sessionId: SessionId }
   }
 }
 
@@ -75,7 +82,7 @@ export interface TurnBoundaryProjection {
   readonly lastTurn: number
 }
 
-/** Complete provider, model, and optional reasoning effort chosen for one Session's model steps. */
+/** Provider, model, optional reasoning effort, and saved speed for one Session. */
 export interface ModelSelection {
   /** Registered provider route. */
   provider: string
@@ -83,6 +90,8 @@ export interface ModelSelection {
   model: string
   /** Adapter-owned reasoning effort, or provider/default behavior when absent. */
   reasoningEffort?: ReasoningEffortId
+  /** Saved Session speed preference. Omitting it in a selection preserves the saved speed. */
+  speed?: ModelSpeed
 }
 
 /** Client view of the durable model-selection fold. */
@@ -91,6 +100,8 @@ export interface ModelSelectionProjection {
   readonly lastUsed: ModelSelection | null
   /** Selection the next model step uses; null while the Agent's initial options supply the route. */
   readonly next: ModelSelection | null
+  /** Saved preference, including a tier the current model cannot use. */
+  readonly speed?: ModelSpeed
 }
 
 declare module '@deepseek-ai/dsh-session-projection/types' {
