@@ -1214,9 +1214,10 @@ describe('web e2e: migration-required subagent catalog', () => {
     const model = vi.spyOn(scaffold.ctx.llm, 'stream')
     try {
       await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
-      const workspaceRow = page.getByRole('tree', { name: 'Sessions' }).getByRole('treeitem').first()
-      await workspaceRow.click()
-      await page.locator(`[data-row-key="session:${parentId}"]`).click()
+      const recent = page.locator('[data-sidebar-section="recent"]')
+      const header = recent.getByRole('treeitem', { name: 'Recent', exact: true })
+      if (await header.getAttribute('aria-expanded') !== 'true') await header.click()
+      await recent.locator(`[data-row-key="session:${parentId}"]`).click()
       await showSessionPanel(page)
       const list = page.locator(SUBAGENTS_SECTION).locator('[data-session-panel-activities="subagents"]')
       const childRow = list.locator('[data-activity-row]').filter({ hasText: childLabel })
