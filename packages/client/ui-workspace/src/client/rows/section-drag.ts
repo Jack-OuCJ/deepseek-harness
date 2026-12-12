@@ -48,7 +48,11 @@ function scrollClamped(element: HTMLElement, delta: number): number {
  * @param onMove Called once when an active pointer drops on another section; cancelled gestures never call it.
  * @returns Button bindings (without `onClick`), the dragged section id, and the current insertion target.
  */
-export function useSectionDrag(onMove: (source: SidebarSection, target: SidebarSection, side: Drop['side']) => void) {
+export function useSectionDrag(onMove: (source: SidebarSection, target: SidebarSection, side: Drop['side']) => void): {
+  bind: (id: SidebarSection) => DragProps
+  dragging: SidebarSection | null
+  over: Drop | null
+} {
   const stopGesture = useRef<(() => void) | null>(null)
   const suppressClick = useRef<HTMLButtonElement | null>(null)
   const [preview, setPreview] = useState<{ dragging: SidebarSection; over: Drop | null } | null>(null)

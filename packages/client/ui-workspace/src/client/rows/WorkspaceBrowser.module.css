@@ -129,6 +129,26 @@
   -webkit-user-select: none;
 }
 
+.section > .sectionHeader {
+  position: relative;
+}
+
+/* Keep the gaps around the two action buttons part of the disclosure target. */
+.sectionToggle::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+
+.sectionToggle + .headerActions {
+  pointer-events: none;
+}
+
+.sectionToggle + .headerActions button {
+  position: relative;
+  pointer-events: auto;
+}
+
 .sectionToggle {
   touch-action: none;
   margin-left: calc(-1 * var(--dsh-sidebar-row-padding));
@@ -158,8 +178,13 @@
   opacity: 0;
 }
 
-.sectionHeader:hover .twist,
-.dayToggle:hover .twist,
+@media (hover: hover) {
+  .sectionHeader:hover .twist,
+  .dayToggle:hover .twist {
+    opacity: 1;
+  }
+}
+
 .sectionToggle:focus-visible .twist,
 .dayToggle:focus-visible .twist {
   opacity: 1;
@@ -170,20 +195,27 @@
   color: var(--dsw-alias-state-business-primary);
 }
 
-.section[data-insert]::before {
+/* A long section can extend beyond the scroller at either end of a drag. */
+.section[data-insert='before']::before,
+.section[data-insert='after']::after {
   content: '';
-  position: absolute;
-  inset-inline: var(--dsh-sidebar-paint-inset);
+  display: block;
+  position: sticky;
+  z-index: 1;
+  margin-inline: var(--dsh-sidebar-paint-inset);
   height: 2px;
   background: var(--dsw-alias-state-business-primary);
+  pointer-events: none;
 }
 
 .section[data-insert='before']::before {
   top: 0;
+  margin-bottom: -2px;
 }
 
-.section[data-insert='after']::before {
+.section[data-insert='after']::after {
   bottom: 0;
+  margin-top: -2px;
 }
 
 .fold {
@@ -236,7 +268,7 @@
 }
 
 @media (hover: hover) {
-  .root:not(.rail) .sectionHeader:not(:hover, :focus-within) .headerActions {
+  .root:not(.rail) .sectionHeader:not(:hover, :has(:focus-visible)) .headerActions {
     opacity: 0;
     pointer-events: none;
   }
@@ -399,6 +431,7 @@
 }
 
 .rail .search {
+  order: -1;
   width: 36px;
   height: 36px;
   padding: 0;

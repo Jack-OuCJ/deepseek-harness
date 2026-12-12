@@ -253,7 +253,7 @@ function workspaceGroupHalf(e: { clientY: number; currentTarget: HTMLElement }):
 
 type SessionTreeProps = Pick<
   WorkspaceBrowserProps,
-  'useSessionStatus' | 'startSession' | 'open' | 'renderFactorySlot' | 'useContextMenuOpener' | 'useContextMenu'
+  'startSession' | 'open' | 'renderFactorySlot' | 'useContextMenuOpener' | 'useContextMenu'
   | 'insertWorkspaceBefore' | 't' | 'usePanelInfo'
   | 'useSessionAccess' | 'useWorkspaceAccess'
 > & PropsRenderSlots<
@@ -314,7 +314,7 @@ function EmptySessions({ rowState, onLeaveArchivedOnly, t }: Pick<SessionTreePro
   )
 }
 
-/** The scrolling session tree; unmounting drops the sessions subscription and the session watermarks. */
+/** One section or day owns a tree, its row drags and its Session watermarks. */
 function SessionTree({
   list, startSession, open, workspaces, ungroupedSessionIds,
   rowState, onLeaveArchivedOnly, groups, parents, recent, treeLabel, revealGroup,
@@ -446,6 +446,14 @@ function SessionTree({
     }
     return children
   }, [groups, parents])
+  const runningGroups = useMemo(() => {
+    const running = new Set<string>()
+    for (const group of groups) {
+      if (!group.running) continue
+      for (let key: string | undefined = group.key; key !== undefined; key = parents.get(key)) running.add(key)
+    }
+    return running
+  }, [groups, parents])
   const rootGroups = childrenByParent.get(undefined) ?? []
   const workspaceDropAtListStart = rootGroups[0]?.workspaceId !== undefined
     && workspaceDrag?.over?.id === rootGroups[0].workspaceId
@@ -540,6 +548,7 @@ function SessionTree({
           renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu} useContextMenuOpener={useContextMenuOpener}
           useWorkspaceAccess={useWorkspaceAccess}
           containsCurrentDescendant={currentAncestors.has(group.key)}
+          subtreeRunning={runningGroups.has(group.key)}
           home={home}
           t={t}
           onToggle={() => {
@@ -636,7 +645,7 @@ function SessionTree({
 
   const groupRows = rootGroups.map(group => renderGroup(group, 0))
   return (
-    <HoverCardGroup className={clsx(css.treeBody, css.wide)}>
+    <div className={clsx(css.treeBody, css.wide)}>
       {workspaceDropAtListStart && <span className={css.listTopDropIndicator} aria-hidden="true" />}
       <AnimatedRows
         className={clsx(css.list, workspaceDropAtListStart && css.listTopDropActive)}
@@ -651,7 +660,7 @@ function SessionTree({
         )}
         {groupRows}
       </AnimatedRows>
-    </HoverCardGroup>
+    </div>
   )
 }
 
@@ -661,9 +670,8 @@ function FlatList({
   useSessionStatus, useSessionAccess, open, onSessionRenameRequest,
   usePanelInfo, setSessionOrder, workspaceReady, animationResetKey,
   revealSessionId, onSessionRevealed, renderSlot, renderFactorySlot, useContextMenuOpener, useContextMenu, home, t,
-}: Pick<
+}: Pick<WorkspaceBrowserProps, 'useSessionStatus'> & Pick<
   SessionTreeProps,
-  | 'useSessionStatus'
   | 'useSessionAccess'
   | 'open'
   | 'onSessionRenameRequest'
@@ -712,7 +720,7 @@ function FlatList({
   const now = Date.now()
   const label = t(pinnedSection ? 'section.pinned' : 'section.sessions')
   return (
-    <HoverCardGroup className={clsx(css.treeBody, css.wide)}>
+    <div className={clsx(css.treeBody, css.wide)}>
       <AnimatedRows
         className={clsx(pinnedSection ? css.pinnedList : css.list, !pinnedSection && css.flatList)}
         role="tree"
@@ -770,7 +778,7 @@ function FlatList({
           )
         })}
       </AnimatedRows>
-    </HoverCardGroup>
+    </div>
   )
 }
 
@@ -1223,7 +1231,8 @@ export function WorkspaceBrowser({
   useEffect(() => {
     if (!wide || !searchExpanded || searchOnExpand) return
     const onClick = (event: MouseEvent): void => {
-      if (searchRoot.current?.contains(event.target as Node) === true) return
+      // Opening the field can remove the clicked label before this document listener runs.
+      if (searchRoot.current && event.composedPath().includes(searchRoot.current)) return
       searchInput.current?.blur()
       if (normalizedQuery !== '') return
       changeSearchExpanded(false)
@@ -1338,7 +1347,6 @@ export function WorkspaceBrowser({
         usePanelInfo={usePanelInfo}
         list={list}
         shortcuts={shortcuts}
-        useSessionStatus={useSessionStatus}
         onSessionRenameRequest={requestSessionRename}
         renderSlot={renderSlot}
         renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
@@ -1540,26 +1548,28 @@ export function WorkspaceBrowser({
             </div>
           )}
         </div>
-        <div ref={bindList} className={css.listArea} data-sidebar-list-area="" data-sidebar-sections="" tabIndex={-1}>
-          {(grouped ? order : SIDEBAR_SECTIONS).map(renderSection)}
-          {wide && !browsing && (
-            <SearchResults
-              usePanelInfo={usePanelInfo}
-              useSessionAccess={useSessionAccess}
-              useSessions={useSessions}
-              useSessionStatus={useSessionStatus}
-              open={openSearchResult}
-              onUnarchive={onSessionUnarchive}
-              workspaces={workspaces}
-              archivedSessionIds={archivedSessionIds}
-              archivedFilter={archivedFilter}
-              query={normalizedQuery}
-              remote={remoteSearch}
-              resultLimit={searchResultLimit}
-              t={t}
-            />
-          )}
-        </div>
+        <HoverCardGroup className={css.browseSections}>
+          <div ref={bindList} className={css.listArea} data-sidebar-list-area="" data-sidebar-sections="" tabIndex={-1}>
+            {(grouped ? order : SIDEBAR_SECTIONS).map(renderSection)}
+            {wide && !browsing && (
+              <SearchResults
+                usePanelInfo={usePanelInfo}
+                useSessionAccess={useSessionAccess}
+                useSessions={useSessions}
+                useSessionStatus={useSessionStatus}
+                open={openSearchResult}
+                onUnarchive={onSessionUnarchive}
+                workspaces={workspaces}
+                archivedSessionIds={archivedSessionIds}
+                archivedFilter={archivedFilter}
+                query={normalizedQuery}
+                remote={remoteSearch}
+                resultLimit={searchResultLimit}
+                t={t}
+              />
+            )}
+          </div>
+        </HoverCardGroup>
         {/* The collapsed rail keeps search as its own 36px control. */}
         {!wide && <div className={css.search}>
           <Tooltip label={t('search')} shortcutKeys={searchShortcut?.keys} portal>

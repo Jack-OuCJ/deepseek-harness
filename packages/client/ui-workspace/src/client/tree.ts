@@ -98,6 +98,8 @@ export interface GroupNode {
   expanded: boolean
   /** The group contains the selected session (active folder tint; supplied here so the renderer never scans). */
   containsCurrent: boolean
+  /** A visible member is running, even when its row is hidden by a fold. */
+  running?: boolean
   /** Visible session rows (empty while the group is folded). */
   sessions: readonly SessionNode[]
 }
@@ -479,6 +481,7 @@ export function deriveGroups(
       sessionCount: g.sessions.length,
       expanded,
       containsCurrent: g.key === currentGroup,
+      running: g.sessions.some(session => statuses.get(session.id)?.running ?? session.running),
       sessions,
     })
   }

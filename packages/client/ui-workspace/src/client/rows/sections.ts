@@ -26,7 +26,11 @@ export function useCalendarDay(): number {
  * @param today - Local calendar reference in milliseconds.
  * @returns Tree membership and parents, independent of Session activity.
  */
-export function workspaceTrees(workspaces: readonly WorkspaceView[], nest: boolean, today: number) {
+export function workspaceTrees(workspaces: readonly WorkspaceView[], nest: boolean, today: number): {
+  buckets: Map<string, WorkspaceView[]>
+  treeKey: (id: string) => string
+  parents: Map<string, WorkspaceId | undefined>
+} {
   const buckets = new Map<string, WorkspaceView[]>()
   const keys = new Map<string, string>([[UNGROUPED_KEY, 'recent']])
   for (const workspace of workspaces) {
@@ -57,7 +61,10 @@ export function workspaceTrees(workspaces: readonly WorkspaceView[], nest: boole
  * @param treeKey - Resolve the tree for a Workspace id or the loose group.
  * @returns Sibling rows by tree and most recent calendar buckets first.
  */
-export function sectionGroups(groups: readonly GroupNode[], treeKey: (id: string) => string) {
+export function sectionGroups(groups: readonly GroupNode[], treeKey: (id: string) => string): {
+  byTree: Map<string, GroupNode[]>
+  days: string[]
+} {
   const byTree = new Map<string, GroupNode[]>()
   for (const group of groups) {
     const key = treeKey(group.key)

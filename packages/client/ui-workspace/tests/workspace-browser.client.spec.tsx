@@ -223,6 +223,16 @@ describe('WorkspaceBrowser sections', () => {
     expect(button('昨天').getAttribute('aria-expanded')).toBe('true')
   })
 
+  it('keeps a previously folded Recent open after revealing a search hit', () => {
+    const b = mount({ useSessions: hook(sessionState([summary('loose', 1)])) })
+    act(() => { b.store.actions.setGroupExpanded(UNGROUPED_KEY, false) })
+    fireEvent.click(screen.getByText('搜索'))
+    fireEvent.change(screen.getByPlaceholderText('搜索会话名称'), { target: { value: 'loose' } })
+    fireEvent.click(screen.getByText('loose'))
+    expect(screen.getByRole('treeitem', { name: '最近' }).getAttribute('aria-expanded')).toBe('true')
+    expect(b.store.getSnapshot().groupExpansion[UNGROUPED_KEY]).toBe(true)
+  })
+
   it('keeps explicit calendar choices across midnight while untreated days use their new defaults', () => {
     vi.useFakeTimers()
     try {
@@ -246,15 +256,19 @@ describe('WorkspaceBrowser sections', () => {
 
   it('separates task roots from their project ancestor, moves pins once and reveals a hidden date from search', () => {
     const items = [{ ...workspace('parent', []), path: '/work' }, task('target', -1)]
-    const b = mount({ useSessions: hook(sessionState([summary('target', 1)])), useWorkspaces: hook(workspaceState(items)) })
+    const b = mount({ useSessions: hook(sessionState([summary('target', 1, { running: true })])), useWorkspaces: hook(workspaceState(items)) })
     act(() => { b.store.actions.setGroupBy('workspace-tree') })
     const target = '[Agent] target-0123456789ab'
     fireEvent.click(button('昨天'))
+    const running = (label: string) => screen.getByText(label).closest('[role="treeitem"]')?.getAttribute('data-workspace-running')
+    expect(running('parent')).toBe('false')
+    expect(running(target)).toBe('true')
     fireEvent.click(screen.getByText(target))
     expect(screen.getByText('target').closest('[data-sidebar-section]')?.getAttribute('data-sidebar-section')).toBe('tasks')
     rerender(b, { useWorkspaces: hook(workspaceState(items, [], [sid('target')])) })
     expect(screen.getAllByText('target')).toHaveLength(1)
     expect(within(screen.getByRole('tree', { name: '置顶' })).getByText('target')).toBeTruthy()
+    expect(running(target)).toBe('false')
     rerender(b, { useWorkspaces: hook(workspaceState(items)) })
     expect(screen.getAllByText('target')).toHaveLength(1)
     fireEvent.click(button('昨天'))

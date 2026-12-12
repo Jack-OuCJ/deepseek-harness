@@ -286,7 +286,7 @@ Workspace 与 Session 行高均为 32px，共用 16px 前置单元和 6px 标签
 
 Workspace 和 Session 的原生拖拽预览使用不可交互的离屏副本，在主题侧栏底色上保留行尺寸和缩进。行组件显式请求 `--dsh-sidebar-row-padding`、`--dsh-sidebar-label-gap` 和 `--dsh-sidebar-paint-inset`；预览复制这些变量的计算值，计算后的起始侧内边距则保留 Workspace 树的层级缩进。[useRowDragPreview](../ui-primitives/src/client/useRowDragPreview.ts) 在拖拽结束、替换预览或行卸载时移除副本。预览不改变原行的背景或拖放事件处理。如果浏览器拒绝自定义拖拽图片，则移除副本并继续原生拖动。
 
-分组视图的各分区共用 `data-sidebar-list-area` 标记的纵向滚动容器。`data-sidebar-search-row` 位于滚动容器上方，不随列表滚动。分组视图的「项目」标题带有 `data-sidebar-workspace-header`，与其他分区标题一起滚动。
+分组视图的各分区共用 `data-sidebar-list-area` 标记的纵向滚动容器。容器上的 `data-sidebar-sections` 表示客户端支持原生分区，在单列表、搜索和窄栏中也会保留。工作区行的 `data-workspace-running` 标明该工作区及其在同一棵树中的后代是否有正在运行的会话，不计入已移到置顶分区或被筛选掉的会话。`data-sidebar-search-row` 位于滚动容器上方，不随列表滚动。分组视图的「项目」标题带有 `data-sidebar-workspace-header`，与其他分区标题一起滚动。
 
 分区展开和折叠的动画时长为 180 ms。浏览器启用减少动态效果时，侧栏跳过该动画。
 

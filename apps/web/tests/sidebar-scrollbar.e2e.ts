@@ -58,7 +58,7 @@ function measureList(page: Page): Promise<ListMetrics> {
   return page.evaluate(() => {
     const list = document.querySelector<HTMLElement>('[data-sidebar-list-area]')
     if (list === null) throw new Error('sidebar session list not in the DOM')
-    const row = list.querySelector<HTMLElement>('[data-row-key^="session:"]')
+    const row = list.querySelector<HTMLElement>('[data-sidebar-section="recent"] [data-row-key^="session:"]')
     if (row === null) throw new Error('no Session row in the sidebar list')
     const trailing = row.querySelector<HTMLElement>('[class*="rowResting"]')
     if (trailing === null) throw new Error('no trailing-details element in the Session row')
@@ -94,8 +94,9 @@ function measureList(page: Page): Promise<ListMetrics> {
     const pseudoWidth = getComputedStyle(list, '::-webkit-scrollbar').width
     const barWidth = pseudoWidth === 'auto' ? 15 : Number.parseFloat(pseudoWidth)
     const listRect = list.getBoundingClientRect()
-    const sidebarEdge = list.closest('[class*="sidebarCol"]')?.getBoundingClientRect().right
-    if (sidebarEdge === undefined) throw new Error('sidebar session list has no layout parent')
+    const sidebar = list.closest('[class*="sidebarCol"]')
+    if (!sidebar) throw new Error('sidebar session list has no layout parent')
+    const sidebarEdge = sidebar.getBoundingClientRect().right - Number.parseFloat(getComputedStyle(sidebar).borderRightWidth)
     return {
       gutter: style.scrollbarGutter,
       width: pseudoWidth,
@@ -136,8 +137,9 @@ function measureRowInset(page: Page): Promise<Pick<ListMetrics, 'overflows' | 'r
     if (list === null) throw new Error('sidebar session list not in the DOM')
     const row = list.querySelector<HTMLElement>('[data-sidebar-section="projects"] [data-row-key^="workspace:"]')
     if (row === null) throw new Error('no row in the sidebar list')
-    const sidebarEdge = list.closest('[class*="sidebarCol"]')?.getBoundingClientRect().right
-    if (sidebarEdge === undefined) throw new Error('sidebar session list has no layout parent')
+    const sidebar = list.closest('[class*="sidebarCol"]')
+    if (!sidebar) throw new Error('sidebar session list has no layout parent')
+    const sidebarEdge = sidebar.getBoundingClientRect().right - Number.parseFloat(getComputedStyle(sidebar).borderRightWidth)
     return {
       overflows: list.scrollHeight > list.clientHeight,
       rowEdgeInset: sidebarEdge - row.getBoundingClientRect().right,
@@ -317,7 +319,15 @@ async function expandSeededSessions(page: Page): Promise<void> {
       && await showMore.count() > 0) {
       await showMore.click()
     }
-    if (await header.getAttribute('aria-expanded') === 'true' && await rows.count() >= SEED_COUNT) return
+    if (await header.getAttribute('aria-expanded') === 'true' && await rows.count() >= SEED_COUNT) {
+      // Rows stay mounted during disclosure. Measure scroll ranges only once the track has settled.
+      await recent.evaluate(async (element) => {
+        await Promise.allSettled(element.getAnimations({ subtree: true })
+          .filter(animation => animation instanceof CSSTransition && animation.transitionProperty === 'grid-template-rows')
+          .map(animation => animation.finished))
+      })
+      return
+    }
     if (Date.now() > deadline) {
       throw new Error(`Recent never revealed all ${SEED_COUNT} rows`)
     }

@@ -20,6 +20,8 @@ export type SessionOrderBy = 'manual' | 'updated'
 
 /** Stable identities include temporarily empty sections. */
 export const SIDEBAR_SECTIONS = ['pinned', 'projects', 'tasks', 'recent'] as const
+
+/** A first-level workspace sidebar section in the saved display order. */
 export type SidebarSection = typeof SIDEBAR_SECTIONS[number]
 
 /** Workspace browser viewing state persisted across surface remounts and reloads. */
