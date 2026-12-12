@@ -62,6 +62,24 @@ afterEach(() => {
 })
 
 describe('shared config schema catalog', () => {
+  it('resolves free references without treating generic and mapped parameters as imports', () => {
+    const { root, write } = fixture()
+    const source = (member: string): string => `
+type Config = Materialized<Settings>
+type Materialized<T> = T extends object ? { [K in keyof T]: Materialized<T[K]> } : T
+interface Settings {
+  /** Configured value. */
+  value: ${member}
+}
+export function apply(ctx: unknown, config: Config): void {}
+`
+    write('packages/test/provider/src/index.ts', source('string'))
+    expect(collectConfigCatalog(root).find(entry => entry.pkg === '@test/provider')?.pastes)
+      .toEqual(expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining('type Materialized<T>') })]))
+    write('packages/test/provider/src/index.ts', source('T'))
+    expect(() => collectConfigCatalog(root)).toThrow("config declaration references 'T'")
+  })
+
   it.each([false, true])('checks imported object fields and spread overrides (invalid=%s)', (invalid) => {
     const { root, write } = fixture(`
 import Schema from '@deepseek-ai/schemastery'

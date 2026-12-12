@@ -187,19 +187,22 @@ function resolveTypeName(
   return { ref: { alias: name, imported: imp.imported, specifier: imp.specifier } }
 }
 
-/** Collect every type NAME referenced in type positions under a node. */
+/** Collect type names that are free in the pasted declaration. */
 function collectTypeNames(node: ts.Node, out: Set<string>): void {
-  const visit = (n: ts.Node): void => {
+  const visit = (n: ts.Node, bound: ReadonlySet<string>): void => {
+    const parameters = ts.isMappedTypeNode(n) ? [n.typeParameter]
+      : ts.isTypeAliasDeclaration(n) || ts.isInterfaceDeclaration(n) ? n.typeParameters : undefined
+    const scope = parameters === undefined ? bound : new Set([...bound, ...parameters.map(parameter => parameter.name.text)])
     if (ts.isTypeReferenceNode(n)) {
       let head: ts.EntityName = n.typeName
       while (ts.isQualifiedName(head)) head = head.left
-      out.add(head.text)
-    } else if (ts.isExpressionWithTypeArguments(n) && ts.isIdentifier(n.expression)) {
-      out.add(n.expression.text) // heritage clause: `extends X`
+      if (!scope.has(head.text)) out.add(head.text)
+    } else if (ts.isExpressionWithTypeArguments(n) && ts.isIdentifier(n.expression) && !scope.has(n.expression.text)) {
+      out.add(n.expression.text)
     }
-    ts.forEachChild(n, visit)
+    ts.forEachChild(n, (child) => { visit(child, scope) })
   }
-  visit(node)
+  visit(node, new Set())
 }
 
 /** The verbatim paste text of a declaration: leading JSDoc through the end. */
