@@ -3,9 +3,9 @@
  * `subagent/descriptor` session event that identifies every session-backed
  * subagent, including historical one-shot records. The manager appends each
  * continuable child's descriptor during unpublished setup. Current records
- * contain identity fields; model choices belong to the child's own
- * `model/selection` events. Historical continuable records may also carry an
- * initial route, persona, and tool restriction that cold resume reapplies.
+ * contain identity fields, any trusted role overlay, and whether the original directory is bound; model choices belong
+ * to the child's own `model/selection` events. Historical continuable records
+ * may also carry an initial route, persona, and tool restriction.
  *
  * The descriptor deliberately snapshots explicit fields rather than the
  * merge-extensible `AgentOptions` object: an unrelated extension value cannot
@@ -25,6 +25,7 @@
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { ToolRestriction } from '@deepseek-ai/dsh-tools'
+import type { SubagentRoleOverlay } from './types.ts'
 
 declare module '@deepseek-ai/dsh-session/types' {
   interface SessionEventMap {
@@ -40,12 +41,16 @@ declare module '@deepseek-ai/dsh-session/types' {
 }
 
 /**
- * The current descriptor format version, stamped into every appended
- * `subagent/descriptor` event and required verbatim by {@link foldSubagentDescriptor}.
- * Supporting another composition input is a deliberate version change, never
- * an implicit extra field.
+ * Descriptor version for children without a role; also supported by older
+ * readers. Supporting a new composition input requires a distinct version.
  */
 export const SUBAGENT_DESCRIPTOR_VERSION = 3
+
+/** Descriptor version for children that must reapply a role before resuming. */
+const ROLE_DESCRIPTOR_VERSION = 4
+
+/** Descriptor version that requires the runtime to revalidate the child's bound directory. */
+export const DIRECTORY_DESCRIPTOR_VERSION = 5
 
 /** Fields shared by every supported `subagent/descriptor` payload. */
 interface SubagentDescriptorBase {
@@ -70,13 +75,14 @@ export interface OneShotSubagentDescriptorData extends SubagentDescriptorBase {
 
 /**
  * A session-backed subagent that supports cold resume. Current writers record
- * only the identity fields; the optional composition fields come from
- * historical records and are reapplied on resume.
+ * identity and any role; the remaining composition fields are historical.
  */
 export interface ContinuableSubagentDescriptorData extends SubagentDescriptorBase {
   readonly mode: 'continuable'
   /** The initial delegation's short `description`, used for durable enumeration. */
   readonly label: string
+  /** Required in version 4, optional in version 5, and absent in version 3; reapplied on cold resume. */
+  readonly role?: SubagentRoleOverlay
   /** Resolved child `agentOptions.provider`, when one was declared. */
   readonly agentProvider?: string
   /** Resolved child `agentOptions.model`, when one was declared. */
@@ -94,8 +100,8 @@ export type SubagentDescriptorData =
   | OneShotSubagentDescriptorData
   | ContinuableSubagentDescriptorData
 
-/** Continuable identity fields before the writer stamps their format version. */
-export type ContinuableSubagentDescriptorInput = Pick<ContinuableSubagentDescriptorData, 'mode' | 'provider' | 'label'>
+/** Continuable identity and role fields before the writer stamps their format version. */
+export type ContinuableSubagentDescriptorInput = Pick<ContinuableSubagentDescriptorData, 'mode' | 'provider' | 'label' | 'role'>
 
 const DESCRIPTOR_BASE_KEYS = [
   'version',
@@ -112,6 +118,8 @@ const CONTINUABLE_DESCRIPTOR_KEYS = new Set([
   'persona',
   'toolFilter',
 ])
+const FRESH_DESCRIPTOR_KEYS = new Set([...DESCRIPTOR_BASE_KEYS, 'role'])
+const ROLE_KEYS = new Set(['instructions', 'permission'])
 const TOOL_FILTER_KEYS = new Set(['allow', 'deny'])
 
 /** Whether a persisted JSON value is an object record. */
@@ -168,6 +176,21 @@ function parseToolFilter(value: unknown): ToolRestriction {
   }
 }
 
+/** Validate the exact role stored by the role-bearing descriptor version. */
+function parseRole(value: unknown): SubagentRoleOverlay {
+  if (!isRecord(value)) throw new Error('persisted subagent descriptor role must be an object')
+  assertKnownKeys(value, ROLE_KEYS, 'role')
+  const instructions = value['instructions']
+  const permission = value['permission']
+  if (typeof instructions !== 'string') {
+    throw new Error('persisted subagent descriptor role.instructions must be a string')
+  }
+  if (permission !== 'inherit' && permission !== 'read-only') {
+    throw new Error('persisted subagent descriptor role.permission must be "inherit" or "read-only"')
+  }
+  return { instructions, permission }
+}
+
 /** Validate one persisted descriptor payload for the current runtime. */
 function parseSubagentDescriptor(value: unknown): SubagentDescriptorData | undefined {
   if (!isRecord(value)) {
@@ -177,17 +200,21 @@ function parseSubagentDescriptor(value: unknown): SubagentDescriptorData | undef
   if (typeof version !== 'number') {
     throw new Error('persisted subagent descriptor version must be a number')
   }
-  if (version !== SUBAGENT_DESCRIPTOR_VERSION) return undefined
+  const boundDirectory = version === DIRECTORY_DESCRIPTOR_VERSION
+  const freshDescriptor = boundDirectory || version === ROLE_DESCRIPTOR_VERSION
+  if (version !== SUBAGENT_DESCRIPTOR_VERSION && !freshDescriptor) return undefined
 
   const mode = value['mode']
+  if (freshDescriptor && mode !== 'continuable') {
+    throw new Error(boundDirectory
+      ? 'persisted subagent descriptor with a bound directory must be continuable'
+      : 'persisted subagent descriptor with a role must be continuable')
+  }
   if (mode !== 'one-shot' && mode !== 'continuable') {
     throw new Error('persisted subagent descriptor mode must be "one-shot" or "continuable"')
   }
-  assertKnownKeys(
-    value,
-    mode === 'one-shot' ? ONE_SHOT_DESCRIPTOR_KEYS : CONTINUABLE_DESCRIPTOR_KEYS,
-    'payload',
-  )
+  const legacyKeys = mode === 'one-shot' ? ONE_SHOT_DESCRIPTOR_KEYS : CONTINUABLE_DESCRIPTOR_KEYS
+  assertKnownKeys(value, freshDescriptor ? FRESH_DESCRIPTOR_KEYS : legacyKeys, 'payload')
   const provider = value['provider']
   if (typeof provider !== 'string') {
     throw new Error('persisted subagent descriptor provider must be a string')
@@ -204,6 +231,10 @@ function parseSubagentDescriptor(value: unknown): SubagentDescriptorData | undef
   const label = value['label']
   if (typeof label !== 'string') {
     throw new Error('persisted subagent descriptor label must be a string')
+  }
+  if (freshDescriptor) {
+    const role = boundDirectory && !Object.hasOwn(value, 'role') ? undefined : parseRole(value['role'])
+    return { version, mode, provider, label, ...role === undefined ? {} : { role } }
   }
   const agentProvider = optionalString(value, 'agentProvider')
   const agentModel = optionalString(value, 'agentModel')
@@ -226,18 +257,26 @@ function parseSubagentDescriptor(value: unknown): SubagentDescriptorData | undef
 }
 
 /**
- * Build the current continuable child identity record.
- * @param input - the caller-collected continuable identity fields.
+ * Snapshot the continuable child identity and its resolved role, when selected.
+ * @param input - continuable identity and optional trusted role.
+ * @param boundDirectory - whether resuming the child requires revalidating its working directory.
  * @returns the versioned continuable descriptor payload.
  */
 export function snapshotSubagentDescriptor(
   input: ContinuableSubagentDescriptorInput,
+  boundDirectory = false,
 ): ContinuableSubagentDescriptorData {
+  let version = SUBAGENT_DESCRIPTOR_VERSION
+  if (boundDirectory) version = DIRECTORY_DESCRIPTOR_VERSION
+  else if (input.role !== undefined) version = ROLE_DESCRIPTOR_VERSION
   return {
-    version: SUBAGENT_DESCRIPTOR_VERSION,
+    version,
     mode: input.mode,
     provider: input.provider,
     label: input.label,
+    ...input.role === undefined ? {} : {
+      role: Object.freeze({ instructions: input.role.instructions, permission: input.role.permission }),
+    },
   }
 }
 
@@ -247,10 +286,8 @@ export function snapshotSubagentDescriptor(
  * appends exactly one, so a later same-type event cannot rewrite the declared
  * composition.
  * @param events - the loaded child session events.
- * @returns the descriptor, or `undefined` when the log has none or its
- *   version is not {@link SUBAGENT_DESCRIPTOR_VERSION} (the child cannot be
- *   classified by this runtime).
- * @throws when a current-version persisted payload does not match its complete
+ * @returns the descriptor, or `undefined` when the log has none or its version is unsupported.
+ * @throws when a supported persisted payload does not match its complete
  *   declared schema.
  */
 export function foldSubagentDescriptor(events: readonly SessionEvent[]): SubagentDescriptorData | undefined {

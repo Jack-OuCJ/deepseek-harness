@@ -9,11 +9,13 @@
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import type {} from '@deepseek-ai/dsh-fs'
+import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import { FiberState, type Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentHandle, AgentOptions, CreateAgentOptions, ModelSelection } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { contentHasImage, createUserMessage, errorChain } from '@deepseek-ai/dsh-llm'
+import { contentHasImage, createUserMessage, errorChain, LlmError } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
 import { SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { Session, SessionId, UserMessage } from '@deepseek-ai/dsh-session'
@@ -29,11 +31,12 @@ import {
   createAgentMessage, createSettlementMessage, withResultDeliveryGuidance,
 } from './continuation-messages.ts'
 import { installSubagentArchiveAdmission } from './archive-admission.ts'
-import { foldSubagentDescriptor, snapshotSubagentDescriptor } from './descriptor.ts'
+import { DIRECTORY_DESCRIPTOR_VERSION, foldSubagentDescriptor, snapshotSubagentDescriptor } from './descriptor.ts'
 import type { SubagentDescriptorData } from './descriptor.ts'
 import { catalogNames, establishCatalogChild, establishExternalCatalogChild } from './catalog.ts'
 import { SubagentError } from './error.ts'
-import { requireInitialModel, restorationOptions } from './model-selection.ts'
+import { isRoleModelUnavailable, requireInitialModel, restorationOptions } from './model-selection.ts'
+import { validateChildRolePrompt } from './role.ts'
 import type { LifecycleEmitter } from './lifecycle.ts'
 import { ROOT_AGENT_NAME, SiblingNameReservations, agentAddress, joinAgentPath, parentAgentPath } from './names.ts'
 import type { SiblingNameReservation } from './names.ts'
@@ -110,6 +113,7 @@ type MaterializeInputs = MaterializeBase & (
     }
     agentOptions: AgentOptions
     composition: ChildComposition
+    boundDirectory?: true
     outputSchema?: ObjectJsonSchema | undefined
     /** Restore only to record durable state; see {@link Activation.maintenance}. */
     maintenance?: boolean
@@ -357,25 +361,50 @@ export class SubagentManager {
       const childId = spec.childId ?? brandString<SessionId>(randomUUID())
       this.assertChildIdAvailable(childId)
       const childDepth = resolveChildDepth(parent, spec.maxDepth)
-      const agentOptions = resolveChildAgentOptions(parent, spec.agentOptions, childDepth)
-      const initialModel = requireInitialModel(agentOptions)
+      let agentOptions = resolveChildAgentOptions(parent, spec.agentOptions, childDepth)
+      let initialModel = requireInitialModel(agentOptions)
+      const speed = parent.model.current()?.speed
+      // Capture before the first await: a later parent switch belongs to the
+      // parent's future, not to this child.
+      const policy = spec.cwd === undefined || spec.modelCwd !== undefined
+        ? parent.ctx.get('sandboxPolicy')?.resolve({ session: parent.session })
+        : undefined
+      const inheritedRoot = spec.cwd === undefined ? policy?.pinnedWorkspaceRoot : undefined
       const descriptor = snapshotSubagentDescriptor({
         mode: 'continuable',
         provider: spec.provider,
         label: spec.label,
-      })
-      // Capture before the first await: a later parent switch belongs to the
-      // parent's future, not to this child.
-      const delegatedPolicies = captureDelegatedPolicyOverrides(parent)
-
-      if (spec.agentOptions?.provider !== undefined || spec.agentOptions?.model !== undefined
-        || spec.agentOptions?.reasoningEffort !== undefined) {
-        await this.validateModelSelection(parent.ctx, initialModel, signal)
+        ...spec.role === undefined ? {} : { role: spec.role },
+      }, spec.modelCwd !== undefined || inheritedRoot !== undefined)
+      const role = descriptor.role
+      const delegatedPolicies = captureDelegatedPolicyOverrides(parent, role)
+      if (spec.modelCwd !== undefined && this.ctx.workingDirectory.host(parent.session) !== undefined) {
+        throw new SubagentError('Cannot validate cwd on another execution host. Switch to the local host before selecting a child directory.', 'INVALID_CWD')
       }
-      const cwd = await this.resolveDirectory(spec, signal)
-      const forkAsOf = currentProvider().inheritsParentContext
-        ? parent.session.seq
-        : undefined
+      const modelDirectory = spec.modelCwd === undefined ? undefined : {
+        path: spec.modelCwd,
+        workspace: this.ctx.workingDirectory.get(parent.session),
+        policy,
+        autoReview: parent.ctx.get('permissionPresets')?.current(parent.session) === 'auto',
+      }
+
+      const { provider, model, reasoningEffort, ...controls } = spec.agentOptions ?? {}
+      if (provider !== undefined || model !== undefined || reasoningEffort !== undefined) {
+        const fallback = role === undefined ? undefined : resolveChildAgentOptions(parent, controls, childDepth)
+        try {
+          await this.validateModelSelection(parent.ctx, initialModel, signal)
+        } catch (error: unknown) {
+          signal.throwIfAborted()
+          if (fallback === undefined || !isRoleModelUnavailable(error)) throw error
+          agentOptions = fallback
+          initialModel = requireInitialModel(fallback)
+        }
+      }
+      const cwd = modelDirectory === undefined
+        ? await this.resolveDirectory(spec, signal)
+        : await this.resolveModelDirectory(parent, modelDirectory, signal)
+      const boundRoot = modelDirectory === undefined ? inheritedRoot : cwd
+      const forkAsOf = currentProvider().inheritsParentContext ? parent.session.seq : undefined
       signal.throwIfAborted()
       this.assertAdmitting(parent)
 
@@ -399,17 +428,23 @@ export class SubagentManager {
           provider: spec.provider,
           ...ancestry,
           path,
+          ...boundRoot === undefined ? {} : { boundDirectory: true },
           create: {
             parent,
             cwd,
             forkAsOf,
-            meta: childSessionMeta(parent, childDepth, spec.agentPreset),
-            delegatedPolicies,
+            meta: {
+              ...childSessionMeta(parent, childDepth, spec.agentPreset),
+              ...boundRoot === undefined ? {} : { cwd: boundRoot },
+            },
+            delegatedPolicies: boundRoot === undefined || policy === undefined || role?.permission === 'read-only'
+              ? delegatedPolicies
+              : { ...delegatedPolicies, sandboxMode: policy.mode },
             descriptor,
-            initialModel,
+            initialModel: { ...initialModel, ...speed === undefined ? {} : { speed } },
           },
           agentOptions,
-          composition: { agentPreset: spec.agentPreset },
+          composition: { agentPreset: spec.agentPreset, role },
           signal,
           delivery: spec.delivery,
           outputSchema: spec.outputSchema,
@@ -421,7 +456,7 @@ export class SubagentManager {
         return await this.submitMaterialized(
           activation,
           spec.delivery !== 'caller'
-            ? withResultDeliveryGuidance([...task.content])
+            ? withResultDeliveryGuidance([...task.content], role?.permission !== 'read-only')
             : [...task.content],
           { source: task.source, signal, delivery: 'queue', authorize: () => { this.assertAdmitting(parent) } },
           ancestry.root,
@@ -469,7 +504,7 @@ export class SubagentManager {
     reservation: SiblingNameReservation | undefined,
     path: string | undefined,
   ): Promise<SubagentActivation> {
-    const { provider, delivery, childId: _childId, name: _name, ...request } = spec
+    const { provider, delivery, childId: _childId, name: _name, modelCwd: _modelCwd, ...request } = spec
     const parent = request.parent
     return this.trackStartup(ancestry.root, spec.signal, async (signal) => {
       let activation: Activation | undefined
@@ -504,6 +539,81 @@ export class SubagentManager {
         throw error
       }
     })
+  }
+
+  /** Resolve a model-selected directory without transferring any extra writable roots. */
+  private async resolveModelDirectory(
+    parent: Agent,
+    { path, workspace, policy, autoReview }: {
+      path: string
+      workspace: string
+      policy: SandboxExecutionPolicy | undefined
+      autoReview: boolean
+    },
+    signal: AbortSignal,
+  ): Promise<string> {
+    if (path.trim().length === 0 || path.includes('\0')) {
+      throw new SubagentError('cwd must name an existing directory', 'INVALID_CWD')
+    }
+    const fs = parent.ctx.get('fs')
+    if (fs === undefined) {
+      throw new SubagentError('cannot validate cwd without access to the parent workspace filesystem', 'WORKING_DIRECTORY_UNAVAILABLE')
+    }
+    const target = await fs.resolve(path, { cwd: workspace, signal })
+    if (autoReview || policy?.mode !== 'danger-full-access') {
+      const roots = new Set([workspace, policy?.workspaceRoot ?? workspace])
+      for (const root of roots) {
+        const parentRoot = await fs.resolve(root, { signal })
+        if (root === policy?.pinnedWorkspaceRoot && fs.processPath(parentRoot) !== root) {
+          throw new SubagentError('the parent’s bound workspace no longer resolves to itself', 'INVALID_CWD')
+        }
+        if (!fs.contains(parentRoot, target)) {
+          throw new SubagentError('cwd must be inside the parent’s current workspace', 'CWD_OUTSIDE_WORKSPACE')
+        }
+      }
+    }
+    const info = await fs.stat(target, signal)
+    signal.throwIfAborted()
+    if (info?.type !== 'directory') {
+      throw new SubagentError(`cwd does not name an existing directory: ${JSON.stringify(path)}`, 'INVALID_CWD')
+    }
+    return fs.processPath(target)
+  }
+
+  /** Refuse a missing or retargeted directory on publication and later access. */
+  private async bindChildDirectory(childCtx: Context, child: Agent, signal: AbortSignal): Promise<void> {
+    const directories = childCtx.get('workingDirectory')
+    const fs = childCtx.get('fs')
+    if (directories === undefined || fs === undefined || child.session.header.cwd === undefined) {
+      throw new SubagentError('the bound child workspace cannot be validated', 'WORKING_DIRECTORY_UNAVAILABLE')
+    }
+    const root = child.session.header.cwd
+    const pin = childCtx.inject(['sandboxPolicy'], (scope) => {
+      scope.sandboxPolicy.pinWorkspaceRoot(child.session, root)
+    })
+    if (childCtx.get('sandboxPolicy') !== undefined) await pin.await()
+    const validate = async (directory: string, checkSignal: AbortSignal): Promise<void> => {
+      const target = await fs.resolve(directory, { signal: checkSignal })
+      const info = await fs.stat(target, checkSignal)
+      checkSignal.throwIfAborted()
+      if (fs.processPath(target) !== directory || info?.type !== 'directory') {
+        throw new SubagentError(`the bound child directory ${JSON.stringify(directory)} is missing or no longer resolves to itself`, 'INVALID_CWD')
+      }
+    }
+    // The directory service dispatches from its own scope, not the child's.
+    childCtx.on('working-directory/access', async (request, next) => {
+      if (request.agent !== child || request.path !== null) return next()
+      if (directories.host(child.session) !== undefined) {
+        throw new SubagentError('The bound child directory cannot be validated on another execution host. Switch to the local host.', 'INVALID_CWD')
+      }
+      await validate(root, request.signal)
+      const active = directories.get(child.session)
+      if (active !== root) await validate(active, request.signal)
+      const directory = await next()
+      if (directory !== active) await validate(directory, request.signal)
+      return directory
+    }, { global: true, prepend: true })
+    await directories.ensure(child, signal)
   }
 
   /** Capture the explicit or inherited directory while the parent still owns startup. */
@@ -690,19 +800,19 @@ export class SubagentManager {
           this.authorizeSelection(childId, root, ancestors, authority)
           const activation = this.resident.get(childId)
           if (activation === undefined) {
-            await this.validateModelSelection(this.ctx, selected, signal)
+            if (selected.speed === undefined) await this.validateModelSelection(this.ctx, selected, signal)
             const restored = await this.restoreTarget(root, childId, signal, selected)
-            await this.selectWhileMaintained(restored, selected, root, authority)
-            return { selected }
+            return { selected: await this.selectWhileMaintained(restored, selected, root, authority, signal) }
           }
           if (activation.root !== root) throw new SubagentError('target belongs to another subagent tree', 'UNAUTHORIZED')
           const { handle } = requireLocalActivation(activation)
-          await this.validateModelSelection(this.ctx, selected, signal)
+          const choice = selected.speed === undefined ? selected : this.speedSelection(handle.agent, selected)
+          await this.validateModelSelection(this.ctx, choice, signal)
           signal.throwIfAborted()
           this.authorizeSelection(childId, root, activation.ancestors, authority)
           if (activation.closing !== undefined) return { closing: activation.closing }
-          await this.recordSelection(handle.agent, selected)
-          return { selected }
+          await this.recordSelection(handle.agent, choice)
+          return { selected: choice }
         })
         if ('selected' in result) return result.selected
         await Promise.allSettled([result.closing])
@@ -730,11 +840,24 @@ export class SubagentManager {
       throw new SubagentError('cannot validate the selected subagent model because the LLM service is unavailable', 'MODEL_UNAVAILABLE')
     }
     try {
-      await llm.resolveCallConfig(selection, signal)
+      const config = await llm.resolveCallConfig(selection, signal)
+      if (selection.speed !== undefined && config.speed !== selection.speed) {
+        throw new LlmError(`Model "${selection.model}" does not support speed "${selection.speed}".`, 'UNSUPPORTED_SPEED')
+      }
     } catch (error: unknown) {
       signal.throwIfAborted()
       throw error
     }
+  }
+
+  /** Apply a speed choice only to the child's current route, preserving its effort. */
+  private speedSelection(agent: Agent, selection: ModelSelection): ModelSelection {
+    const current = agent.model.current()
+    if (current?.provider !== selection.provider || current.model !== selection.model) {
+      throw new SubagentError('The child model changed. Reopen its model menu.', 'STALE_MODEL_SELECTION')
+    }
+    const { reasoningEffort: _effort, ...route } = selection
+    return { ...route, ...current.reasoningEffort === undefined ? {} : { reasoningEffort: current.reasoningEffort } }
   }
 
   /**
@@ -745,18 +868,26 @@ export class SubagentManager {
    * `CONTINUATION_UNAVAILABLE`, and the release cancels the started turn.
    */
   private async selectWhileMaintained(
-    activation: Activation, selection: ModelSelection, root: Agent, authority: SubagentInterruptAuthority,
-  ): Promise<void> {
+    activation: Activation, selection: ModelSelection, root: Agent, authority: SubagentInterruptAuthority, signal: AbortSignal,
+  ): Promise<ModelSelection> {
     let closed: Promise<void> | undefined
     const close = (): Promise<void> => closed ??= this.close(activation, () => this.finishDisposal(activation, false))
     try {
       const { agent } = requireLocalActivation(activation).handle
-      let maintained: Promise<void>
+      let maintained: Promise<ModelSelection>
       try {
-        maintained = agent.runMaintenance(async () => {
+        maintained = agent.runMaintenance(async (maintenanceSignal) => {
           try {
             this.authorizeSelection(activation.childId, root, activation.ancestors, authority)
-            await this.recordSelection(agent, selection)
+            const choice = selection.speed === undefined ? selection : this.speedSelection(agent, selection)
+            if (choice.speed !== undefined) {
+              const validationSignal = AbortSignal.any([signal, maintenanceSignal])
+              await this.validateModelSelection(this.ctx, choice, validationSignal)
+              validationSignal.throwIfAborted()
+              this.authorizeSelection(activation.childId, root, activation.ancestors, authority)
+            }
+            await this.recordSelection(agent, choice)
+            return choice
           } finally {
             // Begin release while this task owns the idle phase; the outer finally observes its outcome.
             void close().catch(() => undefined)
@@ -770,7 +901,7 @@ export class SubagentManager {
           { cause: error },
         )
       }
-      await maintained
+      return await maintained
     } finally {
       try {
         await close()
@@ -1027,21 +1158,28 @@ export class SubagentManager {
             child.session.append('agent-preset/selected', { agentPreset: inputs.composition.agentPreset })
           }
           child.session.append('subagent/descriptor', create.descriptor)
-          child.session.append('model/selection', create.initialModel)
+          // A completed turn added during admission can seed a speed the parent had not yet selected at startup.
+          const resetSpeed = create.initialModel.speed === undefined && forkAt !== undefined && child.model.current()?.speed !== undefined
+          child.session.append('model/selection', resetSpeed ? { ...create.initialModel, speed: 'standard' } : create.initialModel)
           appendDelegatedPolicyOverrides(child.session, create.delegatedPolicies)
           const workingDirectory = childCtx.get('workingDirectory')
           if (workingDirectory === undefined) {
             throw new SubagentError('local subagents require the working-directory service', 'WORKING_DIRECTORY_UNAVAILABLE')
           }
-          await workingDirectory.set(child, create.cwd, inputs.signal)
+          if (inputs.boundDirectory !== true || create.cwd !== workingDirectory.get(child.session)) {
+            await workingDirectory.set(child, create.cwd, inputs.signal)
+          }
         }
         if (inputs.composition.agentPreset === undefined) await applyChildComposition(childCtx, create?.parent, inputs.composition)
+        if (inputs.boundDirectory === true) await this.bindChildDirectory(childCtx, child, inputs.signal)
         if (inputs.outputSchema !== undefined) {
           structured = attachStructuredRuntime(childCtx, inputs.outputSchema, () =>
             child.inbox.nextStep.length === 0
             && child.inbox.nextTurn.length === 0,
           )
         }
+        const role = inputs.composition.role
+        if (role !== undefined) await validateChildRolePrompt(child, role, inputs.signal)
       }
       const agents = this.ownerCtx.agents
       const options = { agentOptions: inputs.agentOptions, signal: inputs.signal, setup }
@@ -1478,7 +1616,9 @@ export class SubagentManager {
             agentPreset: agentPreset ?? undefined,
             persona: descriptor.persona,
             toolFilter: descriptor.toolFilter,
+            role: descriptor.role,
           },
+          ...descriptor.version === DIRECTORY_DESCRIPTOR_VERSION ? { boundDirectory: true } : {},
           signal,
           maintenance: maintenanceSelection !== undefined,
         })

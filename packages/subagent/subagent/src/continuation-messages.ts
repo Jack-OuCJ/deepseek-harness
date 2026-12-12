@@ -78,10 +78,12 @@ export function createAgentMessage(
 /**
  * Append automatic result-delivery guidance to a parent-delivered child's initial task.
  * @param prompt - initial model-visible task blocks.
+ * @param canMessageParent - whether to describe explicit messaging as an alternative.
  * @returns task blocks followed by the result-delivery guidance.
  */
 export function withResultDeliveryGuidance(
   prompt: ContentBlock[],
+  canMessageParent = true,
 ): ContentBlock[] {
   return [
     ...prompt,
@@ -89,8 +91,9 @@ export function withResultDeliveryGuidance(
       type: 'text',
       text: 'Your final answer is delivered automatically if your '
         + 'parent is still online. Include the result and relevant evidence in that answer; the parent does not '
-        + 'receive your full transcript, tool output, or reasoning. If your last action is a message to your '
-        + 'parent, the completion notice omits your final answer; include the result and relevant evidence in that message.',
+        + 'receive your full transcript, tool output, or reasoning.'
+        + (canMessageParent ? ' If your last action is a message to your '
+          + 'parent, the completion notice omits your final answer; include the result and relevant evidence in that message.' : ''),
     },
   ]
 }

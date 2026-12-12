@@ -16,6 +16,13 @@ import type { ToolStep } from './step.ts'
  */
 export interface ToolRegistry {
   /**
+   * Optional pure predicate a filtering root uses for included registrations.
+   * `ctx.tools` applies the same predicate to their system prompt guidance.
+   * @param tool - the resolved registration in the viewing scope.
+   * @returns whether the root can expose that registration to the model.
+   */
+  admitsRegistration?(tool: ToolDefinition): boolean
+  /**
    * Add one tool. A registry without scopes ignores the caller's scope.
    * @param tool - validated definition; duplicate names in the same place fail.
    * @returns the disposer that removes exactly this registration.

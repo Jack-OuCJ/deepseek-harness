@@ -577,8 +577,43 @@ describe('subagent descriptors', () => {
     expect(snapshotSubagentDescriptor({
       mode: 'continuable', provider: 'spawn', label: 'child',
     })).toEqual({ version: SUBAGENT_DESCRIPTOR_VERSION, mode: 'continuable', provider: 'spawn', label: 'child' })
-    expect(foldSubagentDescriptor([event({ version: SUBAGENT_DESCRIPTOR_VERSION + 1, provider: 'spawn' })]))
+    expect(foldSubagentDescriptor([event({ version: 999, provider: 'spawn' })]))
       .toBeUndefined()
+  })
+
+  const base = { mode: 'continuable', provider: 'spawn', label: 'child' } as const
+
+  it('snapshots a role in v4 without allowing a later descriptor to change it', () => {
+    const role = { instructions: 'Review {{literal}}.', permission: 'read-only' as const }
+    const snapshotted = snapshotSubagentDescriptor({ ...base, role })
+    role.instructions = 'Changed after admission.'
+    expect(snapshotted).toEqual({ ...base, version: 4, role: { instructions: 'Review {{literal}}.', permission: 'read-only' } })
+    expect(foldSubagentDescriptor([event(snapshotted), event(snapshotSubagentDescriptor(base))])).toEqual(snapshotted)
+  })
+
+  it('uses v5 for a bound directory with or without a role', () => {
+    const role = { instructions: 'Inspect the selected project.', permission: 'read-only' as const }
+    for (const identity of [base, { ...base, role }]) {
+      const descriptor = snapshotSubagentDescriptor(identity, true)
+      expect(descriptor).toEqual({ ...identity, version: 5 })
+      expect(foldSubagentDescriptor([event(descriptor)])).toEqual(descriptor)
+      expect(() => foldSubagentDescriptor([event({ ...descriptor, mode: 'one-shot' })])).toThrow('bound directory must be continuable')
+    }
+  })
+
+  it.each([
+    [undefined, 'role must be an object'],
+    [{ instructions: null, permission: 'read-only' }, 'role.instructions must be a string'],
+    [{ instructions: 'x', permission: 'write' }, 'role.permission must be "inherit" or "read-only"'],
+    [{ instructions: 'x', permission: 'read-only', unexpected: true }, 'role has unknown field "unexpected"'],
+  ])('refuses v4 without a valid role: %j', (role, detail) => {
+    expect(() => foldSubagentDescriptor([event({ ...base, version: 4, role })])).toThrow(detail)
+  })
+
+  it('does not accept roles in one-shot or v3 descriptors', () => {
+    const role = { instructions: 'Inspect.', permission: 'inherit' }
+    expect(() => foldSubagentDescriptor([event({ ...base, version: 4, mode: 'one-shot', role })])).toThrow('must be continuable')
+    expect(() => foldSubagentDescriptor([event({ ...base, version: 3, role })])).toThrow('payload has unknown field "role"')
   })
 
   it('preserves historical composition fields and the first descriptor', () => {
@@ -598,7 +633,7 @@ describe('subagent descriptors', () => {
     expect(foldSubagentDescriptor([event(current), event(historical)])).toEqual(current)
     expect(foldSubagentDescriptor([event({ ...historical, toolFilter: { deny: ['bash'] } })]))
       .toMatchObject({ toolFilter: { deny: ['bash'] } })
-    expect(foldSubagentDescriptor([event({ ...current, version: SUBAGENT_DESCRIPTOR_VERSION + 1 }), event(historical)]))
+    expect(foldSubagentDescriptor([event({ ...current, version: 999 }), event(historical)]))
       .toBeUndefined()
   })
 
