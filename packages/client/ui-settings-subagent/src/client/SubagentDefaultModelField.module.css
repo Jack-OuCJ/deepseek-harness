@@ -21,6 +21,11 @@
   cursor: pointer;
 }
 
+.select[data-fill] {
+  width: 100%;
+  justify-content: space-between;
+}
+
 .select:focus-visible {
   outline: none;
   border-color: var(--dsw-alias-state-business-primary);

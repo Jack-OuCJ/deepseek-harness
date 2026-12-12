@@ -1,9 +1,11 @@
 /** Locale bundles for the Subagent settings page. */
 
 import type { SettingsFormLabels } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { roleCopy, type SubagentRoleLocaleKey } from './locales/roles.ts'
 
 /** Locale keys the page renders. */
 export type SubagentSettingsLocaleKey =
+  | SubagentRoleLocaleKey
   | 'overridden' | 'reset' | 'readOnly' | 'unavailable'
   | 'save' | 'saving' | 'saveFailed'
   | 'subagentTitle' | 'subagentDescription' | 'subagentLimitsTitle'
@@ -24,6 +26,7 @@ export type SubagentSettingsLocaleKey =
 
 /** English copy. */
 export const en: Record<SubagentSettingsLocaleKey, string> = {
+  ...roleCopy.en,
   overridden: 'Overridden',
   reset: 'Reset to default',
   readOnly: 'This deployment stores settings read-only.',
@@ -66,6 +69,7 @@ export const en: Record<SubagentSettingsLocaleKey, string> = {
 
 /** Simplified Chinese copy. */
 export const zh: Record<SubagentSettingsLocaleKey, string> = {
+  ...roleCopy.zh,
   overridden: '已覆盖',
   reset: '恢复默认',
   readOnly: '本部署的设置为只读。',
@@ -117,6 +121,7 @@ export function formLabels(t: (key: SubagentSettingsLocaleKey) => string): Setti
 
 /** Japanese copy, checked against the English keys. */
 export const ja = {
+  ...roleCopy.ja,
   'overridden': '上書き済み',
   'reset': 'デフォルトに戻す',
   'readOnly': 'このデプロイメントでは設定は読み取り専用で保存されます。',
@@ -159,6 +164,7 @@ export const ja = {
 
 /** Spanish dictionary, checked against the English keys. */
 export const es = {
+  ...roleCopy.es,
   overridden: 'Anulado',
   reset: 'Restablecer los valores predeterminados',
   readOnly: 'Esta implementación almacena configuraciones de solo lectura.',
@@ -201,6 +207,7 @@ export const es = {
 
 /** French dictionary, checked against the English keys. */
 export const fr = {
+  ...roleCopy.fr,
   overridden: 'Remplacé',
   reset: 'Réinitialiser aux valeurs par défaut',
   readOnly: 'Ce déploiement stocke les paramètres en lecture seule.',
@@ -243,6 +250,7 @@ export const fr = {
 
 /** German dictionary, checked against the English keys. */
 export const de = {
+  ...roleCopy.de,
   overridden: 'Überschrieben',
   reset: 'Auf Standard zurücksetzen',
   readOnly: 'Diese Bereitstellung speichert Einstellungen schreibgeschützt.',
@@ -285,6 +293,7 @@ export const de = {
 
 /** Russian dictionary, checked against the English keys. */
 export const ru = {
+  ...roleCopy.ru,
   overridden: 'Переопределено',
   reset: 'Сбросить настройки по умолчанию',
   readOnly: 'В этом развертывании параметры сохраняются только для чтения.',
@@ -327,6 +336,7 @@ export const ru = {
 
 /** Portuguese dictionary, checked against the English keys. */
 export const pt = {
+  ...roleCopy.pt,
   overridden: 'Substituído',
   reset: 'Redefinir para o padrão',
   readOnly: 'Esta implantação armazena configurações somente leitura.',

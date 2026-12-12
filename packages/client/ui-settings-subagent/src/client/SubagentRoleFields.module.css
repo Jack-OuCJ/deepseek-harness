@@ -1,0 +1,147 @@
+.roles,
+.rows,
+.row,
+.editor,
+.field {
+  display: grid;
+  min-width: 0;
+}
+
+.roles,
+.rows {
+  gap: 12px;
+}
+
+.roles {
+  padding-top: 12px;
+}
+
+.rows {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.row {
+  gap: 6px;
+  padding: 12px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-lg);
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.addRow,
+.rowHead {
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.addRow {
+  flex-wrap: wrap;
+}
+
+.rowHead {
+  justify-content: space-between;
+}
+
+.expand {
+  min-width: 0;
+  justify-content: flex-start;
+}
+
+.roleName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.disclosure {
+  flex: none;
+  transform: rotate(-90deg);
+}
+
+.expand[aria-expanded='true'] .disclosure {
+  transform: none;
+}
+
+.preview,
+.hint,
+.invalid {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.preview,
+.hint {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.preview {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.invalid {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.editor {
+  gap: 12px;
+  padding-top: 6px;
+}
+
+.field {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+
+.choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(192px, 100%), 1fr));
+  gap: 12px;
+}
+
+.textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 54px;
+  padding: 8px 12px;
+  resize: vertical;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-3);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+}
+
+.textarea:focus-visible {
+  outline: none;
+  border-color: var(--dsw-alias-state-business-primary);
+}
+
+.textarea:disabled {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+@media (pointer: coarse) {
+  .textarea {
+    font-size: 16px;
+  }
+}
+
+.choiceAnchor {
+  display: block;
+  min-width: 0;
+}
+
+.remove {
+  justify-self: end;
+}
