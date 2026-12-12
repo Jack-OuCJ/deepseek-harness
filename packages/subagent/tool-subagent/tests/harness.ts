@@ -13,6 +13,7 @@ import * as mock from './scripted-provider.ts'
 import type { Config as toolConfig } from '../src/index.ts'
 import * as tool from '../src/index.ts'
 import SubagentModelSelectionConfig from '../src/model-selection-settings.ts'
+import type { SubagentRole } from '../src/role-selection.ts'
 
 const contexts = new Set<Context>()
 afterEach(async () => {
@@ -41,6 +42,7 @@ type SetupConfig = toolConfig & {
   hostSelectionEnabled?: boolean
   /** Host default child route sampled by a `withModelSelection` setup. */
   hostDefaultModel?: { provider: string; model: string }
+  hostRoles?: SubagentRole[]
   parentAgentOptions?: AgentOptions
 }
 
@@ -55,13 +57,14 @@ const TEST_ALLOWED_MODELS = [
 
 export async function setup(toolConfig: SetupConfig, mockConfig: Partial<mock.Config> = {}): Promise<Context> {
   const ctx = ownContext(new Context())
-  const { withModelSelection, hostSelectionEnabled = true, hostDefaultModel, parentAgentOptions, ...config } = toolConfig
+  const { withModelSelection, hostSelectionEnabled = true, hostDefaultModel, hostRoles, parentAgentOptions, ...config } = toolConfig
   await mountAgentLoopTestDependencies(ctx)
   if (withModelSelection === true) {
     await ctx.plugin(SubagentModelSelectionConfig, {
       enabled: hostSelectionEnabled,
       allowedModels: TEST_ALLOWED_MODELS,
       ...hostDefaultModel === undefined ? {} : { defaultModel: hostDefaultModel },
+      ...hostRoles === undefined ? {} : { roles: hostRoles },
     })
     await ctx.plugin(AgentLoop, {})
     await mountWorkingDirectoryFixture(ctx)

@@ -9,7 +9,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
-import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
+import { defineTool, ToolArgsError, ToolContextUnavailableError, ToolRegistryUnavailableError } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { AgentOptions } from '@deepseek-ai/dsh-agent'
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm/types'
@@ -20,7 +20,7 @@ import {
   parentAgentOptionsForDelegation,
   SubagentError,
 } from '@deepseek-ai/dsh-subagent'
-import type { SubagentProvider } from '@deepseek-ai/dsh-subagent'
+import type { SubagentProvider, SubagentStartRequest } from '@deepseek-ai/dsh-subagent'
 import {
   delegationModelRequest,
   hasConfiguredLlmSelection,
@@ -31,6 +31,8 @@ import {
 import type { AllowedModelRoute, DelegationModelRequest } from './model-selection.ts'
 import { registerListSubagentModels } from './list-models.ts'
 import { SubagentPresetSelection, type PresetSelectionConfig, type PresetSelectionRequest } from './preset-selection.ts'
+import { resolveSubagentRoleModel, roleModelAllowed } from './role-selection.ts'
+import type { SubagentRole } from './role-selection.ts'
 // Retains the released Session event declaration in emitted declarations.
 import './model-selection-state.ts'
 import type {} from './model-selection-settings.ts'
@@ -44,6 +46,13 @@ export const inject = ['tools', 'subagents', 'systemPrompt']
  * registrations resolve.
  */
 const DELEGATION_SECTION = 'tool:subagent'
+
+/** Compare the execution-relevant fields from two detached settings reads. */
+function sameRoleExecution(before: SubagentRole, current: SubagentRole): boolean {
+  return before.instructions === current.instructions && before.permission === current.permission
+    && before.model?.provider === current.model?.provider && before.model?.model === current.model?.model
+    && before.model?.reasoningEffort === current.model?.reasoningEffort
+}
 
 /** Config: which registered provider this tool delegates to, plus child defaults. */
 export interface Config extends PresetSelectionConfig {
@@ -209,11 +218,13 @@ export function apply(ctx: Context, config: Config): void {
 
   // Load order and HMR replacement can change provider availability while
   // this fiber remains active.
-  let mounted: { subagentProvider: SubagentProvider; definition: ToolDefinition; disposeTool: () => void } | undefined
+  let mounted: { roleSelectionEnabled: boolean; definition: ToolDefinition; disposeTool: () => void } | undefined
   const mount = (subagentProvider: SubagentProvider): void => {
     assertSubagentProviderConfiguration(subagentProvider)
     const wording = providerWording(subagentProvider.inheritsParentContext)
     const providerRouteDefaults = subagentProvider.agentRouteDefaults
+    const freshLocal = subagentProvider.continuable === true && !subagentProvider.inheritsParentContext
+    const roleSelectionEnabled = freshLocal && modelSelectionEnabled && subagentProvider.capabilities.role === true
     const providerSource = config.modelDiscovery === true ? ' Use a provider id listed by `list_subagent_models`.' : ''
     const definition = defineTool({
       name: toolName,
@@ -249,6 +260,12 @@ export function apply(ctx: Context, config: Config): void {
           required: true,
           description: wording.promptDescription,
         },
+        ...freshLocal && subagentProvider.capabilities.cwd === true ? {
+          cwd: {
+            type: 'string' as const,
+            description: 'The child’s initial working directory. Use an existing directory, absolute or relative to the current working directory. Omit to inherit the current working directory. Without Full access, select the current directory or one inside it.',
+          },
+        } : {},
         ...presets.choices === undefined ? {} : {
           agent_preset: {
             type: 'string' as const,
@@ -256,6 +273,12 @@ export function apply(ctx: Context, config: Config): void {
             description: presets.description,
           },
         },
+        ...roleSelectionEnabled ? {
+          role: {
+            type: 'string' as const,
+            description: 'Prefer a configured role that fits the task. Use its role id without provider, model, reasoning_effort, or agent_preset. Omit if no role fits.',
+          },
+        } : {},
         ...modelSelectionEnabled ? {
           provider: {
             type: 'string' as const,
@@ -292,8 +315,56 @@ export function apply(ctx: Context, config: Config): void {
           throw new ToolContextUnavailableError('subagent tool requires a calling agent (exec.agent was undefined)')
         }
 
-        const agentPreset = presets.resolve(args as PresetSelectionRequest)
+        const presetRequest = args as PresetSelectionRequest
         const modelRequest = delegationModelRequest(args as DelegationModelRequest)
+        const roleId = (args as { role?: string }).role
+        const settings = ctx.get('subagentModelSelection')
+        const startChild = async (options: AgentOptions | undefined, preset: string | undefined, role?: SubagentStartRequest['role']) => {
+          exec.signal.throwIfAborted()
+          const maxDepth = ctx.subagents.resolveMaxDepth(config.maxDepth)
+          const started = await ctx.subagents.startActivation({
+            provider: config.provider,
+            label: args.description,
+            ...args.name === undefined ? {} : { name: args.name },
+            ...args.cwd === undefined ? {} : { modelCwd: args.cwd },
+            prompt: [{ type: 'text', text: args.prompt }] as ContentBlock[],
+            parent,
+            ...preset === undefined ? {} : { agentPreset: preset },
+            ...options === undefined ? {} : { agentOptions: options },
+            ...role === undefined ? {} : { role },
+            ...maxDepth === undefined ? {} : { maxDepth },
+            signal: exec.signal,
+            delivery: 'parent',
+          })
+          return { kind: 'activation' as const, name: started.name }
+        }
+        if (roleId !== undefined && roleId !== '') {
+          const role = roleSelectionEnabled ? settings?.roles().find(candidate => candidate.enabled && candidate.id === roleId) : undefined
+          if (role === undefined) {
+            throw new ToolArgsError(['Select an enabled subagent role or omit `role`.'])
+          }
+          if (hasDelegationModelRequest(modelRequest) || presetRequest.agent_preset !== undefined) {
+            throw new ToolArgsError(['Use `role` without `provider`, `model`, `reasoning_effort`, or `agent_preset`.'])
+          }
+          const resolved = role.model === undefined
+            ? undefined
+            : await resolveSubagentRoleModel(role, settings?.allowedRoutes(), ctx.get('llm'), exec.signal)
+          exec.signal.throwIfAborted()
+          if (ctx.subagents.getProvider(config.provider) !== subagentProvider) {
+            throw new SubagentError(`subagent provider "${config.provider}" changed while resolving the child role; retry the delegation`, 'PROVIDER_CHANGED')
+          }
+          // Do not start with a role or model authorization withdrawn during adapter discovery.
+          const currentSettings = ctx.get('subagentModelSelection')
+          const current = currentSettings?.roles().find(candidate => candidate.enabled && candidate.id === roleId)
+          if (current === undefined || !sameRoleExecution(role, current)) {
+            throw new ToolArgsError(['The selected role changed while starting. Select a currently enabled role and try again.'])
+          }
+          const route = resolved !== undefined && roleModelAllowed(resolved, currentSettings?.allowedRoutes()) ? resolved : undefined
+          const options = config.agentOptions?.maxTokens === undefined ? route : { ...route, maxTokens: config.agentOptions.maxTokens }
+          return startChild(options, presets.resolve({}), { instructions: role.instructions, permission: role.permission })
+        }
+
+        const agentPreset = presets.resolve(presetRequest)
         const settingsRoute = hasDelegationModelRequest(modelRequest) ? undefined : settingsDefaultRoute(subagentProvider)
         const routes = modelSelectionEnabled && hasDelegationModelRequest(modelRequest)
           ? ctx.get('subagentModelSelection')?.allowedRoutes()
@@ -337,30 +408,12 @@ export function apply(ctx: Context, config: Config): void {
             )
           }
         }
-        exec.signal.throwIfAborted()
-        const maxDepth = ctx.subagents.resolveMaxDepth(config.maxDepth)
-        const request = {
-          prompt: [{ type: 'text', text: args.prompt }] as ContentBlock[],
-          parent,
-          ...agentPreset === undefined ? {} : { agentPreset },
-          ...requestedChildAgentOptions !== undefined ? { agentOptions: requestedChildAgentOptions } : {},
-          ...maxDepth !== undefined ? { maxDepth } : {},
-        }
-
-        const started = await ctx.subagents.startActivation({
-          provider: config.provider,
-          label: args.description,
-          ...args.name === undefined ? {} : { name: args.name },
-          ...request,
-          signal: exec.signal,
-          delivery: 'parent',
-        })
-        return { kind: 'activation' as const, name: started.name }
+        return startChild(requestedChildAgentOptions, agentPreset)
       },
     })
     const disposeTool = ctx.effect(() => ctx.tools.register(definition))
     // oxlint-disable-next-line typescript/no-misused-promises -- Tool and guidance disposal are synchronous.
-    mounted = { subagentProvider, definition, disposeTool }
+    mounted = { roleSelectionEnabled, definition, disposeTool }
   }
 
   // Register listeners before checking presence so no synchronous change is missed.
@@ -379,6 +432,35 @@ export function apply(ctx: Context, config: Config): void {
     // A backend fiber may activate later; a misspelled provider remains visible in this log.
     ctx.logger.info(`subagent provider "${config.provider}" not registered yet; the "${config.toolName ?? 'subagent'}" tool will register when it appears`)
   }
+  ctx.systemPrompt.context({
+    name: `tool:${toolName}:roles`,
+    order: ctx.systemPrompt.getContextOrder('SUBAGENT_DELEGATION'),
+    interpolate: false,
+    required: true,
+    text: ({ agent }) => {
+      if (agent === undefined || !mounted?.roleSelectionEnabled) return ''
+      if (!ctx.tools.admitsRegistration(mounted.definition, agent)) {
+        // A scoped proxy can forward the same delegation contract. A same-name shadow cannot.
+        let proxy: ToolDefinition | undefined
+        try {
+          proxy = ctx.tools.get(toolName, agent)
+        } catch (error) {
+          if (error instanceof ToolRegistryUnavailableError) return ''
+          throw error
+        }
+        if (proxy?.origin !== mounted.definition || !ctx.tools.admitsRegistration(proxy, agent)) return ''
+      }
+      const maxDepth = ctx.subagents.resolveMaxDepth(config.maxDepth)
+      if (maxDepth !== undefined && delegationDepthOf(agent) >= maxDepth) return ''
+      const roles = ctx.get('subagentModelSelection')?.roles().filter(role => role.enabled) ?? []
+      if (roles.length === 0) return ''
+      const choices = roles.map(({ id, description, permission, model }) =>
+        JSON.stringify({ id, description, permission, model: model ?? 'inherit parent' }))
+      return `Prefer a suitable role when calling \`${toolName}\`, or omit \`role\` if none fits. `
+        + 'A role uses its configured instructions and permissions; do not also select a model or a preset. '
+        + 'An unavailable role model is replaced by the parent model.\n' + choices.join('\n')
+    },
+  })
   ctx.systemPrompt.context({
     name: `tool:${toolName}:depth`,
     order: ctx.systemPrompt.getContextOrder('SUBAGENT_DELEGATION'),

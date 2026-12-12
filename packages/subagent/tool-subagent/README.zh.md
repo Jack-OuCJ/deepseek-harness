@@ -25,7 +25,9 @@ kind: "package-reference"
 <a id="use-this-package"></a>
 ## 使用本包
 
-子级从调用者的工作区目录启动；工具不接受目录参数。调用者的目录变化时，已有子级保留自己的目录。
+进程内 spawn 后端的 `subagent` 工具接受可选的 `cwd`。传入现有目录的绝对路径，或相对于调用者当前目录的路径。没有完全访问权限时，只能选择当前目录或其子目录；符号链接按解析后的目标校验。fork 和外部工具不接受 `cwd`。
+
+省略 `cwd` 时，子级从调用者的当前目录启动。调用者切换目录时，已有子级保留自己的目录。启动失败与持久化行为见[目录选择](../subagent/README.zh.md#use-this-package)。
 
 每个委派目标挂载一个实例，且每个实例的 `toolName` 必须不同。工具与其提供方同时存在、同时消失，因此同级加载顺序与提供方重新加载都不会让工具悬空。
 
@@ -72,13 +74,22 @@ kind: "package-reference"
 
 在 [preset 插件列表](../../preset/agent-preset-registry/README.zh.md)中配置 persona 与工具。包含 `persona` 或 `toolFilter` 的工具配置在加载时会报迁移错误。本地子级采用共享的 [preset 恢复规则](../subagent/README.zh.md#restoring-child-composition)。
 
+<a id="selecting-a-role"></a>
+### 选择角色
+
+将已启用的[自定义角色](../../client/ui-settings-subagent/README.zh.md#custom-roles) ID 传给 `role`。该参数只在支持模型选择且使用进程内 spawn 新建子级的工具上可用，包括默认 GUI 的 `subagent` 工具。fork 和外部后端不支持角色。
+
+不要将 `role` 与 `provider`、`model`、`reasoning_effort` 或 `agent_preset` 一起传入。角色未知、未启用或参数冲突时，工具报错且不启动子级。省略 `role` 时，普通委派方式不变。
+
+当前目录列出角色绑定的模型且适配器接受该绑定时，子级使用此模型。启用模型白名单时，绑定还须在列表内。可用绑定未指定推理强度时，使用适配器默认值。角色没有可用绑定时，子级沿用父级的实际模型选择和推理强度，不使用 subagent 默认模型。这些检查只影响新启动的子级，不会更改已保存的绑定。
+
 ### 选择子级 LLM
 
 设置 `modelSelection: true` 后，该实例公开可选的 `provider`、`model` 和 `reasoning_effort` 字段；未设置的实例拒绝选择字段。在每个工具作用域的一个实例上设置 `modelDiscovery: true`，以注册 `list_subagent_models`；该选项独立于 `modelSelection`，默认关闭。同一作用域的第二个发现工具所有者会注册失败。发现工具随其所属插件实例存续，在委派提供方缺席时仍然可用，并在该实例卸载时移除。Web 与 Desktop preset 为 spawn 启用发现和路由字段，为 fork 保持两者关闭。允许模型选择的委派工具在显式选择路由时、发现工具在每次调用时读取 Host 的 `/model-selection-settings` 服务，因此设置编辑会对所有运行中、已恢复和子 Session 的下一次调用生效。启用时，发现和显式选择允许其精确路由列表。设置关闭或未挂载时，只允许父 Agent 当前生效的 provider/model 及其支持的强度。启用但路由列表为空、格式无效或重复时，读取该设置的每次调用都会抛出错误码为 `INVALID_MODEL_SELECTION_SETTINGS` 的 `SubagentError`。普通委派和关闭模型选择的工具不读取路由列表；Host 设置关闭时也不读取该列表。Session 不记录授权；忽略早期的 `subagent/model-selection-policy` 事件。路由字段要求后端公布 `agentOptions`；进程内 Spawn、Fork 和 DSH SDK 满足条件，ACP、Codex 和 Claude Code 会使挂载失败。
 
-同一 Host 设置中可选的 `defaultModel` 路由，会在允许模型选择的委派工具收到不含路由字段的调用时取代对父 Agent 的继承，无论显式选择是否启用；工具配置或提供方自有的路由默认值优先于它，未设置 `modelSelection` 的工具忽略它。与未指定强度的显式 provider/model 组合一样，它使用所选模型的默认强度。每次调用时都会读取该路由，因此编辑会在下一次委派时生效；模型不会被告知默认路由是哪一个，`provider` 参数描述保留其省略字段时的措辞。清除用户设置的值后，如果组合设置了部署的 `defaultModel`，则恢复为该值。
+允许模型选择的委派工具收到未指定角色、也未指定模型路由的调用时，同一 Host 设置中可选的 `defaultModel` 路由会取代对父 Agent 的继承。无论显式选择是否启用，规则相同；工具配置或提供方自有的路由默认值优先于它，未设置 `modelSelection` 的工具忽略它。与未指定强度的显式 provider/model 组合一样，它使用所选模型的默认强度。每次调用时都会读取该路由，因此编辑会在下一次委派时生效；模型不会被告知默认路由是哪一个，`provider` 参数描述保留其省略字段时的措辞。清除用户设置的值后，如果组合设置了部署的 `defaultModel`，则恢复为该值。
 
-一次调用需同时提供 `provider` 与 `model`；`reasoning_effort` 要求同一次调用包含这两个字段。仅指定强度的调用会在查询路由或创建子级之前被拒绝。省略全部三个字段时，保留配置的子级默认值与现有回退行为。静态的 `provider.agentRouteDefaults` 在存在时构成提供方／模型基线；工具配置与模型字段会在路由相关强度合并和确切路由预检前覆盖它。没有这些默认值的提供方捕获父代理的 `agent.model.current()`，包括刚选中、尚未使用的模型，并保留配置的 `maxTokens`。本地子级在校验和启动期间使用该选择。创建后可通过[子代理控制 API](../subagent/README.zh.md#child-model-choices)切换模型。显式提供提供方／模型组合但省略强度时，会清除配置及继承的强度，即使路由未变，也由所选模型解析自己的默认值。实时 LLM 适配器在创建子 agent 前校验有效路由。目录成员资格只提供建议，因此适配器接受时，模型可以使用未列出的 id。
+一次调用需同时提供 `provider` 与 `model`；`reasoning_effort` 要求同一次调用包含这两个字段。仅指定强度的调用会在查询路由或创建子级之前被拒绝。未指定角色时，省略全部三个字段会保留配置的子级默认值与现有回退行为。静态的 `provider.agentRouteDefaults` 在存在时构成提供方／模型基线；工具配置与模型字段会在路由相关强度合并和确切路由预检前覆盖它。没有这些默认值的提供方捕获父代理的 `agent.model.current()`，包括刚选中、尚未使用的模型，并保留配置的 `maxTokens`。本地子级在校验和启动期间使用该选择。创建后可通过[子代理控制 API](../subagent/README.zh.md#child-model-choices)切换模型。显式提供提供方／模型组合但省略强度时，会清除配置及继承的强度，即使路由未变，也由所选模型解析自己的默认值。实时 LLM 适配器在创建子 agent 前校验有效路由。目录成员资格只提供建议，因此适配器接受时，模型可以使用未列出的 id。
 
 -----
 
@@ -145,7 +156,7 @@ kind: "package-reference"
 
 #### Token 影响
 
-每次父级请求承担固定 schema 成本，其中包括可选的 `name` 字段；`modelSelection` 会增加三个可选路由字段，preset 选择则增加一个枚举参数及默认值引导。每个工具实例增加一份 schema；这些委派工具共享一个简短系统提示词段。
+每次父级请求承担固定的 schema 成本，包括可选的 `name` 和 spawn 工具的 `cwd` 字段。`modelSelection` 增加三个可选路由字段；preset 选择增加一个枚举参数及默认值说明。每个工具实例增加一份 schema，各委派工具共享一个系统提示词段。
 
 #### KV Cache 影响
 
@@ -207,6 +218,20 @@ Delegation depth for `subagent`: current 1, maximum 1, remaining levels 0. Do no
 
 深度变化不改变系统提示词或工具 schema。更新的运行时上下文追加在已有历史之后；模型尝试委派时，提供方仍会强制执行上限。
 
+### 角色发现
+
+#### 模型看到什么
+
+父级能够通过支持角色的工具启动子级时，会在运行时上下文中看到已启用的角色。作用域内可见的代理工具若以原注册工具为 `origin`，仍会显示这份列表。仅名称相同的替代工具不会显示。每条列出 ID、场景描述、权限模式和模型绑定或继承方式，不含角色的系统指令。没有已启用的角色时，上下文不添加角色列表。工具 schema 仍保留 `role` 字段，但不枚举角色 ID。
+
+#### Token 影响
+
+角色支持为 schema 增加一个可选字段。角色列表为每个已启用角色增加一条上下文记录；角色指令不增加父级的 token 用量。
+
+#### KV Cache 影响
+
+编辑角色设置不会改变工具 schema。变化后的角色上下文追加在已有请求前缀之后。
+
 ### 启动结果
 
 #### 模型看到什么
@@ -248,7 +273,7 @@ Delegation depth for `subagent`: current 1, maximum 1, remaining levels 0. Do no
 - **随附 fork 工具省略模型选择**：其配置保持 `modelSelection` 关闭，以保留对继承前缀的复用。自定义 fork 工具可以启用它，并接受与其他委派工具相同的 Host 授权和适配器校验。
 - **委派使用指引可能在重启后比其工具存留更久**——只有当前进程见过的来源才会被检测为退役，因此在没有委派工具的进程中恢复的会话会保留它见过的 `tool:subagent` 段，且不会收到通知（[来源生命周期](../../core/system-prompt/README.zh.md#known-limitations-and-deferred-work)）。
 - **早期版本的会话可能重复委派使用指引**——早期版本以名称顺序中第一个可调用的委派工具命名共享段。若恢复的会话中这样的第一个工具不是 `subagent`，该会话会保留那个 `tool:<name>` 段，同时还会收到文本相同的 `tool:subagent`。
-- **深度上限按实例固定** — 更换上限需要另一个不同名称的工具。子级角色和工具由所选 Agent Preset 配置。显式 LLM 选择需要 `modelSelection`，并受调用时 Host 设置授权的路由限制，设置关闭时只允许当前父级路由。
+- **深度上限按实例固定** — 更换上限需要另一个不同名称的工具。所选 Agent Preset 提供子级的基础 persona 与工具；[子级角色](../subagent/README.zh.md#child-roles)说明附加指令和只读策略。显式 LLM 选择需要 `modelSelection`，并受调用时 Host 设置授权的路由限制，设置关闭时只允许当前父级路由。
 
 <a id="dev-note"></a>
 ### 开发备注
