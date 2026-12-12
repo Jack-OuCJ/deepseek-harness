@@ -562,6 +562,33 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'authorizationController',
+    summary: 'Exposes each OAuth attempt only to its initiating owner stream.',
+    description: 'Exposes each OAuth attempt only to its initiating owner stream.',
+    methods: [
+      {
+        signature: '@Remote async describe(key: string): Promise<AuthorizationGrantStatus | undefined>',
+        description: 'Report opaque grant presence and whether this key has an attempt in progress.',
+        parameters: [{ name: 'key', description: 'joined credential key, in `<scope>/<id>` form.' }],
+        returns: 'status, or `undefined` if OAuth for this key is unavailable.',
+        throws: ['RemoteError for non-owners, invalid keys, or credential status failures.'],
+      },
+      {
+        signature: '@Remote({ mode: \'stream\' }) async *signIn(key: string, signal: AbortSignal): RemoteStream<AuthorizationFrame, AuthorizationAnswer>',
+        description: 'Start OAuth for a credential key. Only the initiating stream can answer prompts or withdraw this attempt. Once a credential commit is admitted, authorization waits for storage to settle instead of aborting the write.',
+        parameters: [{ name: 'key', description: 'joined credential key, in `<scope>/<id>` form.' }, { name: 'signal', description: 'lifetime of the Remote stream, including cancellation and disconnection.' }],
+        returns: 'notices, prompts, prompt withdrawals, and one terminal outcome on success or cancellation.',
+        throws: ['RemoteError for non-owners, invalid keys, unavailable or busy flows, invalid answers, or provider failures.'],
+      },
+      {
+        signature: '@Remote async signOut(key: string): Promise<void>',
+        description: 'Remove the locally stored grant for an OAuth-only flow. An absent grant is a no-op. Does not revoke the grant at its issuer or change settings or API-key credentials. Sign-in through this controller cannot start until the removal settles.',
+        parameters: [{ name: 'key', description: 'joined credential key, in `<scope>/<id>` form.' }],
+        throws: ['RemoteError for non-owners, invalid keys, unsupported credentials, busy keys, or storage failures.'],
+      },
+    ],
+  },
+  {
     key: 'browserUse',
     summary: 'Owns one optional provider registration in the shared browser-use service.',
     description: 'Owns one optional provider registration in the shared browser-use service.',
@@ -3301,9 +3328,9 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: 'async resolveCallConfig(config: LlmCallConfig, signal?: AbortSignal): Promise<LlmCallConfig>',
-        description: 'Validate a conversation call config against its exact model capability and materialize adapter-configured defaults. Unsupported explicit efforts reject before provider I/O; no clamping or aliasing is performed. This standalone query does not bind a later dispatch; use prepareCall when logging and streaming must share one adapter registration.',
+        description: 'Validate a conversation call config against its exact model capability and materialize adapter-configured defaults. Unsupported explicit efforts reject before provider I/O. Missing or unsupported speeds resolve to Standard on models with accelerated tiers and are omitted on other models. This standalone query does not bind a later dispatch; use prepareCall when logging and streaming must share one adapter registration.',
         parameters: [{ name: 'config', description: 'provider/model route and optional request controls.' }, { name: 'signal', description: 'optional cancellation for adapter-owned capability lookup.' }],
-        returns: 'a detached config only when a default must be materialized.',
+        returns: 'the original config when unchanged, otherwise a copy with resolved controls.',
       },
       {
         signature: 'async prepareCall( config: LlmCallConfig, signal?: AbortSignal, configure?: ConfigureCall, ): Promise<PreparedLlmCall>',
@@ -3316,6 +3343,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Stream one model call as raw chunks (token-level deltas). Replay state is retained only when the same adapter instance owns its historical provider and the target provider. Final adapter selection remains fixed through asynchronous exact-model resolution and dispatch. Adapter selection, dispatch, and iteration failures become terminal `error` or `aborted` finish chunks; middleware, nested-call, cleanup, and consumer failures remain thrown.',
         parameters: [{ name: 'options', description: 'the full request; `options.provider` selects the adapter.' }],
         returns: 'the chunk stream, possibly wrapped by `llm/stream` listeners.',
+      },
+      {
+        signature: 'streamWithDispatch( options: GenerateOptions, ): { readonly chunks: AsyncIterable<StreamChunk>; readonly dispatched: LlmDispatchedRoute | undefined }',
+        description: 'Stream a one-shot request and expose the route and speed selected for its adapter. Middleware can route the call before dispatch or supply chunks itself. In the latter case the dispatch record stays absent.',
+        parameters: [{ name: 'options', description: 'request with route and speed preference before middleware.' }],
+        returns: 'the chunk stream and its dispatch record, available after adapter dispatch.',
       },
     ],
   },
@@ -4151,10 +4184,16 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: 'resolve(request: SandboxPolicyRequest = {}): SandboxExecutionPolicy',
-        description: 'Resolve the complete policy for one capability call. An approved explicit mode outranks the session\'s last `sandbox/mode` event, which outranks the deployment default. A session\'s working directory is its workspace-write boundary, so a Host move of the Session moves the boundary; the configured root is the fallback for agentless calls and, without the working-directory service, sessions without a header directory. Configured extra roots and this Session\'s active registrations are snapshotted together; existing operations and processes keep their policy.',
+        description: 'Resolve the complete policy for one capability call. An approved explicit mode outranks the session\'s last `sandbox/mode` event, which outranks the deployment default. A pinned session uses the pinned root and only the deployment\'s extra roots. Otherwise a Host move of the session moves its write root, and the policy includes both configured and session-registered extra roots. The configured workspace root serves agentless calls and, without the working-directory service, sessions without a header directory. Existing operations and processes keep their policy.',
         parameters: [{ name: 'request', description: 'optional session and approved mode override.' }],
         returns: 'the fully resolved per-call mode and absolute workspace root.',
         throws: ['`SandboxInvalidRootError` (`SANDBOX_INVALID_ROOT`) when the session\'s directory is relative or contains a NUL byte.'],
+      },
+      {
+        signature: 'pinWorkspaceRoot(session: Session, root: string): void',
+        description: 'Set the authorized workspace root for future operations of this live Session. The caller supplies the already authorized physical path on the execution host. The pin is not logged, cannot be changed, and suppresses extra roots registered for this Session, not roots configured for the deployment.',
+        parameters: [{ name: 'session', description: 'exact live Session to constrain before its first execution.' }, { name: 'root', description: 'authorized, canonical absolute directory on the execution host.' }],
+        throws: ['{SandboxInvalidRootError} The path is not absolute, contains a NUL byte, or differs from the existing pin.'],
       },
       {
         signature: 'registerWritableRoot(session: Session, directory: string): () => void',
@@ -4312,7 +4351,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: '@Remote(\'selectModel\') selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue>',
-        description: 'Select one Session-local model after explicitly resuming the Session; save the default in the background.',
+        description: 'Select a model or change the current model speed after resuming the Session.',
         parameters: [{ name: 'request', description: 'Session identity and requested model selection.' }],
         returns: 'the normalized selection installed for the Session, without waiting for default persistence.',
       },
@@ -5289,8 +5328,8 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
   },
   {
     key: 'subagentModelSelection',
-    summary: 'Host settings owner whose current value authorizes explicit child routes and names the default child route in every Session.',
-    description: 'Host settings owner whose current value authorizes explicit child routes and names the default child route in every Session.',
+    summary: 'Host settings owner for live custom roles, child route authorization, and the default child route.',
+    description: 'Host settings owner for live custom roles, child route authorization, and the default child route.',
     methods: [
       {
         signature: 'allowedRoutes(): AllowedModelRoute[] | undefined',
@@ -5304,6 +5343,13 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Read the route a child uses when its delegation names none. Each call samples the live setting, independently of `enabled` and `allowedModels`.',
         parameters: [],
         returns: 'a detached route, or undefined when the setting names none.',
+      },
+      {
+        signature: 'roles(): SubagentRole[]',
+        description: 'Read the live role list independently of the explicit-model policy.',
+        parameters: [],
+        returns: 'Detached role definitions, including disabled roles and stale model bindings.',
+        throws: ['{SubagentError} `INVALID_MODEL_SELECTION_SETTINGS` when an id repeats.'],
       },
     ],
   },
@@ -5861,6 +5907,13 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'filter', description: 'inherited-tool mask: `allow` (keep only) and/or `deny` (remove).' }],
         returns: 'the exact disposer that lifts this restriction.',
         throws: ['Error when the context is unscoped, the filter is empty, a name is `run_code`, or an `allow` name is not inherited.'],
+      },
+      {
+        signature: 'admitsRegistration(tool: ToolDefinition, scope?: ScopeKey): boolean',
+        description: 'Check model visibility of one exact registration, including registrations a root binds inside programs rather than exposing directly.',
+        parameters: [{ name: 'tool', description: 'registered tool definition to check, not its name or schema.' }, { name: 'scope', description: 'viewing Agent or preset; omission selects the unscoped view.' }],
+        returns: 'true when this scope resolves the definition and no root filter excludes it.',
+        throws: ['ToolCompositionError when the deciding scope offers conflicting definitions for this name.'],
       },
       {
         signature: 'get(name: string, scope?: ScopeKey): ToolDefinition | undefined',
@@ -7790,12 +7843,24 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type AuthKind = \'none\' | \'token\' | \'oauth\';',
   },
   {
+    name: 'AuthorizationAnswer',
+    declaration: 'export type AuthorizationAnswer = {\n    readonly kind: \'answer\';\n    readonly sequence: number;\n    readonly value: string;\n} | {\n    readonly kind: \'cancel\';\n};',
+  },
+  {
     name: 'AuthorizationEntry',
     declaration: 'export interface AuthorizationEntry {\n    key: CredentialKey;\n    label: string;\n    methods: readonly AuthorizationMethod[];\n    inFlight: boolean;\n}',
   },
   {
     name: 'AuthorizationFlow',
     declaration: 'export interface AuthorizationFlow {\n    readonly key: CredentialKey;\n    readonly label: string;\n    readonly methods: readonly [\n        AuthorizationMethod,\n        ...AuthorizationMethod[]\n    ];\n    run(session: AuthorizationSession): Promise<void>;\n}',
+  },
+  {
+    name: 'AuthorizationFrame',
+    declaration: 'export type AuthorizationFrame = {\n    readonly kind: \'notice\';\n    readonly message: string;\n    readonly url?: string;\n    readonly code?: string;\n} | {\n    readonly kind: \'prompt\';\n    readonly sequence: number;\n    readonly message: string;\n    readonly prompt: \'text\' | \'secret\';\n    readonly placeholder?: string;\n} | {\n    readonly kind: \'prompt\';\n    readonly sequence: number;\n    readonly message: string;\n    readonly prompt: \'select\';\n    readonly options: readonly {\n        readonly id: string;\n        readonly label: string;\n    }[];\n} | {\n    readonly kind: \'withdrawn\';\n    readonly sequence: number;\n} | {\n    readonly kind: \'settled\';\n    readonly status: \'authorized\' | \'cancelled\';\n};',
+  },
+  {
+    name: 'AuthorizationGrantStatus',
+    declaration: 'export interface AuthorizationGrantStatus {\n    readonly configured: boolean;\n    readonly inFlight: boolean;\n}',
   },
   {
     name: 'AuthorizationInteraction',
@@ -9539,7 +9604,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'GenerateOptions',
-    declaration: 'export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {\n    provider: string;\n    model: string;\n    reasoningEffort?: ReasoningEffortId;\n    messages: RequestMessage[];\n    system?: string;\n    tools?: ToolSchema[];\n    toolHistory?: ToolHistory;\n    temperature?: number;\n    maxTokens?: number;\n    stop?: string[];\n    signal?: AbortSignal;\n    sessionId?: Branded<\'SessionId\'>;\n    purpose?: Purpose;\n}',
+    declaration: 'export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {\n    provider: string;\n    model: string;\n    reasoningEffort?: ReasoningEffortId;\n    speed?: ModelSpeed;\n    messages: RequestMessage[];\n    system?: string;\n    tools?: ToolSchema[];\n    toolHistory?: ToolHistory;\n    temperature?: number;\n    maxTokens?: number;\n    stop?: string[];\n    signal?: AbortSignal;\n    sessionId?: Branded<\'SessionId\'>;\n    purpose?: Purpose;\n}',
   },
   {
     name: 'GenericCallView',
@@ -10271,7 +10336,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmCallControls',
-    declaration: 'export interface LlmCallControls {\n    reasoningEffort?: ReasoningEffortId;\n    temperature?: number;\n    maxTokens?: number;\n    stop?: string[];\n}',
+    declaration: 'export interface LlmCallControls {\n    reasoningEffort?: ReasoningEffortId;\n    speed?: ModelSpeed;\n    temperature?: number;\n    maxTokens?: number;\n    stop?: string[];\n}',
   },
   {
     name: 'LlmConfigurableProvider',
@@ -10280,6 +10345,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'LlmDiscoveredModel',
     declaration: 'export interface LlmDiscoveredModel {\n    id: string;\n    name?: string;\n    contextWindow?: number;\n    maxTokens?: number;\n    inputModalities?: readonly ModelModality[];\n}',
+  },
+  {
+    name: 'LlmDispatchedRoute',
+    declaration: 'export type LlmDispatchedRoute = Readonly<Pick<LlmCallConfig, \'provider\' | \'model\' | \'speed\'>>;',
   },
   {
     name: 'LlmFailure',
@@ -10311,7 +10380,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmModelInfo',
-    declaration: 'export interface LlmModelInfo {\n    provider: string;\n    id: string;\n    name: string;\n    description?: string;\n    inputModalities?: readonly ModelModality[];\n    badge?: LlmModelBadge;\n}',
+    declaration: 'export interface LlmModelInfo {\n    provider: string;\n    id: string;\n    name: string;\n    description?: string;\n    inputModalities?: readonly ModelModality[];\n    speeds?: readonly ModelSpeed[];\n    badge?: LlmModelBadge;\n}',
   },
   {
     name: 'LlmModelReasoningInfo',
@@ -10695,7 +10764,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ModelCatalogModel',
-    declaration: 'export interface ModelCatalogModel {\n    readonly id: string;\n    readonly name: string;\n    readonly description?: string;\n    readonly reasoning?: ModelReasoning;\n    readonly badge?: LlmModelBadge;\n}',
+    declaration: 'export interface ModelCatalogModel {\n    readonly id: string;\n    readonly name: string;\n    readonly description?: string;\n    readonly reasoning?: ModelReasoning;\n    readonly speeds?: readonly ModelSpeed[];\n    readonly badge?: LlmModelBadge;\n}',
   },
   {
     name: 'ModelCatalogSelection',
@@ -10724,6 +10793,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ModelReasoningEffort',
     declaration: 'export interface ModelReasoningEffort {\n    readonly id: string;\n    readonly name: string;\n    readonly description?: string;\n}',
+  },
+  {
+    name: 'ModelSpeed',
+    declaration: 'export type ModelSpeed = \'standard\' | \'fast\' | \'ultrafast\';',
   },
   {
     name: 'ModEvents',
@@ -11659,7 +11732,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SandboxExecutionPolicy',
-    declaration: 'export interface SandboxExecutionPolicy {\n    mode: SandboxMode;\n    workspaceRoot: string;\n    additionalWritableRoots?: readonly string[];\n    sessionId?: SessionId;\n}',
+    declaration: 'export interface SandboxExecutionPolicy {\n    mode: SandboxMode;\n    workspaceRoot: string;\n    pinnedWorkspaceRoot?: string;\n    additionalWritableRoots?: readonly string[];\n    sessionId?: SessionId;\n}',
   },
   {
     name: 'SandboxMode',
@@ -12555,7 +12628,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionTitleProviderRequest',
-    declaration: 'export interface SessionTitleProviderRequest {\n    readonly session: Session;\n    readonly messages: readonly SessionTitleUserMessage[];\n    readonly route?: SessionTitleModelIdentity;\n    readonly currentTitle?: SessionTitleSnapshot;\n    readonly signal: AbortSignal;\n}',
+    declaration: 'export interface SessionTitleProviderRequest {\n    readonly session: Session;\n    readonly messages: readonly SessionTitleUserMessage[];\n    readonly route?: SessionTitleModelIdentity;\n    readonly speed?: ModelSpeed;\n    readonly currentTitle?: SessionTitleSnapshot;\n    readonly signal: AbortSignal;\n}',
   },
   {
     name: 'SessionTitleProviderResult',
@@ -12991,11 +13064,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SubagentActivationSpec',
-    declaration: 'export interface SubagentActivationSpec extends Omit<SubagentStartRequest, \'label\' | \'signal\'> {\n    readonly provider: string;\n    readonly label: string;\n    readonly name?: string;\n    readonly childId?: SessionId;\n    readonly signal: AbortSignal;\n    readonly delivery: \'parent\' | \'caller\';\n}',
+    declaration: 'export interface SubagentActivationSpec extends Omit<SubagentStartRequest, \'label\' | \'signal\'> {\n    readonly provider: string;\n    readonly label: string;\n    readonly name?: string;\n    readonly childId?: SessionId;\n    readonly modelCwd?: string;\n    readonly signal: AbortSignal;\n    readonly delivery: \'parent\' | \'caller\';\n}',
   },
   {
     name: 'SubagentCapabilities',
-    declaration: 'export interface SubagentCapabilities {\n    readonly agentOptions: boolean;\n    readonly agentPreset: boolean;\n    readonly outputSchema: boolean;\n    readonly depthLimit: boolean;\n}',
+    declaration: 'export interface SubagentCapabilities {\n    readonly agentOptions: boolean;\n    readonly agentPreset: boolean;\n    readonly outputSchema: boolean;\n    readonly depthLimit: boolean;\n    readonly cwd?: true;\n    readonly role?: true;\n}',
   },
   {
     name: 'SubagentCapacity',
@@ -13050,6 +13123,18 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface SubagentResult {\n    readonly output: readonly ContentBlock[];\n    readonly structured?: unknown;\n    readonly diagnostic?: string;\n    readonly stopReason: SubagentStopReason;\n}',
   },
   {
+    name: 'SubagentRole',
+    declaration: 'export interface SubagentRole {\n    readonly id: string;\n    readonly description: string;\n    readonly instructions: string;\n    readonly enabled: boolean;\n    readonly permission: \'inherit\' | \'read-only\';\n    readonly model?: SubagentRoleModel;\n}',
+  },
+  {
+    name: 'SubagentRoleModel',
+    declaration: 'export interface SubagentRoleModel extends AllowedModelRoute {\n    readonly reasoningEffort?: string;\n}',
+  },
+  {
+    name: 'SubagentRoleOverlay',
+    declaration: 'export interface SubagentRoleOverlay {\n    readonly instructions: string;\n    readonly permission: \'inherit\' | \'read-only\';\n}',
+  },
+  {
     name: 'SubagentRun',
     declaration: 'export interface SubagentRun {\n    readonly id: SessionId;\n    readonly result: Promise<SubagentResult>;\n    dispose(): Promise<void>;\n}',
   },
@@ -13067,7 +13152,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SubagentRuntime',
-    declaration: 'export class SubagentRuntime extends TypertRemoteService {\n    static Config;\n    static inject;\n    constructor(ctx: Context, private config: Config);\n    get maxActiveSubagents(): number;\n    resolveMaxDepth(configured?: number | \'provider-managed\'): number | undefined;\n    startActivation(spec: SubagentActivationSpec & {\n        readonly childId: SessionId;\n    }): Promise<SubagentActivation & {\n        readonly messageId: MessageId;\n    }>;\n    startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation>;\n    rootOf(caller: Agent): Agent;\n    capacityOf(caller: Agent): SubagentCapacity;\n    namesOf(agent: Agent): SubagentMemberNames;\n    async resolveName(caller: Agent, name: string, signal: AbortSignal): Promise<SessionId>;\n    async waitForTreeWork(root: Agent): Promise<boolean>;\n    async sendMessage(sender: Agent, targetId: SessionId, content: ContentBlock[], options: SubagentSendMessageOptions): Promise<MessageId>;\n    interrupt(targetSessionId: SessionId, authority: SubagentInterruptAuthority): void;\n    async selectModel(childId: SessionId, selection: Readonly<ModelSelection>, authority: SubagentInterruptAuthority, signal: AbortSignal): Promise<ModelSelection>;\n    async drainDescendants(parents: readonly Agent[]): Promise<void>;\n    listDescendants(rootSessionId: SessionId, signal?: AbortSignal): Promise<SubagentDescendantListEntry[]>;\n    @Remote({ name: \'prompt\', resources: { session: request => request.childSessionId } })\n    async prompt(request: /* …truncated — full shape in source */',
+    declaration: 'export class SubagentRuntime extends TypertRemoteService {\n    static Config;\n    static inject;\n    static isRoleModelUnavailable(error: unknown): boolean;\n    constructor(ctx: Context, private config: Config);\n    get maxActiveSubagents(): number;\n    resolveMaxDepth(configured?: number | \'provider-managed\'): number | undefined;\n    startActivation(spec: SubagentActivationSpec & {\n        readonly childId: SessionId;\n    }): Promise<SubagentActivation & {\n        readonly messageId: MessageId;\n    }>;\n    startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation>;\n    rootOf(caller: Agent): Agent;\n    capacityOf(caller: Agent): SubagentCapacity;\n    namesOf(agent: Agent): SubagentMemberNames;\n    async resolveName(caller: Agent, name: string, signal: AbortSignal): Promise<SessionId>;\n    async waitForTreeWork(root: Agent): Promise<boolean>;\n    async sendMessage(sender: Agent, targetId: SessionId, content: ContentBlock[], options: SubagentSendMessageOptions): Promise<MessageId>;\n    interrupt(targetSessionId: SessionId, authority: SubagentInterruptAuthority): void;\n    async selectModel(childId: SessionId, selection: Readonly<ModelSelection>, authority: SubagentInterruptAuthority, signal: AbortSignal): Promise<ModelSelection>;\n    async drainDescendants(parents: readonly Agent[]): Promise<void>;\n    listDescendants(rootSessionId: SessionId, signal?: AbortSignal): Promise<SubagentDescendantListEntry[]>;\n    @Remote({ name: \'prompt\', resources: { session: requ /* …truncated — full shape in source */',
   },
   {
     name: 'SubagentSelectModelReceipt',
@@ -13075,7 +13160,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SubagentSelectModelRequest',
-    declaration: 'export interface SubagentSelectModelRequest {\n    readonly childSessionId: SessionId;\n    readonly provider: string;\n    readonly model: string;\n    readonly reasoningEffort?: string;\n}',
+    declaration: 'export interface SubagentSelectModelRequest {\n    readonly childSessionId: SessionId;\n    readonly provider: string;\n    readonly model: string;\n    readonly reasoningEffort?: string;\n    readonly speed?: ModelSpeed;\n}',
   },
   {
     name: 'SubagentSendMessageOptions',
@@ -13083,7 +13168,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SubagentStartRequest',
-    declaration: 'export interface SubagentStartRequest {\n    readonly cwd?: string;\n    readonly agentPreset?: string;\n    readonly label?: string;\n    readonly prompt: ContentBlock[];\n    readonly parent: Agent;\n    readonly signal: AbortSignal;\n    readonly agentOptions?: AgentOptions;\n    readonly outputSchema?: ObjectJsonSchema;\n    readonly maxDepth?: number;\n}',
+    declaration: 'export interface SubagentStartRequest {\n    readonly cwd?: string;\n    readonly agentPreset?: string;\n    readonly role?: SubagentRoleOverlay;\n    readonly label?: string;\n    readonly prompt: ContentBlock[];\n    readonly parent: Agent;\n    readonly signal: AbortSignal;\n    readonly agentOptions?: AgentOptions;\n    readonly outputSchema?: ObjectJsonSchema;\n    readonly maxDepth?: number;\n}',
   },
   {
     name: 'SubagentStopReason',
@@ -13507,7 +13592,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ToolDefinition',
-    declaration: 'export interface ToolDefinition extends ToolSchema {\n    readonly output: ToolOutputDefinition;\n    execute(args: unknown, exec: ToolRunContext): Promise<unknown>;\n    projectContent?(exec: Readonly<ToolExecution>, result: Readonly<ToolExecutionResult>): ContentBlock[] | undefined;\n    finalizeContent?(exec: Readonly<ToolExecution>, result: Readonly<ToolExecutionResult>): ContentBlock[] | undefined;\n    timeoutMs?: number;\n    readonly guidance?: ToolGuidance;\n    readonly host?: ToolHostMode;\n    readonly origin?: ToolDefinition;\n    resolveHost?(args: unknown, exec: Readonly<ToolExecutionInput>): ToolHostTarget | undefined;\n    isConcurrencySafe?(args: unknown): boolean;\n    presentCall?(args: unknown): ToolCallView | undefined;\n    presentResult?(args: unknown, result: ToolResult): ToolResultView | undefined;\n}',
+    declaration: 'export interface ToolDefinition extends ToolSchema {\n    readonly output: ToolOutputDefinition;\n    readonly readOnly?: true;\n    execute(args: unknown, exec: ToolRunContext): Promise<unknown>;\n    projectContent?(exec: Readonly<ToolExecution>, result: Readonly<ToolExecutionResult>): ContentBlock[] | undefined;\n    finalizeContent?(exec: Readonly<ToolExecution>, result: Readonly<ToolExecutionResult>): ContentBlock[] | undefined;\n    timeoutMs?: number;\n    readonly guidance?: ToolGuidance;\n    readonly host?: ToolHostMode;\n    readonly origin?: ToolDefinition;\n    resolveHost?(args: unknown, exec: Readonly<ToolExecutionInput>): ToolHostTarget | undefined;\n    isConcurrencySafe?(args: unknown): boolean;\n    presentCall?(args: unknown): ToolCallView | undefined;\n    presentResult?(args: unknown, result: ToolResult): ToolResultView | undefined;\n}',
   },
   {
     name: 'ToolDispatchExecution',
@@ -13599,7 +13684,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ToolRegistry',
-    declaration: 'export interface ToolRegistry {\n    register(tool: ToolDefinition): () => void;\n    include(registry: Pick<ToolRegistry, \'get\' | \'getAll\'>): () => void;\n    get(name: string, scope?: ScopeKey): ToolDefinition | undefined;\n    getAll(scope?: ScopeKey): readonly ToolDefinition[];\n}',
+    declaration: 'export interface ToolRegistry {\n    admitsRegistration?(tool: ToolDefinition): boolean;\n    register(tool: ToolDefinition): () => void;\n    include(registry: Pick<ToolRegistry, \'get\' | \'getAll\'>): () => void;\n    get(name: string, scope?: ScopeKey): ToolDefinition | undefined;\n    getAll(scope?: ScopeKey): readonly ToolDefinition[];\n}',
   },
   {
     name: 'ToolRemovalBlock',
@@ -13635,7 +13720,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ToolsService',
-    declaration: 'export class ToolsService extends Service implements ToolRegistry {\n    static inject;\n    static Config;\n    constructor(ctx: Context);\n    register(tool: ToolDefinition): () => void;\n    include(registry: Pick<ToolRegistry, \'get\' | \'getAll\'>): () => void;\n    restrict(filter: ToolRestriction): () => void;\n    get(name: string, scope?: ScopeKey): ToolDefinition | undefined;\n    getAll(scope?: ScopeKey): readonly ToolDefinition[];\n    setRoot(registry: ToolRegistry): () => void;\n    setHosts(registry: ToolRegistry): () => void;\n    async execute(input: ToolBatchInput): Promise<ToolBatchResult>;\n    guard(guard: ToolGuard): () => void;\n    checkGuards(exec: ToolExecution): ToolGuardDenial | undefined;\n}',
+    declaration: 'export class ToolsService extends Service implements ToolRegistry {\n    static inject;\n    static Config;\n    constructor(ctx: Context);\n    register(tool: ToolDefinition): () => void;\n    include(registry: Pick<ToolRegistry, \'get\' | \'getAll\'>): () => void;\n    restrict(filter: ToolRestriction): () => void;\n    admitsRegistration(tool: ToolDefinition, scope?: ScopeKey): boolean;\n    get(name: string, scope?: ScopeKey): ToolDefinition | undefined;\n    getAll(scope?: ScopeKey): readonly ToolDefinition[];\n    setRoot(registry: ToolRegistry): () => void;\n    setHosts(registry: ToolRegistry): () => void;\n    async execute(input: ToolBatchInput): Promise<ToolBatchResult>;\n    guard(guard: ToolGuard): () => void;\n    checkGuards(exec: ToolExecution): ToolGuardDenial | undefined;\n}',
   },
   {
     name: 'ToolStep',

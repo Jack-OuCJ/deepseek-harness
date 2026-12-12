@@ -1255,9 +1255,7 @@
   "packages/client/ui-settings-models/src/client/ModelsSection.tsx": {
     "1f3f785dbe29b628599baa9fee2cad0898effbec0e381e281c18b8f91fb3c669": 1,
     "64ea1dc5f05f4fbe57e1aacdad0c70f45662266a79997b27a44eb6d4fc65bd3f": 1,
-    "681259ce0176aade88ad3d9d09268ce7a22f54bdebc7d29b2af687de59c5b0ae": 1,
-    "9aec543d2b5ca2aedffd211f6192cb20a082674e17930a2a3a71ceb02ee602de": 1,
-    "b09ebba57eee88928cc3ad563d5f5dd42f2826a1f4a9b7c3845d1b8ed093835e": 1
+    "681259ce0176aade88ad3d9d09268ce7a22f54bdebc7d29b2af687de59c5b0ae": 1
   },
   "packages/client/ui-settings-models/src/client/ProviderEditor.tsx": {
     "0674c44cb37003199ba33e114260176144c7924f8f54d817cdb55a5c04d0f279": 1,
@@ -1605,9 +1603,6 @@
   "packages/client/ui-workspace/src/client/rows/Rows.tsx": {
     "fde78e769f964612eb4f5e91ff3ca300c529a4fcf3f436ce3881ace325a4274e": 1
   },
-  "packages/client/ui-workspace/src/client/rows/WorkspaceBrowser.tsx": {
-    "1308b5e9551d7399937b7c61170a83b62604a3ad761f46d80fb45813dcef4780": 1
-  },
   "packages/client/ui-workspace/src/client/shortcuts.ts": {
     "63271365f9dcd17b79f852a69fc9a4d91416962466b86453d11d78cfa95a1225": 1
   },
@@ -1615,17 +1610,11 @@
     "06b567daa92a1014eaa4b76c69cf0839c8569ccade3732b4bd331118872d8614": 1,
     "aa57abdb810fed1adf2cc1710cb9985ff99cc25c3bc19b1c7b20685df0cd2f0b": 1
   },
-  "packages/client/ui-workspace/tests/tree.client.spec.ts": {
-    "80d0591af18c4448f7f4da3b5d78f923a1ec506c8b0e05878e7ba8364ff4cbd1": 2
-  },
   "packages/client/ui-workspace/tests/workspace-browser.client.spec.tsx": {
     "2c1bf0a971d20615f95d1d2c1d905121d6acbb23c3b7a459eedf27cf5ccca10f": 4
   },
   "packages/compaction/command-compact/tests/command-compact.spec.ts": {
     "a2856f2b2ef4d6c679389528c03507a114ac78147ed61ab081a162a40f66c442": 1
-  },
-  "packages/compaction/compaction-basic/src/region.ts": {
-    "734f1f5017c37f543569b4e2dab2a96d18efbf836f76169b3a80cf27c1acc910": 1
   },
   "packages/connector/cli-account/tests/service.spec.ts": {
     "e9b70a5d8cd8201cce955cc2b8759f77f705921c9d6b15d944fd555e9e609dbb": 1
@@ -2582,8 +2571,7 @@
     "cfb70072aad7ddb689ea8b2a50b2ef26c6cf1190b57208162e2626e7ec2d3fa9": 1
   },
   "packages/llm/llm/src/index.ts": {
-    "bb3d73be65867ef064602a24838217643d27683f3dc607e02c932bac19d661c7": 1,
-    "c45bed56b0b1257cc11292227725934adcbf54013916a8df034fe72dd60cf10c": 1
+    "bb3d73be65867ef064602a24838217643d27683f3dc607e02c932bac19d661c7": 1
   },
   "packages/llm/plugin-package-inventory-deepseek/src/index.ts": {
     "76b1ae71385a799fec32596431c5f00a9c0f319bfbe89268502c02d0f6419384": 1
