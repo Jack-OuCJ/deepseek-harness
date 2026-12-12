@@ -55,6 +55,7 @@ import type {
   LlmModelInfo,
   LlmProviderInfo,
   LlmResolvedModelInfo,
+  ModelSpeed,
   PreparedAdapterCall,
   ReasoningEffortId as ReasoningEffortIdType,
   ResolvedRetryPolicy,
@@ -65,6 +66,7 @@ import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attac
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
+import { codexSpeeds } from './catalog.ts'
 import { requestImageTarget, toPiContext } from './context.ts'
 import { resolveImageRequestBudget } from './image-policy.ts'
 import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
@@ -72,6 +74,12 @@ import { toStreamChunks } from './stream.ts'
 import { bindThinkingToPrefix } from './prefix-binding.ts'
 import type { PrefixDigests } from './prefix-binding.ts'
 import type { PiAiRequestHeaderContext } from './types.ts'
+
+const CODEX_SERVICE_TIERS = {
+  standard: 'default',
+  fast: 'priority',
+  ultrafast: 'ultrafast',
+} as const satisfies Record<ModelSpeed, string>
 
 /**
  * Initially active declaration added to an Anthropic request whose projected
@@ -395,12 +403,16 @@ export class PiAiAdapter extends LlmAdapter {
         if (error instanceof LlmError && error.code === 'MISSING_CREDENTIAL') return []
         throw error
       }
-      return snapshot.models.getModels(provider).map(model => ({
-        provider,
-        id: model.id,
-        name: model.name,
-        inputModalities: [...model.input],
-      }))
+      return snapshot.models.getModels(provider).map((model) => {
+        const speeds = codexSpeeds(model)
+        return {
+          provider,
+          id: model.id,
+          name: model.name,
+          inputModalities: [...model.input],
+          ...speeds === undefined ? {} : { speeds: [...speeds] },
+        }
+      })
     })
   }
 
@@ -423,6 +435,7 @@ export class PiAiAdapter extends LlmAdapter {
     const defaultLevel = profile.reasoning === undefined
       ? impliedReasoningLevel(resolvedModel)
       : describableReasoningLevel(resolvedModel, profile.reasoning)
+    const speeds = codexSpeeds(resolvedModel)
     // Only a cap the deployment configured is a request default; the
     // catalog's `maxTokens` sizes the model and stops there.
     const configuredMaxTokens = profile.configuredMaxTokens.get(model)
@@ -432,6 +445,7 @@ export class PiAiAdapter extends LlmAdapter {
       name: resolvedModel.name,
       inputModalities: [...resolvedModel.input],
       context: { contextWindow: resolvedModel.contextWindow },
+      ...speeds === undefined ? {} : { speeds: [...speeds] },
       ...configuredMaxTokens === undefined ? {} : { defaultMaxTokens: configuredMaxTokens },
       ...reasoningInfo(resolvedModel, defaultLevel),
       ...conversationUpdates(resolvedModel),
@@ -465,6 +479,8 @@ export class PiAiAdapter extends LlmAdapter {
     const profile = this.profileOf(snapshot, options.provider)
     const model = this.modelOf(snapshot, options.provider, options.model)
     const updates = conversationUpdates(model)
+    const preference = options.speed ?? 'standard'
+    const speed = codexSpeeds(model) === undefined ? undefined : preference
     // pi-ai collapses Anthropic tool updates without an initially active declaration.
     const tools = options.tools ?? []
     const needsPlaceholder = model.api === 'anthropic-messages' && updates.toolUpdate === 'in-history'
@@ -521,6 +537,15 @@ export class PiAiAdapter extends LlmAdapter {
       const events = snapshot.models.streamSimple(model, context, {
         ...profileOptions(profile, reasoning, apiKey),
         onResponse: (response) => { lastResponse = response },
+        // streamSimple forwards onPayload to both Codex transports, but not serviceTier.
+        ...speed === undefined ? {} : {
+          onPayload: (payload: unknown) => {
+            if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+              throw new LlmError('pi-ai Codex request payload must be an object', 'PI_AI_ERROR')
+            }
+            return { ...payload, service_tier: CODEX_SERVICE_TIERS[speed] }
+          },
+        },
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
         ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
         ...options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) },
