@@ -350,6 +350,17 @@ export async function revealNavigationDrawer(page: Page, locale: 'en' | 'zh' | '
 }
 
 /**
+ * Reveal the Projects header's actions on pointer layouts; touch layouts already show them.
+ * @param page - Page with the wide sidebar or drawer open.
+ * @returns The Projects header, including its action buttons.
+ */
+export async function revealSidebarProjects(page: Page): Promise<Locator> {
+  const header = page.locator('[data-sidebar-list-area] [data-sidebar-workspace-header]')
+  if (await page.evaluate(() => matchMedia('(hover: hover)').matches)) await header.hover()
+  return header
+}
+
+/**
  * Drive the hero's workspace picker through the composed directory dialog
  * until the live composer unlocks. A fresh world has no Workspace, so the boot
  * lands in the Workspace-trigger view state (startup auto-selection has nothing to
@@ -369,7 +380,7 @@ export async function revealNavigationDrawer(page: Page, locale: 'en' | 'zh' | '
 export async function connectFreshWorkspace(page: Page, root: string, name = 'workspace'): Promise<void> {
   mkdirSync(join(root, name), { recursive: true })
   await revealNavigationDrawer(page, 'en')
-  await page.getByRole('button', { name: 'Add workspace', exact: true }).click()
+  await (await revealSidebarProjects(page)).getByRole('button', { name: 'Add workspace', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Select Workspace Directory' })
   await dialog.waitFor({ timeout: 10_000 })
   await dialog.getByRole('button', { name: 'Edit path' }).click()
@@ -396,7 +407,7 @@ export async function connectFreshWorkspace(page: Page, root: string, name = 'wo
 export async function connectFreshWorkspaceZh(page: Page, root: string, name = 'workspace', modelAvailable = true): Promise<void> {
   mkdirSync(join(root, name), { recursive: true })
   await revealNavigationDrawer(page, 'zh')
-  await page.getByRole('button', { name: '添加工作区', exact: true }).click()
+  await (await revealSidebarProjects(page)).getByRole('button', { name: '添加工作区', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '选择工作区目录' })
   await dialog.waitFor({ timeout: 10_000 })
   await dialog.getByRole('button', { name: '编辑路径' }).click()

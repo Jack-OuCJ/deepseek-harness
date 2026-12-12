@@ -326,7 +326,7 @@ describe.skipIf(MODE === 'record')('web e2e: rich-text quotes', () => {
     tripwire = watchConsole(page)
     await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
     await page.waitForSelector('[class*="frame"]', { timeout: 30_000 })
-    const group = page.getByRole('treeitem', { name: /Ungrouped/ })
+    const group = page.getByRole('treeitem', { name: 'Recent', exact: true })
     await group.waitFor({ timeout: 15_000 })
     if (await group.getAttribute('aria-expanded') !== 'true') await group.click()
     await openQuoteSession(page)

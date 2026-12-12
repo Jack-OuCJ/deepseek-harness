@@ -60,7 +60,7 @@ describe.each(['MacIntel', 'Win32', 'Linux x86_64'])('web context menus on %s', 
     await page.route('https://images.example/original.gif', route => route.fulfill({ body: GIF, contentType: 'image/gif', headers: { 'access-control-allow-origin': '*' } }))
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
     await page.goto(scaffold.authenticatedUrl)
-    await page.locator('[data-row-key^="workspace:"]').filter({ hasText: 'Ungrouped' }).click()
+    await page.locator('[data-sidebar-section="recent"]').getByRole('treeitem', { name: 'Recent', exact: true }).click()
     await page.locator('[data-row-key="session:context-menu-other"]').click()
     await page.locator('[data-row-key="session:context-menu-other"]').getByText('Menu background', { exact: true }).waitFor()
     await page.locator('[data-row-key="session:context-menu-first"]').click()
@@ -431,7 +431,7 @@ describe.each(['MacIntel', 'Win32', 'Linux x86_64'])('web context menus on %s', 
       await native.evaluate((platform) => {
         document.documentElement.dataset.platform = platform === 'MacIntel' ? 'darwin' : platform === 'Win32' ? 'win32' : 'linux'
       }, platform)
-      const group = native.locator('[data-row-key^="workspace:"]').filter({ hasText: 'Ungrouped' })
+      const group = native.locator('[data-sidebar-section="recent"]').getByRole('treeitem', { name: 'Recent', exact: true })
       if (await group.getAttribute('aria-expanded') !== 'true') await group.click()
       await native.locator('[data-row-key="session:context-menu-first"]').click()
       await native.getByText('CONTEXT_MENU_READY', { exact: true }).waitFor()

@@ -42,7 +42,7 @@ beforeAll(async () => {
   for (const [page, platform] of [[first, 'MacIntel'], [second, 'Win32']] as const) {
     await page.addInitScript((value) => { Object.defineProperty(navigator, 'platform', { value }) }, platform)
     await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
-    const group = page.getByText('Ungrouped', { exact: true }).locator('xpath=ancestor::*[@role="treeitem"][1]')
+    const group = page.locator('[data-sidebar-section="recent"]').getByRole('treeitem', { name: 'Recent', exact: true })
     await group.waitFor({ timeout: 30_000 })
     if (await group.getAttribute('aria-expanded') !== 'true') await group.click()
     await page.locator(`[data-row-key="session:${sessionId}"]`).waitFor({ timeout: 10_000 })

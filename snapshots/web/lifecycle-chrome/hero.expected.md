@@ -6,9 +6,9 @@
   - button "Automation tasks"
   - button "Unpin Automation tasks from sidebar"
   - button "More"
-- text: Workspaces
-- button "Search sessions"
+- button "Search sessions": Search
 - textbox "Search session names"
+- button "Projects" [expanded]
 - button "View options"
 - button "Add workspace"
 - tree "Sessions":
