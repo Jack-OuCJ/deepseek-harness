@@ -498,6 +498,24 @@ it('keeps the macOS sidebar toggle in its top strip', () => {
   expect(shell.trackEntryClick).toHaveBeenCalledExactlyOnceWith({ menu_name: 'new_session', position: 'sidebar' })
 })
 
+it('keeps the macOS content wide through collapse and hands focus to the header', () => {
+  vi.useFakeTimers()
+  document.documentElement.dataset.platform = 'darwin'
+  const shell = mountShell({ width: 310 })
+  const scrollport = document.querySelector('[data-sidebar-scrollport]')!
+  const region = screen.getByTestId('region')
+  const opener = render(<button data-sidebar-opener>Open from header</button>).getByRole('button', { name: 'Open from header' })
+  screen.getByRole('button', { name: en['toggle.collapse'] }).focus()
+  shell.rerender({ collapsed: true, width: 0, animating: true })
+  expect(document.activeElement).toBe(opener)
+  act(() => { vi.advanceTimersByTime(600) })
+  shell.rerender({ animating: false })
+  expect(document.querySelector('[data-sidebar-scrollport]')).toBe(scrollport)
+  expect(screen.getByTestId('region')).toBe(region)
+  expect(shell.regionOwner().wide).toBe(true)
+  expect(scrollport.closest<HTMLElement>('[style*="width"]')?.style.width).toBe('310px')
+})
+
 it('wires the shell.leading controls to the shared sidebar actions', () => {
   document.documentElement.dataset.platform = 'darwin'
   const toggleSidebar = vi.fn()

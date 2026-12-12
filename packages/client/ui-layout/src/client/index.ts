@@ -129,17 +129,16 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
 // from the framework-derived shares. Conversation business state and actions arrive through
 // framework-standard hooks and each registrant's inject face, not owner props.
 
-/** Sidebar owner share: live column state from the frame's concession solve. */
+/** Sidebar owner share: frame geometry and presentation, retained during a macOS column close. */
 export interface SidebarOwnerProps {
-  /** True when closed; a drawer is hidden, while other browser columns retain a rail. */
+  /** True when the content should enter its closed presentation. */
   collapsed: boolean
-  /** Rendered sidebar width in px; a hidden drawer retains its expanded width. */
+  /** Layout width in px; a hidden drawer retains its expanded width. */
   width: number
   /** Present the retained sidebar content as an overlay drawer. */
   drawer: boolean
   /**
-   * True while the frame eases its column tracks after a collapse, expand, or fold change, and false during a
-   * resize drag or a viewport change; a sidebar that sets its own width eases it on the same curve meanwhile.
+   * Whether to ease the content width on the frame's curve. False during resize drags or viewport changes.
    */
   animating: boolean
 }

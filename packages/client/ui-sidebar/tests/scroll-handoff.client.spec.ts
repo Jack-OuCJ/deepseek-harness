@@ -243,6 +243,17 @@ describe('createScrollHandoff', () => {
       expect(viewport.scrollTop).toBeGreaterThan(0)
     })
 
+    it('uses the viewport edges for a drag in Pinned while the workspace scroller is out of view', () => {
+      const { viewport, scroller } = dragBound()
+      place(scroller, 700, 900)
+      const pinnedRow = document.createElement('div')
+      viewport.insertBefore(pinnedRow, scroller)
+      dragEvent(pinnedRow, 'dragover', { clientY: 599 })
+      tick(30)
+      expect(viewport.scrollTop).toBeGreaterThan(0)
+      expect(scroller.scrollTop).toBe(0)
+    })
+
     it('ignores an area too small for an edge band', () => {
       const { scroller } = dragBound()
       place(scroller, 700, 900)

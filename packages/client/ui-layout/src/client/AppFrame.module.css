@@ -8,11 +8,8 @@
   background: var(--dsw-alias-bg-base);
 }
 
-/* Only discrete collapse/expand and fold changes ease the tracks (the TSX holds
-   data-animating across the toggle on the deepsuite sider curve). Steady-state
-   tracks move only with the viewport, and those updates must land instantly:
-   an eased track chases the live window edge and the centre column visibly
-   rubber-bands while the user resizes the window. */
+/* Only left sidebar toggles and fold changes ease the tracks. The right panel
+   and viewport resize move the tracks in the same layout pass. */
 .frame[data-animating] {
   transition: grid-template-columns var(--ds-transition-duration-slow) var(--ds-ease-in-out);
 }
@@ -122,6 +119,8 @@
 
 :global([data-platform='darwin']) .frame:not([data-sidebar-drawer]) .sidebarCol {
   border-right: none;
+  /* The hidden wide content must not scroll the clipping column into view. */
+  overflow: clip;
 }
 
 /* The opaque fullscreen fill. Registered as a color so it transitions as the
@@ -179,11 +178,7 @@
   border-left: 0.5px solid var(--dsw-alias-border-l3);
 }
 
-/* The right track paints the base ground on the transparent frame: while the
-   track and the occupant's translateX slide ride the same curve, the grid
-   eases in layout and the transform on the compositor, so frames where they
-   diverge would otherwise show vibrancy glass between the centre's right edge
-   and the incoming panel. The occupant's opaque panel covers this at rest. */
+/* The right track paints the base ground on the transparent frame. */
 :global([data-platform='darwin']) .rightbarCol {
   background: var(--dsw-alias-bg-base);
 }
@@ -286,8 +281,7 @@
  * The right column never clips: its occupant anchors a fixed-width panel to the
  * column's right edge (the frame's edge, which never moves) and lets the track
  * decide whether the centre makes room. With no track the panel hangs over the
- * centre from a zero-width column, and while the track animates the panel stays
- * where it is. The occupant draws its own left border.
+ * centre from a zero-width column. The occupant draws its own left border.
  */
 .rightbarCol {
   grid-column: 3;
