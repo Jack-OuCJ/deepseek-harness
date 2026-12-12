@@ -10,7 +10,7 @@ export const inject = ['tools', 'systemPrompt', 'llm']
 /**
  * Rebuild the latest section version when compaction follows a model switch.
  * @param {import('@deepseek-ai/cordis').Context} ctx - composition context.
- * @param {{ switchAfterCalls?: number }} [config] - completed bash calls before the switch; two when omitted.
+ * @param {{ switchAfterCalls?: number; speed?: import('@deepseek-ai/dsh-llm').ModelSpeed }} [config] - switch timing and optional speed preference.
  */
 export function apply(ctx, config) {
   const switchAfterCalls = config?.switchAfterCalls ?? 2
@@ -30,7 +30,8 @@ export function apply(ctx, config) {
       completedCalls++
       if (completedCalls === switchAfterCalls) {
         if (exec.agent === undefined) throw new Error('model-switch compaction requires a calling Agent')
-        exec.agent.model.select({ provider: 'deepseek-official', model: 'deepseek-v4-pro' })
+        const speed = config?.speed
+        exec.agent.model.select({ provider: 'deepseek-official', model: 'deepseek-v4-pro', ...speed === undefined ? {} : { speed } })
       }
     }
     return result

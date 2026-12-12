@@ -1,0 +1,3 @@
+- insert:
+    - id: subagent-spawn-settlement-order
+      name: '../subagent-spawn-in-process/settlement-order.mjs'

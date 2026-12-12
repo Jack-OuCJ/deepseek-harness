@@ -703,6 +703,14 @@
             "type": "string",
             "description": "The complete, self-contained task for the subagent. It does not share this conversation's context, so include everything it needs."
           },
+          "cwd": {
+            "type": "string",
+            "description": "The child’s initial working directory. Use an existing directory, absolute or relative to the current working directory. Omit to inherit the current working directory. Without Full access, select the current directory or one inside it."
+          },
+          "role": {
+            "type": "string",
+            "description": "Prefer a configured role that fits the task. Use its role id without provider, model, reasoning_effort, or agent_preset. Omit if no role fits."
+          },
           "provider": {
             "type": "string",
             "description": "LLM provider id for the subagent. Set it with `model` only when the task requires a specific model. Use a provider id listed by `list_subagent_models`."

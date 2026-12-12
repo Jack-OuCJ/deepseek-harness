@@ -32,6 +32,7 @@
               - id: deepseek-v4-flash
                 contextWindow: 100000
                 defaultMaxTokens: 1000
+                speeds: [standard, fast, ultrafast]
               - id: deepseek-v4-pro
                 contextWindow: 8792
                 defaultMaxTokens: 1000
@@ -39,6 +40,8 @@
       name: '../../../packages/test-support/session-snapshot/tests/fixtures/compaction-working-directory.ts'
     - id: model-switch-compaction-driver
       name: './driver.mjs'
+      config:
+        speed: ultrafast
 
 # Fixed-budget compaction scenario: keep the recorded tool set, whose token counts the thresholds were tuned to.
 - id: tool-fs

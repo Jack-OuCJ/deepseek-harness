@@ -307,7 +307,7 @@ async function writeSessionFixtures(
   const fresh = actualLogs.map((log, index) => {
     const stable = tokenizeSessionFixtureCwd(mode === 'refresh'
       ? stabilizeRefreshLog(log.content, prior[index] as string, replacements, ctx)
-      : log.content)
+      : log.content, ctx.cwd)
     return scrubSessionSnapshot(prepareSessionSnapshotFixtureForComparison(stable))
   })
   const output = redactSessionSnapshotIds(stabilizeFixtureMessageIds(fresh, prior))
@@ -1702,6 +1702,16 @@ describe('headless recorded-session snapshots', () => {
                   && event.data.source.kind === 'subagent-settled' && event.data.source.senderSessionId === leaf.header.id)
                 expect(notices).toEqual([])
               }
+            }
+            if (scenario.name === 'subagent-project-directory') {
+              expect(actualLogs).toHaveLength(2)
+              const [parent, child] = actualLogs
+              expect(child!.header.cwd).toBe(join(await realpath(cwd), 'project'))
+              expect(parent!.content).toContain('PARENT_PROJECT_RULE')
+              expect(parent!.content).not.toMatch(/CHILD_PROJECT_RULE|CHILD_PROJECT_SKILL/)
+              expect(child!.content).toContain('CHILD_PROJECT_RULE')
+              expect(child!.content).toContain('CHILD_PROJECT_SKILL')
+              expect(child!.content).not.toContain('PARENT_PROJECT_RULE')
             }
             if (scenario.name === 'team-tree-messages') verifyTeamTreeMessage(actualLogs)
             if (scenario.name === 'team-task-inbox') verifyTeamTaskInbox(actualLogs)
