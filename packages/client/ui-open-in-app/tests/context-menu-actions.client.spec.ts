@@ -454,3 +454,36 @@ it('opens the captured Workspace through the directory app catalog and reports l
   h.directories.apps.set([])
   expect((await h.resolve(target)).source.getSnapshot()[0]?.disabled).toBe(true)
 })
+
+it('opens the clicked Workspace in VS Code without changing the preferred app', async () => {
+  const h = await boot()
+  const path = '/another project/代码'
+  const target: ContextMenuTarget = { kind: 'workspace', value: { workspaceId: 'other' as never, path, displayTitle: 'Other' } }
+  h.directories.choose('finder')
+  const available = await h.resolve(target)
+  const actionId = 'open-in-app.workspace/vscode'
+  const vscode = (menu: typeof available) => menu.source.getSnapshot().find(action => action.id === actionId)
+  expect(vscode(available)).toMatchObject({ label: 'open.title', disabled: false })
+  const pending = Promise.withResolvers<Response>()
+  h.directoryFetch.mockReturnValueOnce(pending.promise)
+  available.select(actionId)
+  const reopened = await h.resolve(target)
+  try {
+    expect(vscode(reopened)?.disabled).toBe(true)
+    expect(h.directoryFetch).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ body: JSON.stringify({ app: 'vscode', path }) }))
+  } finally {
+    pending.resolve(new Response())
+  }
+  await vi.waitFor(() => { expect(h.report).toHaveBeenLastCalledWith({ kind: 'opened' }) })
+  expect(vscode(reopened)?.disabled).toBe(false)
+  reopened.dispose()
+  expect(h.directories.choice.getSnapshot()).toBe('finder')
+
+  h.directoryFetch.mockResolvedValueOnce(new Response('', { status: 500 }))
+  await h.choose(target, actionId)
+  await vi.waitFor(() => { expect(h.report).toHaveBeenLastCalledWith({ kind: 'failed', failure: 'openError' }) })
+
+  h.directories.apps.set(['finder', 'vscodeinsiders'])
+  const unavailable = await h.resolve(target)
+  expect(unavailable.source.getSnapshot().map(item => item.id)).toEqual(['open-in-app.workspace/reveal'])
+})
