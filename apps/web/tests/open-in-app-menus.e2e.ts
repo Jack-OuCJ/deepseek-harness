@@ -26,7 +26,7 @@ const devices = [
 /** Choose the recorded Session through the real sidebar before testing viewport changes. */
 async function openSeed(page: Page, url: string): Promise<void> {
   await page.goto(url)
-  const group = page.locator('[data-row-key^="workspace:"]').filter({ hasText: 'Ungrouped' })
+  const group = page.locator('[data-sidebar-section="recent"]').getByRole('treeitem', { name: 'Recent', exact: true })
   await group.click()
   await page.locator(`[data-row-key="session:${FIRST}"]`).click()
   await page.getByText('DONE', { exact: true }).waitFor()

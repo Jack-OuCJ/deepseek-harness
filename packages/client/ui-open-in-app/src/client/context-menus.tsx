@@ -10,6 +10,7 @@ import type {} from '@deepseek-ai/dsh-api-workspace-files/remote'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-browser/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { NativeFileApplication } from '@deepseek-ai/dsh-api-remotes/client'
+import { OPEN_IN_APP_ICON_PREFIX_ROUTE } from '@deepseek-ai/dsh-host-open-in-app/shared'
 import type { OpenInAppController } from './controller.ts'
 import { selectSessionDirectory } from '@deepseek-ai/dsh-api-session-controller/client/directories'
 import { fileAddressFor, resolveWorkspacePath } from '@deepseek-ai/dsh-util-workspace-path'
@@ -76,19 +77,33 @@ export function registerContextMenus(
       return undefined
     }
   }
+  const workspaceActions = (path: string): MenuAction[] => {
+    const apps = directories.apps.getSnapshot() ?? []
+    const busy = directories.operation.getSnapshot().phase === 'busy'
+    const manager = apps.find(id => ['finder', 'explorer', 'filemanager'].includes(id))
+    const actions: MenuAction[] = [{
+      id: 'reveal', icon: { key: 'open-in-app.reveal' }, label: fileManager(), disabled: busy || manager === undefined,
+      failureLabel: t('path.revealError'),
+      ...manager === undefined ? {} : { run: async () => {
+        const outcome = await directories.launch(manager, path)
+        report(outcome.kind === 'failed' ? { kind: 'failed', failure: 'revealError' } : outcome)
+      } },
+    }]
+    if (apps.includes('vscode')) actions.push({
+      id: 'vscode', icon: { key: 'open-in-app.application', src: `${OPEN_IN_APP_ICON_PREFIX_ROUTE}/vscode` },
+      label: t('open.title', { app: t('app.vscode') }), disabled: busy,
+      failureLabel: t('path.openError'),
+      run: async () => { report(await directories.launch('vscode', path)) },
+    })
+    return actions
+  }
   ctx.effect(() => ctx.contextMenus.register({
     id: 'open-in-app.workspace', target: 'workspace', order: 200,
-    resolve: async ({ path }, signal) => {
-      await directories.load()
+    observe: () => [directories.operation],
+    resolve: ({ path }, signal) => directories.apps.getSnapshot() !== null ? workspaceActions(path) : directories.load().then(() => {
       signal.throwIfAborted()
-      const manager = directories.apps.getSnapshot()?.find(id => ['finder', 'explorer', 'filemanager'].includes(id))
-      return [{ id: 'reveal', icon: { key: 'open-in-app.reveal' }, label: fileManager(), disabled: manager === undefined,
-        failureLabel: t('path.revealError'),
-        ...manager === undefined ? {} : { run: async () => {
-          const outcome = await directories.launch(manager, path)
-          report(outcome.kind === 'failed' ? { kind: 'failed', failure: 'revealError' } : outcome)
-        } } }]
-    },
+      return workspaceActions(path)
+    }),
   }), 'open-in-app: Workspace context menu')
   ctx.effect(() => ctx.contextMenus.register({
     id: 'open-in-app.directory', target: 'directory', order: 100,
