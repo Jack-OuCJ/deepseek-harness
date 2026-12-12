@@ -33,7 +33,7 @@ export const Config: z<Config> = z.object({
  * The spawn provider. Supports every start-time capability: `depthLimit` (it
  * constructs the child, so it can enforce a recursion cap), `outputSchema`
  * (the scoped structured runtime), `agentOptions` (merged over the parent
- * route). The selected preset owns persona and tool composition.
+ * route), and model-selected `cwd`. The selected preset owns persona and tool composition.
  */
 class SpawnInProcessProvider implements SubagentProvider {
   readonly capabilities: SubagentCapabilities = {
@@ -41,6 +41,7 @@ class SpawnInProcessProvider implements SubagentProvider {
     agentPreset: true,
     outputSchema: true,
     depthLimit: true,
+    cwd: true,
     role: true,
   }
   // Context contract: a spawned child starts fresh — it never sees the parent conversation.

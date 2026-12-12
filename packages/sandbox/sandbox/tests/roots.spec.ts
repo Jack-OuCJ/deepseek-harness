@@ -36,6 +36,27 @@ describe('workspaceWritableRoots', () => {
     expect(workspaceWritableRoots({ mode: 'workspace-write', workspaceRoot: ws })).toEqual([realpathSync.native(ws)])
   })
 
+  it('rejects a pinned root unless it is an existing directory at its authorized spelling', () => {
+    const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-pinned-roots-')))
+    roots.push(base)
+    const ws = join(base, 'workspace')
+    const outside = join(base, 'outside')
+    mkdirSync(outside)
+    const policy = { mode: 'workspace-write' as const, workspaceRoot: ws, pinnedWorkspaceRoot: ws }
+    expect(() => workspaceWritableRoots(policy)).toThrow('cannot read the directory')
+    writeFileSync(ws, 'not a directory')
+    expect(() => workspaceWritableRoots(policy)).toThrow('expected an existing directory')
+    rmSync(ws)
+    mkdirSync(ws)
+    expect(workspaceWritableRoots(policy)).toEqual([ws])
+    expect(() => workspaceWritableRoots({ ...policy, workspaceRoot: outside })).toThrow('expected the authorized path')
+    rmSync(ws, { recursive: true })
+    symlinkSync(outside, ws, 'junction')
+    expect(() => workspaceWritableRoots(policy)).toThrow('restore the workspace directory at its authorized path')
+    expect(workspaceWritableRoots({ ...policy, mode: 'read-only' })).toEqual([])
+    expect(workspaceWritableRoots({ mode: 'workspace-write', workspaceRoot: ws })).toEqual([outside])
+  })
+
   it('workspace-write deduplicates physical extra directories and rejects symlink aliases', () => {
     const ws = mkdtempSync(join(tmpdir(), 'dsh-ws-'))
     const extra = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-extra-')))

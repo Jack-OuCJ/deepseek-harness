@@ -32,17 +32,22 @@ export class SandboxInvalidRootError extends HarnessError {
   }
 }
 
-/** Resolve existing directories, rejecting aliases that differ under the host's path comparison. */
-function additionalRoot(path: string): string {
+function existingDirectory(path: string, subject: string): string {
   let physical: string
   let directory: boolean
   try {
     physical = realpathSync.native(path)
     directory = statSync(physical).isDirectory()
   } catch (error) {
-    throw new SandboxInvalidRootError(path, `cannot read the directory: ${String(error)}`)
+    throw new SandboxInvalidRootError(path, `cannot read the directory: ${String(error)}`, subject)
   }
-  if (!directory) throw new SandboxInvalidRootError(path, 'expected an existing directory')
+  if (!directory) throw new SandboxInvalidRootError(path, 'expected an existing directory', subject)
+  return physical
+}
+
+/** Resolve an extra directory, rejecting aliases under the host's path comparison. */
+function additionalRoot(path: string): string {
+  const physical = existingDirectory(path, 'additional writable directory')
   if (relative(path, physical) !== '') {
     throw new SandboxInvalidRootError(path, `use the physical directory path ${JSON.stringify(physical)}; symlinked grants are not supported`)
   }
@@ -73,6 +78,27 @@ export function canonicalPath(path: string): string {
 }
 
 /**
+ * Resolve the workspace root on the enforcing host. Under `workspace-write`, a
+ * pin must still name the same physical directory path; it cannot redirect a
+ * write grant through a newly introduced alias.
+ * @param policy - the execution policy carrying the workspace root and optional pin.
+ * @returns the verified pinned root, or the normally canonicalized workspace root without an applicable pin.
+ * @throws {SandboxInvalidRootError} A pinned root differs from the workspace root, is unavailable, or no longer resolves to itself.
+ */
+export function resolveWorkspaceRoot(policy: SandboxExecutionPolicy): string {
+  const { mode, workspaceRoot, pinnedWorkspaceRoot } = policy
+  if (mode !== 'workspace-write' || pinnedWorkspaceRoot === undefined) return canonicalPath(workspaceRoot)
+  const subject = 'pinned sandbox workspace root'
+  if (workspaceRoot !== pinnedWorkspaceRoot) {
+    throw new SandboxInvalidRootError(workspaceRoot, `expected the authorized path ${JSON.stringify(pinnedWorkspaceRoot)}`, subject)
+  }
+  if (existingDirectory(pinnedWorkspaceRoot, subject) !== pinnedWorkspaceRoot) {
+    throw new SandboxInvalidRootError(pinnedWorkspaceRoot, 'restore the workspace directory at its authorized path; symlinked roots are not supported', subject)
+  }
+  return pinnedWorkspaceRoot
+}
+
+/**
  * The workspace-owned writable roots — the policy's workspace root plus its
  * explicit extra directories, as a canonical, deduplicated allow-list. Both
  * the workspace and every extra root are included by the filesystem fence and
@@ -82,12 +108,12 @@ export function canonicalPath(path: string): string {
  * grants).
  * @param policy - the file-effect policy to derive the allow-list from.
  * @returns the canonical workspace-owned roots; empty under `read-only`.
- * @throws {SandboxInvalidRootError} An extra root cannot be inspected, is not a directory, or uses a symlink.
+ * @throws {SandboxInvalidRootError} A pinned workspace root or extra root cannot be inspected, is not a directory, or uses a symlink.
  */
 export function workspaceWritableRoots(policy: SandboxExecutionPolicy): string[] {
   if (policy.mode !== 'workspace-write') return []
   const additional = (policy.additionalWritableRoots ?? []).map(additionalRoot)
-  return [...new Set([canonicalPath(policy.workspaceRoot), ...additional])]
+  return [...new Set([resolveWorkspaceRoot(policy), ...additional])]
 }
 
 /**

@@ -25,7 +25,11 @@ Use `dsh-subagent` to delegate work through named providers and collect managed 
 <a id="use-this-package"></a>
 ## Use this package
 
-Each start accepts an optional Host-chosen `cwd`; a relative path resolves against the parent's current directory, and omission starts the child in that directory. The child keeps its parent's origin metadata and enters its starting directory through `ctx.workingDirectory.set`. A child-owned directory value follows any inherited history, survives continuation and restart, and is independent of later parent changes.
+Each start accepts an optional trusted Host `cwd`. A relative path resolves against the parent's current directory; omission starts the child there. Local children retain the parent's original project and persist their own working directory across continuation and restart.
+
+For fresh local spawn, `modelCwd` accepts a model-chosen path instead of Host `cwd`. The manager resolves an existing canonical directory within the parent's active workspace. Full access can select a directory outside that workspace; Auto cannot. The selected directory becomes the child's original project before Agent publication and supplies its first request and later cold resumes. The selection does not change the parent's directory or broaden the child's delegated permissions.
+
+An invalid or unavailable requested directory rejects startup; the manager does not substitute the parent's directory. An external directory without Full access returns `CWD_OUTSIDE_WORKSPACE`; choose the current directory or a descendant.
 
 This package is the contract every delegation setup shares. You enable it by mounting the service together with one or more provider backends and the model-facing delegation tool; from then on, an agent can delegate work and the service routes each request to the named provider.
 

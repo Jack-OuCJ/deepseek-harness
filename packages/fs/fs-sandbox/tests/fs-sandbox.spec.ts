@@ -8,9 +8,9 @@
  * denied write leaves no file on disk.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync, realpathSync, rmdirSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -156,6 +156,44 @@ describe('workspace-write containment', () => {
     await expect(fs.writeText(await target(join(outside, 'escape.txt')), 'denied', undefined, undefined, policy))
       .rejects.toMatchObject({ code: 'SANDBOX_INVALID_ROOT' })
     expect(existsSync(join(outside, 'escape.txt'))).toBe(false)
+  })
+
+  it('rejects workspace writes after the pinned root is replaced', async () => {
+    const session = Session.create(brandString<SessionId>('pinned-write'))
+    ctx.sandboxPolicy.pinWorkspaceRoot(session, workspace)
+    const path = join(workspace, 'file.txt')
+    const resolved = await target(path)
+    const policy = ctx.sandboxPolicy.resolve({ session })
+    await fs.writeText(resolved, 'inside', undefined, undefined, policy)
+    expect(await readFile(path, 'utf8')).toBe('inside')
+    await rm(workspace, { recursive: true })
+    await symlink(outside, workspace, 'junction')
+    await expect(fs.writeText(resolved, 'denied', undefined, undefined, policy))
+      .rejects.toMatchObject({ code: 'SANDBOX_INVALID_ROOT' })
+    expect(existsSync(join(outside, 'file.txt'))).toBe(false)
+  })
+
+  it('does not adopt a replacement root identity after deriving writable roots', async () => {
+    const policy = { mode: 'workspace-write' as const, workspaceRoot: workspace, pinnedWorkspaceRoot: workspace }
+    const path = join(outside, 'file.txt')
+    const resolved = await target(path)
+    const native = realpathSync.native
+    let swapped = false
+    const resolveRoot = vi.spyOn(realpathSync, 'native').mockImplementation((root) => {
+      // The temp grant is derived after the pin is checked but before containment.
+      if (root === '/tmp' && !swapped) {
+        rmdirSync(workspace)
+        symlinkSync(outside, workspace, 'junction')
+        swapped = true
+      }
+      return native(root)
+    })
+    try {
+      await expect(fs.writeText(resolved, 'denied', undefined, undefined, policy))
+        .rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+      expect(native(workspace)).toBe(outside)
+      expect(existsSync(path)).toBe(false)
+    } finally { resolveRoot.mockRestore() }
   })
 
   it('a write under the workspace lands', async () => {

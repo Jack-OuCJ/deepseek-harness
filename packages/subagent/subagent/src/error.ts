@@ -45,8 +45,10 @@ export type SubagentErrorCode =
   | 'DEPTH_EXCEEDED'
   /** A runtime delegation depth is not a non-negative safe integer. */
   | 'INVALID_DEPTH'
-  /** An out-of-process child's working directory is relative or not enterable. */
+  /** The requested child directory is invalid or not enterable. */
   | 'INVALID_CWD'
+  /** The requested directory is outside the parent's active workspace. */
+  | 'CWD_OUTSIDE_WORKSPACE'
   /** A local child cannot start because the working-directory service is absent. */
   | 'WORKING_DIRECTORY_UNAVAILABLE'
   /** The caller is not the exact live agent, or does not own the target in its subagent tree. */

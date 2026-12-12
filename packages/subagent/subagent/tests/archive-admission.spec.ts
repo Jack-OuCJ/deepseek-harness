@@ -148,7 +148,7 @@ describe('Subagent archive admission: reporting', () => {
     expect(await ask(ctx, parent.id)).toEqual([{ kind: 'subagent', items: [{ id: child.id }] }])
     // Decoded persisted payloads may carry an unsupported descriptor version.
     const futureDescriptor = JSON.parse(JSON.stringify({
-      version: 5, mode: 'continuable', provider: 'fork', label: 'unknown',
+      version: 999, mode: 'continuable', provider: 'fork', label: 'unknown',
     })) as SubagentDescriptorData
     child.append('subagent/descriptor', futureDescriptor)
     expect(await ask(ctx, parent.id)).toEqual([{ kind: 'subagent', items: [{ id: child.id }] }])

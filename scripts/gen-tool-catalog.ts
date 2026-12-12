@@ -159,10 +159,13 @@ function unavailableCatalogPersistence(): never {
  * mount under their shipped defaults (tool-subagent's default numeric maxDepth
  * requires `depthLimit`).
  */
-function registerCatalogSubagentProvider(ctx: Context, name: string, roles = false): void {
+function registerCatalogSubagentProvider(ctx: Context, name: string, freshSpawn = false): void {
   const provider: SubagentProvider = {
     name,
-    capabilities: { agentOptions: true, agentPreset: true, outputSchema: true, depthLimit: true, ...roles ? { role: true } : {} },
+    capabilities: {
+      agentOptions: true, agentPreset: true, outputSchema: true, depthLimit: true,
+      ...freshSpawn ? { role: true, cwd: true } : {},
+    },
     inheritsParentContext: false,
     start: () => Promise.reject(new Error('tool-catalog provider cannot start a child')),
     // Declared so consumers configured for continuable background mode mount.

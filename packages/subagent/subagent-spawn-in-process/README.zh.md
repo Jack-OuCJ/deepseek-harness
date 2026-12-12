@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`dsh-subagent-spawn-in-process` 是一个进程内 subagent 后端：它在当前进程中运行每个委派任务，子 agent（智能体）是一个全新子 `Agent`，复用宿主的 agent 工厂及 LLM（大语言模型）/工具服务。子 agent 以空对话开始，因此任务提示词必须自足；除非 `agentOptions` 覆盖，否则它继承父 agent 的工作目录、会话谱系、提供方、模型、推理强度与输出 token 上限。委派工具或 API 调用以 `spawn` 提供方名称找到它。需要成本最低的委派传输时选择它；需要子 agent 建立在父级已完成对话轮次之上时，请选择 fork 后端。
+通过 `spawn` 提供方，将任务委派给同一进程内新建的子 agent（智能体）。任务提示词应包含执行所需的上下文，因为子 agent 不会收到父级对话。调用方未指定目录时，子 agent 从父级的当前目录启动。如果子 agent 需要父级已完成的轮次，请使用 fork 后端。
 
 ## 目录
 
@@ -29,7 +29,7 @@ kind: "package-reference"
 
 ### 何时选择
 
-当子 agent 不需要父级对话、且可以接受在本进程内运行时，选择 spawn 后端。当子 agent 必须建立在已完成父级轮次之上时——fork 后端会提供这些历史——或必须在本进程之外运行时（进程外后端提供此能力），请避免使用它。由于子 agent 默认继承父级的工作目录与 LLM 选择，自足的提示词会按原样生效。
+子 agent 不需要父级对话且可以在同一进程运行时，选择 spawn。如果需要用父级已完成的轮次初始化子 agent，选择 fork。如果子 agent 必须在本进程外运行，选择进程外后端。
 
 ### 最小配置
 
@@ -54,6 +54,8 @@ kind: "package-reference"
 一次工具调用创建后台子 agent 并立即返回其名称。子级在自己的会话中工作，父级通过完成通知收到其最终答案。子级也可以通过 `send_message` 发送消息。被拒绝的启动不会留下已发布的子 agent；工作流等程序调用方可以直接等待 activation 的结果。
 
 显式 `agentPreset` 独立选择当前注册的 preset；省略时加入父方的活跃代际。只有 spawn 支持此选择。persona 与工具放在 [preset 定义](../../preset/agent-preset-registry/README.zh.md)中。冷恢复遵守共享的[子级组装规则](../subagent/README.zh.md#restoring-child-composition)。
+
+向使用 spawn 后端的委派工具传入 `cwd`，可选择子级的项目目录。父级目录不变。路径无效或不获准时，启动失败。参见[目录选择规则](../subagent/README.zh.md#use-this-package)。
 
 -----
 
@@ -81,7 +83,7 @@ kind: "package-reference"
 
 ### 所有权与作用域
 
-子级在继承或独立选择的 preset 之下拥有自身注册作用域，不导入父方的 Agent 局部工具限制。后端在其他启动时能力之外声明 `agentPreset` 和 `agentOptions`，由 subagent manager 在创建子级时应用。
+子级保留父级的会话谱系。子级在继承或独立选择的 preset 之下拥有自己的注册作用域，不继承父级 Agent 局部的工具限制。后端声明 `cwd` 能力，管理器可以在发布子级前接受模型选定的项目。
 
 </details>
 
@@ -106,7 +108,7 @@ kind: "package-reference"
 
 #### 模型看到什么
 
-全新子 agent 在新空对话中接收唯一一条用户消息，即来自父 agent 的任务：`Agent <parent name> sent a message: ` 后接逐字任务内容。默认使用父级提供方、模型、推理强度、输出 token 上限与工作目录。继承或选定的 preset 提供工具和提示词片段。不包含任何父级对话消息。
+新建的子 agent 在空对话中接收任务作为唯一的用户消息：`Agent <parent name> sent a message: ` 后接任务原文。默认使用父级的工作目录、提供方、模型、推理强度与输出 token 上限。`agentOptions` 可以覆盖模型设置。如果调用方选择了项目目录，子级从首次请求起使用该目录。继承或选定的 preset 提供工具和提示词片段。
 
 #### Token 影响
 
@@ -137,7 +139,7 @@ kind: "package-reference"
 
 这些限制说明何时选择该后端是错误的；它们是当前包约束。
 
-- **全新表示不含父级 transcript（文本记录）**——子 agent 继承 cwd、谱系、提供方、模型、推理强度及输出 token 上限，但不继承父级的任何对话；需要已完成轮次上下文时，请使用 fork 后端。
+- **不包含父级 transcript（文本记录）。** 如果子级需要父级已完成的轮次，请使用 fork 后端。
 
 <a id="dev-note"></a>
 ### 开发备注
