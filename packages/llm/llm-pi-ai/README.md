@@ -272,7 +272,7 @@ Later system messages supplied to the adapter stay out of the initial prompt, pr
 
 #### What the model sees
 
-pi-ai events become harness reasoning, text, tool-call, usage, and finish chunks. The adapter passes parsed tool arguments to the harness as raw JSON strings. If pi-ai reports invalid completed arguments, the attempt fails with `INVALID_TOOL_ARGUMENTS` before tool dispatch and publishes no successful replay state. The default normal retry policy retries this code; an explicit `retryableCodes` list still controls recovery.
+pi-ai events become harness reasoning, text, tool-call, usage, and finish chunks. The adapter passes parsed tool arguments to the harness as raw JSON strings. If pi-ai reports invalid completed arguments, the attempt fails with `INVALID_TOOL_ARGUMENTS` before tool dispatch and publishes no successful replay state. The adapter classifies a bare `WebSocket error` as `TRANSPORT` only when pi-ai reports a transport failure after streaming began. By default, the agent retries both failures within the same step, retaining prior tool results without dispatching calls from the failed attempt. An explicit `retryableCodes` list controls which failures the normal policy retries.
 
 #### Token effect
 

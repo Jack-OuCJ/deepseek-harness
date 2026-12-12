@@ -272,7 +272,7 @@ Anthropic 可以将每个已签名 thinking 块绑定到生成它时的请求前
 
 #### 模型看到什么
 
-pi-ai 事件变成 harness 的推理、文本、工具调用、用量与 finish 分片。适配器把解析后的工具参数以原始 JSON 字符串传给 harness。如果 pi-ai 报告已完成调用的参数无效，本次尝试会在分派工具前以 `INVALID_TOOL_ARGUMENTS` 失败，且不发布成功的回放状态。默认的普通重试策略会重试此错误码；显式的 `retryableCodes` 列表仍然控制恢复。
+pi-ai 事件变成 harness 的推理、文本、工具调用、用量与 finish 分片。适配器把解析后的工具参数以原始 JSON 字符串传给 harness。如果 pi-ai 报告已完成调用的参数无效，本次尝试会在分派工具前以 `INVALID_TOOL_ARGUMENTS` 失败，且不发布成功的回放状态。当错误消息只有 `WebSocket error` 时，只有 pi-ai 确认流式响应开始后发生传输故障，适配器才将其归为 `TRANSPORT`。默认情况下，Agent 在同一步内重试这两种错误，保留之前的工具结果，不执行失败尝试中的工具调用。显式配置 `retryableCodes` 时，普通重试策略只重试列表中的错误。
 
 #### Token 影响
 

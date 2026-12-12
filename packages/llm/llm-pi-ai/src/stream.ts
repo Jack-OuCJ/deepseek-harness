@@ -83,7 +83,8 @@ function classifyPiAiError(message: string): BuiltinLlmFailureCode {
  *   `contextWindow`, and zero-output `length` usage that fills the window map
  *   to `CONTEXT_WINDOW_EXCEEDED`; a `stop` with no content blocks maps to an
  *   `EMPTY_RESPONSE` error, while terminal `pending` and `deferred` states map
- *   to non-retryable `PI_AI_ERROR` failures.
+ *   to non-retryable `PI_AI_ERROR` failures. A bare `WebSocket error` maps to
+ *   `TRANSPORT` only with a mid-stream transport diagnostic.
  */
 export function mapStopReason(message: AssistantMessage, contextWindow?: number): FinishReason {
   const piAiOverflow = isContextOverflow(message, contextWindow)
@@ -130,7 +131,12 @@ export function mapStopReason(message: AssistantMessage, contextWindow?: number)
     }
     case 'error': {
       const text = message.errorMessage ?? 'pi-ai stream error'
-      return { kind: 'error', failure: { message: text, code: classifyPiAiError(text) } }
+      // A pre-stream socket failure can fall back to SSE. Its diagnostic must
+      // not turn a subsequent API rejection with the same text into a retry.
+      const interrupted = text === 'WebSocket error' && message.diagnostics?.some(diagnostic =>
+        diagnostic.type === 'provider_transport_failure' && diagnostic.details?.phase === 'after_message_stream_start',
+      )
+      return { kind: 'error', failure: { message: text, code: interrupted ? 'TRANSPORT' : classifyPiAiError(text) } }
     }
   }
 }
