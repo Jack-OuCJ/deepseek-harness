@@ -21,7 +21,7 @@ import clsx from 'clsx'
 import { WorkspaceDialogs } from './WorkspaceDialogs.tsx'
 import {
   AnimatedRows, HoverCardGroup, IconArchiveCheckOutlineRegular, IconArchiveOffOutlineRegular, IconArchiveOutlineRegular,
-  IconChevronsUpDownOutlineRegular, IconClockOutlineRegular, IconCloseFillRegular,
+  IconChevronRightOutlineRegular, IconChevronsUpDownOutlineRegular, IconClockOutlineRegular, IconCloseFillRegular,
   IconFlatListOutlineRegular, IconFolderCloseRegular, IconProjectAddOutlineRegular,
   IconQueueOutlineRegular, IconSearchOutlineRegular, IconSlidersTwoOutlineRegular,
   IconWorkspaceTreeOutlineRegular, Menu, Tooltip,
@@ -37,10 +37,13 @@ import type { WorkspaceBrowserProps } from '../contract/slots.ts'
 import type { ArchivedFilter, GroupNode, SessionNode, SessionOrderBy, SessionRowState } from '../tree.ts'
 import {
   currentRowSessionId, deriveFlat, deriveGroups, deriveSearchResults, orderByRecency, sessionSearchIndex, owningGroupKey,
-  owningParentFolder, pinCurrentBlank, pinnedSectionMembers, reconcileManualOrder, sessionMemberIds, UNGROUPED_KEY,
+  pinCurrentBlank, pinnedSectionMembers, reconcileManualOrder, sessionMemberIds, UNGROUPED_KEY,
 } from '../tree.ts'
 import { ProjectRowItem, SearchResultItem, SessionNodeItem } from './Rows.tsx'
-import { FLAT_SESSION_ORDER_KEY, type SessionGroupBy } from '../stores.ts'
+import { FLAT_SESSION_ORDER_KEY, SIDEBAR_SECTIONS, type SessionGroupBy, type SidebarSection } from '../stores.ts'
+import { taskDayLabel, todayKey } from '../task-days.ts'
+import { useSectionDrag } from './section-drag.ts'
+import { sectionGroups, useCalendarDay, workspaceTrees } from './sections.ts'
 import { WorkspacePickFlow } from '../WorkspacePicker.tsx'
 import css from './WorkspaceBrowser.module.css'
 
@@ -272,8 +275,11 @@ type SessionTreeProps = Pick<
   workspaceReady: boolean
   /** Grouping, ordering, and filter changes replace the view without row motion. */
   animationResetKey: string
-  /** Nest Workspaces under their nearest registered ancestors. */
-  nestWorkspaces: boolean
+  groups: readonly GroupNode[]
+  parents: ReadonlyMap<string, WorkspaceId | undefined>
+  recent: boolean
+  treeLabel: string
+  revealGroup: string | undefined
   /** Explicit persisted group expansion, including descendants in tree mode. */
   groupExpansion: Readonly<Record<string, boolean>>
   /** Persist one Workspace group's expansion. */
@@ -282,8 +288,6 @@ type SessionTreeProps = Pick<
   setSessionOrder: (accountKey: string, order: readonly string[]) => void
   /** Registry-global pin and archive sets plus the archived-visibility choice. */
   rowState: SessionRowState
-  /** Visible Sessions rendered outside this tree in the top-level pinned section. */
-  pinnedIds: ReadonlySet<SessionId>
   /** Switch the archived filter back to the default hide-archived view. */
   onLeaveArchivedOnly: () => void
   /** Open the rename dialog from a row title double-click. */
@@ -312,24 +316,18 @@ function EmptySessions({ rowState, onLeaveArchivedOnly, t }: Pick<SessionTreePro
 
 /** The scrolling session tree; unmounting drops the sessions subscription and the session watermarks. */
 function SessionTree({
-  list, useSessionStatus, startSession, open, workspaces, ungroupedSessionIds,
-  rowState, onLeaveArchivedOnly, pinnedIds,
+  list, startSession, open, workspaces, ungroupedSessionIds,
+  rowState, onLeaveArchivedOnly, groups, parents, recent, treeLabel, revealGroup,
   workspaceReady, animationResetKey, usePanelInfo, useSessionAccess, useWorkspaceAccess,
   onSessionRenameRequest,
   renderSlot, renderFactorySlot, useContextMenuOpener, useContextMenu,
   insertWorkspaceBefore,
-  nestWorkspaces, groupExpansion, setGroupExpanded,
+  groupExpansion, setGroupExpanded,
   setSessionOrder, home, t,
   revealSessionId, onSessionRevealed, shortcuts,
 }: SessionTreeProps) {
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
-  const statuses = useSessionStatus(s => s)
-  const current = panelActive
-    ? undefined
-    : currentRowSessionId(list)
-  const revealGroup = revealSessionId === undefined || !workspaceReady
-    ? undefined
-    : owningGroupKey(workspaces, revealSessionId)
+  const current = panelActive ? undefined : currentRowSessionId(list)
   // Per-group raised watermarks; an absent key means the base watermark.
   const [storedWatermarks, setStoredWatermarks] = useState<Readonly<Record<string, number>>>({})
   // Advances on user-driven watermark changes so AnimatedRows settles them; automatic raises animate.
@@ -341,22 +339,11 @@ function SessionTree({
   const workspaceDropCommitted = useRef(false)
   const nativeDragActive = drag !== null || workspaceDrag !== null
   useNativeDragAcceptance(nativeDragActive)
-  const currentGroup = current === undefined || !workspaceReady || pinnedIds.has(current)
-    ? undefined
-    : owningGroupKey(workspaces, current)
+  const currentGroup = current === undefined || !workspaceReady ? undefined : groups.find(group => group.containsCurrent)?.key
   useEffect(() => {
     if (current === undefined || currentGroup === undefined || Object.hasOwn(groupExpansion, currentGroup)) return
     setGroupExpanded(currentGroup, true)
   }, [current, currentGroup, setGroupExpanded, groupExpansion])
-  const parents = useMemo(() => {
-    if (!nestWorkspaces) return new Map<string, WorkspaceId | undefined>()
-    const keysByPath = new Map(workspaces.map(workspace => [workspace.path, workspace.workspaceId]))
-    const paths = [...keysByPath.keys()]
-    return new Map<string, WorkspaceId | undefined>(workspaces.map((workspace) => {
-      const path = owningParentFolder(workspace.path, paths)
-      return [workspace.workspaceId, path === undefined ? undefined : keysByPath.get(path)]
-    }))
-  }, [nestWorkspaces, workspaces])
   const currentAncestors = useMemo(() => {
     const keys = new Set<string>()
     for (let key = currentGroup === undefined ? undefined : parents.get(currentGroup); key !== undefined; key = parents.get(key)) {
@@ -364,18 +351,6 @@ function SessionTree({
     }
     return keys
   }, [currentGroup, parents])
-  const expandedGroups = useMemo(() => {
-    const ancestorKeys = new Set<string | undefined>(parents.values())
-    return [...workspaces.map(workspace => workspace.workspaceId), UNGROUPED_KEY]
-      .filter(key => groupExpansion[key] ?? ancestorKeys.has(key))
-  }, [groupExpansion, parents, workspaces])
-  const groups = useMemo(
-    () => deriveGroups(list, workspaces, rowState, statuses, {
-      expandedGroups,
-      ungroupedOrder: ungroupedSessionIds,
-    }),
-    [list, workspaces, rowState, statuses, expandedGroups, ungroupedSessionIds],
-  )
   useEffect(() => {
     for (let key = revealGroup; key !== undefined; key = parents.get(key)) {
       if (groupExpansion[key] === false || (key === revealGroup && groupExpansion[key] !== true)) {
@@ -485,7 +460,7 @@ function SessionTree({
     const collapsed = watermarkRows(group.sessions, baselines.get(group.key) ?? SESSION_WATERMARK_BASE)
     const visible = watermarkRows(group.sessions, watermark)
     const sessionsExpanded = visible.hiddenCount === 0
-    rowKeys.push(`workspace:${group.key}`)
+    if (!recent) rowKeys.push(`workspace:${group.key}`)
     const childRows = group.expanded ? children.map(child => renderGroup(child, depth + 1)) : []
     const sessions = visible.rows
     for (const node of sessions) rowKeys.push(`session:${node.id}`)
@@ -559,7 +534,7 @@ function SessionTree({
             }
           }}
       >
-        <ProjectRowItem
+        {!recent && <ProjectRowItem
           newShortcut={shortcuts.find(row => row.id === 'session.new')}
           group={group}
           renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu} useContextMenuOpener={useContextMenuOpener}
@@ -576,7 +551,7 @@ function SessionTree({
             startSession(workspaceId)
           }}
           drag={workspaceDragProps}
-        />
+        />}
         {childRows.length > 0 && (
           <div role="group">
             {childRows}
@@ -659,15 +634,14 @@ function SessionTree({
     )
   }
 
-  if (groups.length === 0 && pinnedIds.size > 0) return null
   const groupRows = rootGroups.map(group => renderGroup(group, 0))
   return (
     <HoverCardGroup className={clsx(css.treeBody, css.wide)}>
       {workspaceDropAtListStart && <span className={css.listTopDropIndicator} aria-hidden="true" />}
       <AnimatedRows
         className={clsx(css.list, workspaceDropAtListStart && css.listTopDropActive)}
-        role="tree"
-        label={t('section.sessions')}
+        role={recent ? 'group' : 'tree'}
+        label={treeLabel}
         rowKeys={rowKeys}
         ready={list.phase === 'ready' && workspaceReady && !nativeDragActive}
         resetKey={JSON.stringify([animationResetKey, watermarkMotionKey])}
@@ -738,8 +712,7 @@ function FlatList({
   const now = Date.now()
   const label = t(pinnedSection ? 'section.pinned' : 'section.sessions')
   return (
-    <HoverCardGroup className={clsx(css.treeBody, css.wide, pinnedSection && css.pinnedSection)}>
-      {pinnedSection && <h2 className={css.pinnedHeading}>{label}</h2>}
+    <HoverCardGroup className={clsx(css.treeBody, css.wide)}>
       <AnimatedRows
         className={clsx(pinnedSection ? css.pinnedList : css.list, !pinnedSection && css.flatList)}
         role="tree"
@@ -827,7 +800,7 @@ class BrowseSections extends Component<BrowseSectionsProps, object, HTMLElement 
     const nextRow = Array.from(this.sectionsRef.current?.querySelectorAll<HTMLElement>('[data-row-key^="session:"]') ?? [])
       .find(row => row.dataset.rowKey === oldRow.dataset.rowKey)
     // The original Workspace may be folded or the returned row below its watermark.
-    if (nextRow === undefined) {
+    if (nextRow === undefined || nextRow.closest('[inert]')) {
       list.focus({ preventScroll: true })
       list.scrollIntoView({ block: 'nearest' })
     } else nextRow.focus()
@@ -1207,6 +1180,10 @@ export function WorkspaceBrowser({
     open(sessionId)
   }
   const acknowledgeSessionReveal = (sessionId: SessionId): void => {
+    if (revealSection && revealSection !== 'recent') {
+      actions.setSectionExpanded(revealSection, true)
+      if (revealSection === 'tasks' && revealTree) actions.setSectionExpanded(revealTree, true)
+    }
     setRevealSessionId(current => current === sessionId ? undefined : current)
   }
   useEffect(() => {
@@ -1325,145 +1302,247 @@ export function WorkspaceBrowser({
       t={t}
     />
   )
-  const workspaceSection = (
-    <div className={clsx(css.root, !wide && css.rail)}>
-      <div className={clsx(css.sectionHeader, wide && searchSpacingMotionEnabled && css.searchSpacingMotion)} data-sidebar-workspace-header="">
-        {wide && (
-          <span className={clsx(css.sectionLabel, css.wide, searchExpanded && css.sectionLabelHidden)}>
-            {groupBy === 'flat' ? t('section.sessions') : t('section.workspaces')}
-          </span>
-        )}
-        {wide && (
-          <div className={clsx(css.searchSlot, searchExpanded && css.searchSlotExpanded)}>
-            <div
-              ref={searchRoot}
-              className={clsx(css.search, searchExpanded && css.searchExpanded)}
-              onClick={() => {
-                closeAddWorkspace()
-                changeSearchExpanded(true)
-                focusSearch()
-              }}
-            >
-              <Tooltip label={t('search')} shortcutKeys={searchShortcut?.keys} side="bottom" delayMs={500} disabled={searchExpanded} portal>
-                <button
-                  type="button"
-                  className={css.searchButton}
-                  aria-label={t('search.sessions.aria')}
-                  aria-keyshortcuts={searchShortcut?.aria}
-                  aria-expanded={searchExpanded}
-                  onClick={() => {
-                    requestSearch()
-                  }}
-                >
-                  <IconSearchOutlineRegular size={searchExpanded ? 11 : 14} />
-                </button>
-              </Tooltip>
-              <input
-                ref={searchInput}
-                className={css.searchInput}
-                type="text"
-                placeholder={t('search.placeholder')}
-                maxLength={SEARCH_QUERY_MAX_CODE_UNITS}
-                value={query}
-                tabIndex={searchExpanded ? 0 : -1}
-                onChange={(e) => { setQuery(sanitizeSearchQuery(e.target.value)) }}
-                onKeyDown={(e) => {
-                  if (e.key !== 'Escape') return
-                  setQuery('')
-                  changeSearchExpanded(false)
+  const today = useCalendarDay()
+  const order = useStore(s => s.sectionOrder ?? SIDEBAR_SECTIONS)
+  const expansion = useStore(s => s.sectionExpansion)
+  const drag = useSectionDrag(actions.moveSection)
+  const browsing = wide && normalizedQuery === ''
+  const grouped = browsing && groupBy !== 'flat'
+  const statuses = useSessionStatus(s => s)
+  const { buckets, treeKey, parents } = useMemo(
+    () => workspaceTrees(orderedWorkspaces, groupBy === 'workspace-tree', today),
+    [orderedWorkspaces, groupBy, today],
+  )
+  const { byTree, days } = useMemo(() => {
+    const ancestors = new Set(parents.values())
+    const expandedGroups = orderedWorkspaces.filter(({ workspaceId }) => groupExpansion[workspaceId] ?? ancestors.has(workspaceId))
+      .map(workspace => workspace.workspaceId as string)
+    // Recent owns the disclosure; retain the rows through its height transition.
+    expandedGroups.push(UNGROUPED_KEY)
+    return sectionGroups(grouped ? deriveGroups(list, orderedWorkspaces, rowState, statuses, {
+      expandedGroups, ungroupedOrder: orderedUngroupedSessionIds,
+    }) : [], treeKey)
+  }, [grouped, list, orderedWorkspaces, rowState, statuses, groupExpansion, orderedUngroupedSessionIds, treeKey, parents])
+  const revealGroup = grouped && !revealPinned && revealSessionId !== undefined && workspaceReady
+    ? owningGroupKey(orderedWorkspaces, revealSessionId) : undefined
+  const revealTree = revealGroup === undefined ? undefined : treeKey(revealGroup)
+  const revealSection = revealPinned ? 'pinned'
+    : revealTree === undefined || revealTree === 'projects' || revealTree === 'recent' ? revealTree : 'tasks'
+  const renderTree = (key: string) => {
+    const groups = byTree.get(key)
+    if (!groups && (byTree.size > 0 || hasPinnedRows)) return null
+    return (
+      <SessionTree
+        useSessionAccess={useSessionAccess}
+        useWorkspaceAccess={useWorkspaceAccess}
+        usePanelInfo={usePanelInfo}
+        list={list}
+        shortcuts={shortcuts}
+        useSessionStatus={useSessionStatus}
+        onSessionRenameRequest={requestSessionRename}
+        renderSlot={renderSlot}
+        renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
+        useContextMenuOpener={useContextMenuOpener}
+        workspaces={buckets.get(key) ?? []}
+        groups={groups ?? []}
+        parents={parents}
+        recent={key === 'recent'}
+        treeLabel={key === 'projects' || key === 'recent' ? t('section.sessions') : taskDayLabel(key, today, t)}
+        revealGroup={revealTree === key ? revealGroup : undefined}
+        ungroupedSessionIds={orderedUngroupedSessionIds}
+        workspaceReady={workspaceReady}
+        animationResetKey={animationResetKey}
+        groupExpansion={groupExpansion}
+        setGroupExpanded={actions.setGroupExpanded}
+        setSessionOrder={saveSessionOrder}
+        rowState={rowState}
+        onLeaveArchivedOnly={leaveArchivedOnly}
+        startSession={startSession}
+        open={guardedOpen}
+        insertWorkspaceBefore={insertWorkspaceBefore}
+        revealSessionId={revealPinned ? undefined : revealSessionId}
+        onSessionRevealed={acknowledgeSessionReveal}
+        home={home}
+        t={t}
+      />
+    )
+  }
+  const projectActions = (
+    <div className={css.headerActions}>
+      {wide && (
+        <ViewOptionsMenu
+          groupBy={groupBy}
+          orderBy={orderBy}
+          archivedFilter={archivedFilter}
+          onGroupPick={actions.setGroupBy}
+          onOrderPick={(mode) => { actions.setOrderBy(mode, activeSessionOrders) }}
+          onArchivedFilterPick={actions.setArchivedFilter}
+          t={t}
+        />
+      )}
+      {/* Adding is the button's one action, so a composition with no
+          picking affordance has nothing to offer here: the region hides the
+          button rather than leaving a dead one in the header. */}
+      {directoryFlowAvailable && (
+        <Tooltip label={t('workspace.add')} shortcutKeys={addShortcut?.keys} side="bottom" delayMs={500} portal>
+          <button
+            ref={wsPlusRef}
+            type="button"
+            className={css.iconButton}
+            aria-label={t('workspace.add')}
+            aria-keyshortcuts={addShortcut?.aria}
+            onClick={() => {
+              requestAddWorkspace()
+            }}
+          >
+            <IconProjectAddOutlineRegular size={wide ? 16 : 18} />
+          </button>
+        </Tooltip>
+      )}
+      {/* Add flow + its error dialog (same package — direct composition). */}
+      <WorkspacePickFlow
+        t={t}
+        open={wsPickerOpen}
+        anchorRef={wsPlusRef}
+        useWorkspaces={useWorkspaces}
+        createWorkspace={createWorkspace}
+        useDirectoryFlow={useDirectoryFlow}
+        renderDirectoryFlow={owner => renderSlot('sidebar.workspaces.directoryFlow', owner)}
+        addOnly
+        onBusyChange={setDirectoryBusy}
+        side="right"
+        onPick={(workspaceId) => {
+          closeAddWorkspace()
+          startSession(workspaceId, { clearPreviousDraft: false })
+        }}
+        onClose={() => { closeAddWorkspace() }}
+      />
+    </div>
+  )
+  const renderDay = (day: string) => {
+    const expanded = revealTree === day || (expansion?.[day] ?? day === todayKey(today))
+    return (
+      <div key={day} data-task-day={day}>
+        <button type="button" className={css.dayToggle} aria-expanded={expanded}
+          onClick={() => { actions.setSectionExpanded(day, !expanded) }}>
+          {taskDayLabel(day, today, t)}
+          <IconChevronRightOutlineRegular className={css.twist} size={12} aria-hidden="true" />
+        </button>
+        <div className={css.fold} inert={!expanded} aria-hidden={!expanded}>
+          <div className={css.foldBody}>{renderTree(day)}</div>
+        </div>
+      </div>
+    )
+  }
+  const labels = {
+    pinned: t('section.pinned'), projects: t('section.workspaces'), tasks: t('section.tasks'), recent: t('group.ungrouped'),
+  }
+  const renderSection = (section: SidebarSection) => {
+    const projects = section === 'projects'
+    const recent = section === 'recent'
+    if (section === 'pinned' && (!wide || !hasPinnedRows)) return null
+    if (section === 'tasks' && !days.length) return null
+    if (recent && !byTree.has('recent')) return null
+    const flat = projects && groupBy === 'flat'
+    const expanded = flat || section === revealSection
+      || (recent ? groupExpansion[UNGROUPED_KEY] ?? false : expansion?.[section] ?? true)
+    const toggle = () => {
+      if (recent) actions.setGroupExpanded(UNGROUPED_KEY, !expanded)
+      else actions.setSectionExpanded(section, !expanded)
+    }
+    return (
+      <div key={section} data-sidebar-section={section} className={css.section}
+        role={recent ? 'tree' : undefined} aria-label={recent ? labels.recent : undefined}
+        hidden={wide && !browsing}
+        data-dragging={drag.dragging === section || undefined}
+        data-insert={drag.over?.id === section ? drag.over.side : undefined}>
+        <div className={css.sectionHeader} data-sidebar-workspace-header={projects ? '' : undefined}>
+          {wide && (flat
+            ? <span className={css.sectionLabel}>{t('section.sessions')}</span>
+            : <button type="button" className={css.sectionToggle} aria-expanded={expanded}
+              role={recent ? 'treeitem' : undefined} data-row-key={recent ? `workspace:${UNGROUPED_KEY}` : undefined}
+              onClick={toggle} {...(grouped && drag.bind(section))}>
+              <span className={css.sectionLabel}><span>{labels[section]}</span></span>
+              <IconChevronRightOutlineRegular className={css.twist} size={12} aria-hidden="true" />
+            </button>)}
+          {projects && projectActions}
+        </div>
+        {browsing && <div className={css.fold} inert={!expanded} aria-hidden={!expanded}>
+          <div className={css.foldBody}>
+            {section === 'pinned' ? renderFlatSection(pinnedRowIds, true)
+              : flat ? renderFlatSection(ordinaryRowIds)
+                : section === 'tasks' ? days.map(renderDay) : renderTree(section)}
+          </div>
+        </div>}
+      </div>
+    )
+  }
+  return (
+    <BrowseSections listRef={listRef} pinnedIds={pinnedIds}>
+      <div className={clsx(css.root, !wide && css.rail)}>
+        <div data-sidebar-search-row="" className={clsx(css.sectionHeader, wide && searchSpacingMotionEnabled && css.searchSpacingMotion)}>
+          {wide && (
+            <div className={clsx(css.searchSlot, searchExpanded && css.searchSlotExpanded)}>
+              <div
+                ref={searchRoot}
+                className={clsx(css.search, searchExpanded && css.searchExpanded)}
+                onClick={() => {
+                  closeAddWorkspace()
+                  changeSearchExpanded(true)
+                  focusSearch()
                 }}
-              />
-              {searchExpanded && (
-                <button
-                  type="button"
-                  className={css.clearButton}
-                  aria-label={t('search.clear')}
-                  onClick={(e) => {
-                    e.stopPropagation()
+              >
+                <Tooltip label={t('search')} shortcutKeys={searchShortcut?.keys} side="bottom" delayMs={500} disabled={searchExpanded} portal>
+                  <button
+                    type="button"
+                    className={css.searchButton}
+                    aria-label={t('search.sessions.aria')}
+                    aria-keyshortcuts={searchShortcut?.aria}
+                    aria-expanded={searchExpanded}
+                    onClick={() => {
+                      requestSearch()
+                    }}
+                  >
+                    <IconSearchOutlineRegular size={searchExpanded ? 11 : 14} />
+                    {!searchExpanded && <span>{t('search')}</span>}
+                  </button>
+                </Tooltip>
+                <input
+                  ref={searchInput}
+                  className={css.searchInput}
+                  type="text"
+                  placeholder={t('search.placeholder')}
+                  maxLength={SEARCH_QUERY_MAX_CODE_UNITS}
+                  value={query}
+                  tabIndex={searchExpanded ? 0 : -1}
+                  onChange={(e) => { setQuery(sanitizeSearchQuery(e.target.value)) }}
+                  onKeyDown={(e) => {
+                    if (e.key !== 'Escape') return
                     setQuery('')
                     changeSearchExpanded(false)
                   }}
-                >
-                  <IconCloseFillRegular />
-                </button>
-              )}
+                />
+                {searchExpanded && (
+                  <button
+                    type="button"
+                    className={css.clearButton}
+                    aria-label={t('search.clear')}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setQuery('')
+                      changeSearchExpanded(false)
+                    }}
+                  >
+                    <IconCloseFillRegular />
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
-        )}
-        <div className={clsx(css.headerActions, wide && searchExpanded && css.headerActionsHidden)}>
-          {wide && (
-            <ViewOptionsMenu
-              groupBy={groupBy}
-              orderBy={orderBy}
-              archivedFilter={archivedFilter}
-              onGroupPick={actions.setGroupBy}
-              onOrderPick={(mode) => { actions.setOrderBy(mode, activeSessionOrders) }}
-              onArchivedFilterPick={actions.setArchivedFilter}
-              t={t}
-            />
-          )}
-          {/* Adding is the button's one action, so a composition with no
-              picking affordance has nothing to offer here: the region hides the
-              button rather than leaving a dead one in the header. */}
-          {directoryFlowAvailable && (
-            <Tooltip label={t('workspace.add')} shortcutKeys={addShortcut?.keys} side="bottom" delayMs={500} portal>
-              <button
-                ref={wsPlusRef}
-                type="button"
-                className={css.iconButton}
-                aria-label={t('workspace.add')}
-                aria-keyshortcuts={addShortcut?.aria}
-                onClick={() => {
-                  requestAddWorkspace()
-                }}
-              >
-                <IconProjectAddOutlineRegular size={wide ? 16 : 18} />
-              </button>
-            </Tooltip>
           )}
         </div>
-        {/* Add flow + its error dialog (same package — direct composition). */}
-        <WorkspacePickFlow
-          t={t}
-          open={wsPickerOpen}
-          anchorRef={wsPlusRef}
-          useWorkspaces={useWorkspaces}
-          createWorkspace={createWorkspace}
-          useDirectoryFlow={useDirectoryFlow}
-          renderDirectoryFlow={owner => renderSlot('sidebar.workspaces.directoryFlow', owner)}
-          addOnly
-          onBusyChange={setDirectoryBusy}
-          side="right"
-          onPick={(workspaceId) => {
-            closeAddWorkspace()
-            startSession(workspaceId, { clearPreviousDraft: false })
-          }}
-          onClose={() => { closeAddWorkspace() }}
-        />
-      </div>
-
-      {/* The collapsed rail keeps search as its own 36px control. */}
-      {!wide && <div className={css.search}>
-        <Tooltip label={t('search')} shortcutKeys={searchShortcut?.keys} portal>
-          <button
-            type="button"
-            className={css.searchButton}
-            aria-label={t('search.sessions.aria')}
-            aria-keyshortcuts={searchShortcut?.aria}
-            onClick={() => {
-              requestSearch()
-            }}
-          >
-            <IconSearchOutlineRegular size={18} />
-          </button>
-        </Tooltip>
-      </div>}
-
-      {/* Always-mounted seat keeps the region's flex slot while the list
-          itself is wide-only. */}
-      <div ref={bindList} className={css.listArea} data-sidebar-list-area="" tabIndex={-1}>
-        {wide && (normalizedQuery !== ''
-          ? (
+        <div ref={bindList} className={css.listArea} data-sidebar-list-area="" data-sidebar-sections="" tabIndex={-1}>
+          {(grouped ? order : SIDEBAR_SECTIONS).map(renderSection)}
+          {wide && !browsing && (
             <SearchResults
               usePanelInfo={usePanelInfo}
               useSessionAccess={useSessionAccess}
@@ -1479,52 +1558,28 @@ export function WorkspaceBrowser({
               resultLimit={searchResultLimit}
               t={t}
             />
-          )
-          : groupBy === 'flat'
-            ? renderFlatSection(ordinaryRowIds)
-            : (
-              <SessionTree
-                useSessionAccess={useSessionAccess}
-                useWorkspaceAccess={useWorkspaceAccess}
-                usePanelInfo={usePanelInfo}
-                list={list}
-                shortcuts={shortcuts}
-                useSessionStatus={useSessionStatus}
-                onSessionRenameRequest={requestSessionRename}
-                renderSlot={renderSlot}
-                renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
-                useContextMenuOpener={useContextMenuOpener}
-                workspaces={orderedWorkspaces}
-                ungroupedSessionIds={orderedUngroupedSessionIds}
-                workspaceReady={workspaceReady}
-                nestWorkspaces={groupBy === 'workspace-tree'}
-                animationResetKey={animationResetKey}
-                pinnedIds={pinnedIds}
-                groupExpansion={groupExpansion}
-                setGroupExpanded={actions.setGroupExpanded}
-                setSessionOrder={saveSessionOrder}
-                rowState={rowState}
-                onLeaveArchivedOnly={leaveArchivedOnly}
-                startSession={startSession}
-                open={guardedOpen}
-                insertWorkspaceBefore={insertWorkspaceBefore}
-                revealSessionId={revealPinned ? undefined : revealSessionId}
-                onSessionRevealed={acknowledgeSessionReveal}
-                home={home}
-                t={t}
-              />
-            ))}
+          )}
+        </div>
+        {/* The collapsed rail keeps search as its own 36px control. */}
+        {!wide && <div className={css.search}>
+          <Tooltip label={t('search')} shortcutKeys={searchShortcut?.keys} portal>
+            <button
+              type="button"
+              className={css.searchButton}
+              aria-label={t('search.sessions.aria')}
+              aria-keyshortcuts={searchShortcut?.aria}
+              onClick={() => {
+                requestSearch()
+              }}
+            >
+              <IconSearchOutlineRegular size={18} />
+            </button>
+          </Tooltip>
+        </div>}
+        {workspaceActionRequest !== null && <WorkspaceDialogs key={`${workspaceActionRequest.action}/${workspaceActionRequest.workspaceId}`}
+          request={workspaceActionRequest} workspaces={workspaces} renameWorkspace={renameWorkspace} deleteWorkspace={deleteWorkspace}
+          settleWorkspaceAction={settleWorkspaceAction} t={t} />}
       </div>
-
-      {workspaceActionRequest !== null && <WorkspaceDialogs key={`${workspaceActionRequest.action}/${workspaceActionRequest.workspaceId}`}
-        request={workspaceActionRequest} workspaces={workspaces} renameWorkspace={renameWorkspace} deleteWorkspace={deleteWorkspace}
-        settleWorkspaceAction={settleWorkspaceAction} t={t} />}
-    </div>
-  )
-  return (
-    <BrowseSections listRef={listRef} pinnedIds={pinnedIds}>
-      {wide && hasPinnedRows && renderFlatSection(pinnedRowIds, true)}
-      {workspaceSection}
     </BrowseSections>
   )
 }

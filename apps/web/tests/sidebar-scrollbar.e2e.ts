@@ -3,7 +3,7 @@
 // together distinguish reserved space from a bar painted over content. Its
 // computed pseudo-element style also folds in `:hover`, so the test reads that
 // declaration from the cascade.
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import type { Browser, Page } from 'playwright'
@@ -58,10 +58,10 @@ function measureList(page: Page): Promise<ListMetrics> {
   return page.evaluate(() => {
     const list = document.querySelector<HTMLElement>('[data-sidebar-list-area]')
     if (list === null) throw new Error('sidebar session list not in the DOM')
-    const trailing = list.querySelector<HTMLElement>('[class*="rowResting"]')
-    if (trailing === null) throw new Error('no row trailing-details element in the sidebar list')
-    const row = list.querySelector<HTMLElement>('[role="treeitem"]')
-    if (row === null) throw new Error('no row in the sidebar list')
+    const row = list.querySelector<HTMLElement>('[data-row-key^="session:"]')
+    if (row === null) throw new Error('no Session row in the sidebar list')
+    const trailing = row.querySelector<HTMLElement>('[class*="rowResting"]')
+    if (trailing === null) throw new Error('no trailing-details element in the Session row')
     // Use one probe per variable because computed style declarations are live;
     // the color property also normalizes palette syntax.
     const resolve = (name: string): string => {
@@ -126,16 +126,15 @@ function measureList(page: Page): Promise<ListMetrics> {
 }
 
 /**
- * Measure only overflow and row inset, which remain observable when every
- * session is hidden under a collapsed workspace group.
+ * Measure overflow and the Project row's inset, including with Recent collapsed.
  * @param page - the page under test.
- * @returns the list overflow state and first row's trailing inset.
+ * @returns The list overflow state and the Project row's trailing inset.
  */
 function measureRowInset(page: Page): Promise<Pick<ListMetrics, 'overflows' | 'rowEdgeInset' | 'rowPaintInset'>> {
   return page.evaluate(() => {
     const list = document.querySelector<HTMLElement>('[data-sidebar-list-area]')
     if (list === null) throw new Error('sidebar session list not in the DOM')
-    const row = list.querySelector<HTMLElement>('[role="treeitem"]')
+    const row = list.querySelector<HTMLElement>('[data-sidebar-section="projects"] [data-row-key^="workspace:"]')
     if (row === null) throw new Error('no row in the sidebar list')
     const sidebarEdge = list.closest('[class*="sidebarCol"]')?.getBoundingClientRect().right
     if (sidebarEdge === undefined) throw new Error('sidebar session list has no layout parent')
@@ -298,31 +297,29 @@ async function pointAt(page: Page, where: 'list' | 'away'): Promise<void> {
 }
 
 /**
- * Reveal the seeded rows: every seeded session is unattached, so they all sit
- * in the collapsed Ungrouped bucket. Open the bucket, then use its transient
- * Show-more control because an open group intentionally renders only five
- * rows by default. Hand-rolled polling because
- * `expect.poll` is test-scoped and this runs in `beforeAll`.
+ * Show all unattached Sessions in Recent, which initially renders five rows when expanded.
+ * This also runs in beforeAll, where expect.poll is unavailable.
  * @param page - the page under test.
  */
 async function expandSeededSessions(page: Page): Promise<void> {
-  const bucket = page.getByText('Ungrouped', { exact: true }).locator('..').locator('..')
-  await bucket.waitFor({ timeout: 15_000 })
-  const rows = page.locator('[role="tree"][aria-label="Sessions"] [role="treeitem"]')
+  const recent = page.locator('[data-sidebar-section="recent"]')
+  const header = recent.getByRole('treeitem', { name: 'Recent', exact: true })
+  await header.waitFor({ timeout: 15_000 })
+  const rows = recent.locator('[data-row-key^="session:"]')
   const deadline = Date.now() + 30_000
   for (;;) {
-    if (await bucket.getAttribute('aria-expanded') !== 'true') {
-      await page.getByText('Ungrouped', { exact: true }).click()
+    if (await header.getAttribute('aria-expanded') !== 'true') {
+      await header.click()
     }
-    const showMore = page.getByRole('button', { name: /Show \d+ more sessions/ })
-    if (await bucket.getAttribute('aria-expanded') === 'true'
+    const showMore = recent.getByRole('button', { name: /Show \d+ more sessions/ })
+    if (await header.getAttribute('aria-expanded') === 'true'
       && await rows.count() < SEED_COUNT
       && await showMore.count() > 0) {
       await showMore.click()
     }
-    if (await bucket.getAttribute('aria-expanded') === 'true' && await rows.count() >= SEED_COUNT) return
+    if (await header.getAttribute('aria-expanded') === 'true' && await rows.count() >= SEED_COUNT) return
     if (Date.now() > deadline) {
-      throw new Error(`Ungrouped bucket never revealed all ${SEED_COUNT} rows`)
+      throw new Error(`Recent never revealed all ${SEED_COUNT} rows`)
     }
     await page.waitForTimeout(200)
   }
@@ -345,7 +342,8 @@ function nestedScrollGeometry(page: Page) {
       viewportRange: viewport.scrollHeight - viewport.clientHeight,
       listScroll: list.scrollTop,
       listRange: list.scrollHeight - list.clientHeight,
-      headerTop: edge('[data-sidebar-workspace-header]').top,
+      searchTop: edge('[data-sidebar-search-row]').top,
+      projectsTop: list.querySelector('[data-sidebar-workspace-header]')?.getBoundingClientRect().top,
       navBottom: edge('[class*="panelList"]').bottom,
       buttonTop: edge('button[class*="newSession"]').top,
       footerTop: edge('[class*="footArea"]').top,
@@ -381,6 +379,9 @@ describe('web e2e: sidebar session list scrollbar (reserved gutter / themed thum
 
   beforeAll(async () => {
     scaffold = await launchWebScaffold({})
+    const project = join(scaffold.workspaceCwd, 'scrollbar-project')
+    await mkdir(project)
+    await scaffold.ctx.workspaceRegistry.create(project, 'Scrollbar project')
     const fixture = await readFile(SEED, 'utf8')
     for (let index = 0; index < SEED_COUNT; index += 1) {
       await seedSession(scaffold, fixture, `sidebar-scrollbar-web-e2e-${String(index).padStart(2, '0')}`)
@@ -482,8 +483,8 @@ describe('web e2e: sidebar session list scrollbar (reserved gutter / themed thum
     const viewport = page.locator('[data-sidebar-list-area]')
     const height = await viewport.evaluate(el => el.scrollHeight)
     expect(await measureRowInset(page)).toEqual({ overflows: true, rowEdgeInset: 8, rowPaintInset: 11 })
-    const bucket = page.getByText('Ungrouped', { exact: true }).locator('..').locator('..')
-    await bucket.click()
+    const recent = viewport.locator('[data-sidebar-section="recent"]')
+    await recent.getByRole('treeitem', { name: 'Recent', exact: true }).click()
     try {
       await expect.poll(async () => viewport.evaluate(el => el.scrollHeight)).toBeLessThan(height)
       await expect.poll(async () => (await measureRowInset(page)).overflows).toBe(false)
@@ -506,13 +507,15 @@ describe('web e2e: sidebar session list scrollbar (reserved gutter / themed thum
       const before = await nestedScrollGeometry(page)
       expect(before.viewportRange).toBeGreaterThan(0)
       expect(before.listRange).toBeGreaterThan(60)
-      expect(before.headerTop).toBeGreaterThan(before.viewportTop)
+      expect(before.searchTop).toBeGreaterThan(before.viewportTop)
       await pointInto(page, '[data-sidebar-list-area] [role="treeitem"]')
       await page.mouse.wheel(0, before.viewportRange + 60)
       await expect.poll(async () => (await nestedScrollGeometry(page)).listScroll).toBe(60)
       const after = await nestedScrollGeometry(page)
       expect(after.viewportScroll).toBe(before.viewportRange)
-      expect(after.headerTop).toBe(after.viewportTop)
+      expect(after.searchTop).toBe(after.viewportTop)
+      expect(before.projectsTop).toBeDefined()
+      expect(after.projectsTop).toBe(before.projectsTop! - after.viewportScroll - after.listScroll)
       expect(after.navBottom).toBeLessThanOrEqual(after.viewportTop)
       expect(after.buttonTop).toBe(before.buttonTop)
       expect(after.footerTop).toBe(before.footerTop)
@@ -546,8 +549,8 @@ describe('web e2e: sidebar session list scrollbar (reserved gutter / themed thum
 
   it('keeps the toolbar at the top through empty search results', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-sidebar-nested-scroll-search'))
-    const header = page.locator('[data-sidebar-workspace-header]')
-    const input = header.locator('input')
+    const searchRow = page.locator('[data-sidebar-search-row]')
+    const input = searchRow.getByRole('textbox', { name: 'Search session names', exact: true })
     const size = page.viewportSize()!
     try {
       await page.setViewportSize({ width: size.width, height: 500 })
@@ -557,18 +560,17 @@ describe('web e2e: sidebar session list scrollbar (reserved gutter / themed thum
       await page.mouse.wheel(0, range)
       await expect.poll(async () => {
         const geometry = await nestedScrollGeometry(page)
-        return geometry.headerTop === geometry.viewportTop
+        return geometry.searchTop === geometry.viewportTop
       }).toBe(true)
-      const searchButton = await page.getByRole('button', { name: 'Search sessions', exact: true }).boundingBox()
-      if (searchButton === null) throw new Error('Search sessions has no layout box')
-      await page.mouse.click(searchButton.x + searchButton.width / 2, searchButton.y + searchButton.height / 2)
+      await searchRow.getByRole('button', { name: 'Search sessions', exact: true }).click()
       expect(await input.evaluate(el => el === document.activeElement)).toBe(true)
       await input.fill('no-sidebar-scroll-matches-9f4c')
-      await page.locator('[class*="searchTree"]').locator('..').locator('[class*="empty"]').waitFor()
+      await page.getByText('No matching sessions', { exact: true }).waitFor()
+      expect(await page.locator('[data-sidebar-list-area] [data-sidebar-section]:visible').count()).toBe(0)
       const filtered = await nestedScrollGeometry(page)
       expect(filtered.viewportScroll).toBe(range)
-      expect(filtered.headerTop).toBe(filtered.viewportTop)
-      expect((await header.boundingBox())?.height).toBe(36)
+      expect(filtered.searchTop).toBe(filtered.viewportTop)
+      expect((await searchRow.boundingBox())?.height).toBe(36)
     } finally {
       if (await input.isVisible()) { await input.fill(''); await input.press('Escape') }
       await page.setViewportSize(size)

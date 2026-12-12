@@ -21,7 +21,7 @@ import {
   assertFixtureInventory, captureStableAria, compareOrRefreshGolden, launchWebScaffold, readPersistedEvents,
   watchConsole, webSnapshotMode, type WebScaffold,
 } from './scaffold.ts'
-import { connectFreshWorkspace, newEnglishPage, saveFailureShot, writeComposerDraft } from './support.ts'
+import { connectFreshWorkspace, newEnglishPage, saveFailureShot, writeComposerDraft, revealSidebarProjects } from './support.ts'
 
 const SNAPSHOT_DIR = fileURLToPath(new URL('./expected/session-archive-active', import.meta.url))
 const DIALOG_EXPECTED = join(SNAPSHOT_DIR, 'dialog.expected.md')
@@ -217,7 +217,7 @@ describe.skipIf(MODE === 'record')('web e2e: archiving a running Session stops i
 
   it('the restored Session continues the conversation from a regular log', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-session-archive-active-restore'))
-    await page.getByRole('button', { name: 'View options' }).click()
+    await (await revealSidebarProjects(page)).getByRole('button', { name: 'View options', exact: true }).click()
     await page.getByRole('menuitem', { name: 'All conversations (show archived)', exact: true }).click()
     await expect.poll(() => sessionRow().count(), { timeout: 10_000 }).toBe(1)
     await clickHoverAction(sessionRow(), 'Session actions for ')

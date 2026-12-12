@@ -18,6 +18,10 @@ export type SessionGroupBy = 'workspace' | 'workspace-tree' | 'flat'
 /** Session order: saved manual positions or current recency. */
 export type SessionOrderBy = 'manual' | 'updated'
 
+/** Stable identities include temporarily empty sections. */
+export const SIDEBAR_SECTIONS = ['pinned', 'projects', 'tasks', 'recent'] as const
+export type SidebarSection = typeof SIDEBAR_SECTIONS[number]
+
 /** Workspace browser viewing state persisted across surface remounts and reloads. */
 type WorkspaceViewState = {
   groupBy: SessionGroupBy
@@ -28,6 +32,9 @@ type WorkspaceViewState = {
   sessionOrderByAccount: Record<string, string[]>
   /** Archived-row visibility; omitted in pre-filter v5 snapshots and read as 'default'. */
   archivedFilter?: ArchivedFilter
+  sectionOrder?: SidebarSection[]
+  /** Section and calendar keys survive changes to Workspace membership. Recent keeps its loose-group key. */
+  sectionExpansion?: Record<string, boolean>
 }
 
 type SessionOrderSource = {
@@ -42,6 +49,8 @@ type SessionOrderSource = {
  */
 type WorkspaceViewActions = {
   setGroupBy: (draft: WorkspaceViewState, mode: SessionGroupBy) => void
+  setSectionExpanded: (draft: WorkspaceViewState, key: string, expanded: boolean) => void
+  moveSection: (draft: WorkspaceViewState, source: SidebarSection, target: SidebarSection, side: 'before' | 'after') => void
   setOrderBy: (
     draft: WorkspaceViewState,
     mode: SessionOrderBy,
@@ -98,6 +107,16 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
     persist: 'dsh.workspace.view.v5',
     actions: {
       setGroupBy: (d, mode: SessionGroupBy) => { d.groupBy = mode },
+      setSectionExpanded: (d, key, expanded) => {
+        d.sectionExpansion ??= {}
+        d.sectionExpansion[key] = expanded
+      },
+      moveSection: (d, source, target, side) => {
+        if (source === target) return
+        const order = (d.sectionOrder ?? SIDEBAR_SECTIONS).filter(id => id !== source)
+        order.splice(order.indexOf(target) + Number(side === 'after'), 0, source)
+        d.sectionOrder = order
+      },
       setOrderBy: (d, mode: SessionOrderBy, initialOrders) => {
         if (mode === d.orderBy) return
         d.sessionOrderByAccount = mode === 'manual' ? copySessionOrders(initialOrders) : {}

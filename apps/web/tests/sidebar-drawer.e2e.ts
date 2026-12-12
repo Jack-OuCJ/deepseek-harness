@@ -5,6 +5,7 @@ import type { Locator } from 'playwright'
 import { chromium } from 'playwright'
 import { expect, it } from 'vitest'
 import { compareOrRefreshGolden, launchWebScaffold, seedSession, watchConsole, webSnapshotMode } from './scaffold.ts'
+import { revealSidebarProjects } from './support.ts'
 
 /** A returning rail uses its compact layout without wide-content or icon-entry animations. */
 async function assertCompactRail(sidebar: Locator): Promise<void> {
@@ -332,7 +333,7 @@ it('overlays the conversation and closes after navigation without losing its sid
       await menu.getByRole('menuitem', { name: 'Pin session', exact: true }).tap()
       await menu.waitFor({ state: 'hidden' })
       const unpin = selectedRow.getByRole('button', { name: 'Unpin session', exact: true })
-      const pinnedTree = drawer.getByRole('tree', { name: 'Pinned', exact: true })
+      const pinnedTree = drawer.locator('[data-sidebar-section="pinned"]')
       const workspaceTree = drawer.getByRole('tree', { name: 'Sessions', exact: true })
       await pinnedTree.getByRole('treeitem', { selected: true }).waitFor()
       expect(await workspaceTree.getByRole('treeitem', { selected: true }).count()).toBe(0)
@@ -557,6 +558,7 @@ it('overlays the conversation and closes after navigation without losing its sid
         for (const button of await pointerWorkspaceButtons.all()) await button.waitFor()
         await pointerWorkspace.click()
         for (const label of ['Collapse sidebar', 'View options']) {
+          if (label === 'View options') await revealSidebarProjects(pointerPage)
           await pointerPage.getByRole('button', { name: label, exact: true }).hover()
           const tooltip = pointerPage.getByRole('tooltip').filter({ hasText: label })
           await tooltip.waitFor()
@@ -652,6 +654,7 @@ it('dismisses retained sidebar menus at the drawer breakpoint and preserves thei
         await page.setViewportSize({ width: 1024, height: 844 })
         await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).waitFor()
         if (label.startsWith('Session')) await row.hover()
+        else await revealSidebarProjects(page)
         await page.getByRole('button', { name: label, exact: true }).click()
         await page.getByRole('menu').waitFor()
         await page.setViewportSize({ width: 767, height: 844 })

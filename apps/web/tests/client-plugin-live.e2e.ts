@@ -9,7 +9,7 @@ import {
   assertFixtureInventory, captureStableAria, compareOrRefreshGolden, launchWebScaffold,
   seedSession, watchConsole, webSnapshotMode,
 } from './scaffold.ts'
-import { openSettings, newEnglishPage, saveFailureShot, ZH_BROWSER_LOCALE } from './support.ts'
+import { openSettings, newEnglishPage, saveFailureShot, ZH_BROWSER_LOCALE, revealSidebarProjects } from './support.ts'
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/plugins/fixture-live-client', import.meta.url))
 const EXPECTED = fileURLToPath(new URL('./expected/client-plugin-live', import.meta.url))
@@ -210,7 +210,7 @@ it('keeps ordered legacy Session menu rows before Archive and removes them with 
       await expect.poll(() => touchRow.count()).toBe(0)
       expect(scaffold.ctx.workspaceRegistry.archivedSessionIds.includes(sessionId)).toBe(true)
 
-      await page.getByRole('button', { name: 'View options', exact: true }).click()
+      await (await revealSidebarProjects(page)).getByRole('button', { name: 'View options', exact: true }).click()
       await page.getByRole('menuitem', { name: 'All conversations (show archived)', exact: true }).click()
       await row.click()
       await page.getByRole('alert').filter({ hasText: 'Archived sessions cannot be opened' }).waitFor()

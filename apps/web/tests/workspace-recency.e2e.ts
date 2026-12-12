@@ -8,7 +8,7 @@ import {
   acknowledgeReloadConnectionLoss, assertFixtureInventory, captureStableAria, compareOrRefreshGolden,
   launchWebScaffold, seedSession, watchConsole, webSnapshotMode, type WebScaffold,
 } from './scaffold.ts'
-import { newEnglishPage, saveFailureShot } from './support.ts'
+import { newEnglishPage, saveFailureShot, revealSidebarProjects } from './support.ts'
 
 const SNAPSHOT_DIR = fileURLToPath(new URL('../../../snapshots/web/workspace-recency', import.meta.url))
 const SEED = fileURLToPath(new URL('../../../snapshots/web/seeded-history/session.v3.jsonl', import.meta.url))
@@ -86,11 +86,11 @@ describe('web e2e: workspace recency', () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-workspace-recency'))
     const titles = () => page.locator('[role="treeitem"]:not([aria-expanded]) [class*="title"]').allTextContents()
     const pick = async (name: string): Promise<void> => {
-      await page.getByRole('button', { name: 'View options' }).click()
+      await (await revealSidebarProjects(page)).getByRole('button', { name: 'View options', exact: true }).click()
       await page.getByRole('menuitem', { name, exact: true }).click()
     }
     const captureSidebar = async (): Promise<string> => {
-      await page.getByRole('button', { name: 'View options' }).hover()
+      await revealSidebarProjects(page)
       await expect.poll(() => page.getByRole('button', { name: /^Session actions for / }).count()).toBe(0)
       return captureStableAria(page, '[role="tree"][aria-label="Sessions"]', scaffold.workspaceCwd)
     }
@@ -198,7 +198,7 @@ describe('web e2e: workspace recency', () => {
     await page.getByRole('menuitem', { name: 'Fork session' }).click()
     const forked = `${TITLES[1]!} (1)`
     await expect.poll(titles).toEqual(['New Session', TITLES[0], forked, TITLES[1], TITLES[2]])
-    await page.getByRole('button', { name: 'View options' }).hover()
+    await revealSidebarProjects(page)
     await expect.poll(() => page.getByRole('button', { name: /^Session actions for / }).count()).toBe(0)
     await compareOrRefreshGolden(
       join(SNAPSHOT_DIR, 'manual-fork.expected.md'),

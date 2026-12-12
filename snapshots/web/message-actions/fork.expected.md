@@ -1,5 +1,6 @@
-- tree "Sessions":
-  - treeitem "Ungrouped" [expanded]
-  - treeitem "Use the read tool twice (2)"
-  - treeitem "Use the read tool twice (1)" [selected]
-  - treeitem "Use the read tool twice"
+- tree "Recent":
+  - treeitem "Recent" [expanded]
+  - group "Sessions":
+    - treeitem "Use the read tool twice (2)"
+    - treeitem "Use the read tool twice (1)" [selected]
+    - treeitem "Use the read tool twice"

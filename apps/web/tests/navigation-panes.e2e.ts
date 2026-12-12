@@ -127,7 +127,7 @@ describe('web e2e: navigation & panes over a rich seeded session', () => {
       }
     })
     // Arm before navigation so the Session response cannot be missed. The
-    // Workspace stream settles through the user-visible Ungrouped barrier.
+    // Workspace stream settles through the user-visible Recent barrier.
     const sessionBaseline = baselineResponse(page)
     const [, sessionResponse] = await Promise.all([
       page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' }),
@@ -135,11 +135,8 @@ describe('web e2e: navigation & panes over a rich seeded session', () => {
     ])
     await assertBaselineSucceeded(sessionResponse, 'session.list')
     await page.waitForSelector('[class*="frame"]', { timeout: 30_000 })
-    // The frame mounts before the asynchronous session-list baseline lands.
-    // Search must target the settled seeded row, not the startup input that
-    // the ready projection replaces (the compact layout dropped group session
-    // counts; the Ungrouped bucket row is the barrier).
-    await page.getByText('Ungrouped', { exact: true }).waitFor({ timeout: 30_000 })
+    // Wait for Recent: the frame mounts before the seeded session-list projection lands.
+    await page.getByRole('treeitem', { name: 'Recent', exact: true }).waitFor({ timeout: 30_000 })
   }, 120_000)
 
   afterEach(async () => {
@@ -194,11 +191,8 @@ describe('web e2e: navigation & panes over a rich seeded session', () => {
 
   it.skipIf(MODE === 'record')('finds an unopened seeded session by message content and opens it', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-navigation-search'))
-    // The API baselines can settle before React commits their projection. The
-    // seeded Ungrouped bucket row is the final user-visible barrier before
-    // editing search (the compact layout dropped group session counts).
-    await page.getByText('Ungrouped', { exact: true }).waitFor({ timeout: 30_000 })
-    // Search is a collapsed header action; expand it so the input is actionable.
+    // The Recent heading appearing confirms the cold Session projection is ready.
+    await page.getByRole('treeitem', { name: 'Recent', exact: true }).waitFor({ timeout: 30_000 })
     const searchButton = page.getByRole('button', { name: 'Search sessions' })
     if (await searchButton.getAttribute('aria-expanded') !== 'true') await searchButton.click()
     const search = page.getByPlaceholder('Search session names', { exact: false })
@@ -220,7 +214,7 @@ describe('web e2e: navigation & panes over a rich seeded session', () => {
     await page.getByRole('status', { name: 'Searching session history…' }).waitFor({ state: 'detached', timeout: 30_000 })
     await compareOrRefreshGolden(
       ID_SEARCH_EXPECTED,
-      await captureStableAria(page, '[class*="listArea"]', scaffold.workspaceCwd),
+      await captureStableAria(page, '[data-sidebar-list-area]', scaffold.workspaceCwd),
       MODE,
     )
 
@@ -229,14 +223,14 @@ describe('web e2e: navigation & panes over a rich seeded session', () => {
     await expect.poll(() => result.getByText('WATERFALL', { exact: false }).count(), {
       timeout: 10_000,
     }).toBeGreaterThanOrEqual(1)
-    const snapshot = (await captureStableAria(page, '[class*="listArea"]', scaffold.workspaceCwd))
+    const snapshot = (await captureStableAria(page, '[data-sidebar-list-area]', scaffold.workspaceCwd))
       .split(SEED_ID).join('{{seededId}}')
     await compareOrRefreshGolden(SEARCH_EXPECTED, snapshot, MODE)
 
     await result.click()
     // Search navigation returns to the browser with the opened Session row exposed.
     await expect.poll(() => search.inputValue(), { timeout: 5_000 }).toBe('')
-    const selectedRow = page.locator('[role="tree"][aria-label="Sessions"] [role="treeitem"][aria-selected="true"]')
+    const selectedRow = page.locator('[data-sidebar-section="recent"] [role="treeitem"][aria-selected="true"]')
     await expect.poll(() => selectedRow.count(), { timeout: 10_000 }).toBe(1)
     await expect.poll(() => page.getByText('FIRST_DONE', { exact: true }).count(), { timeout: 15_000 }).toBeGreaterThanOrEqual(1)
     await expect.poll(() => page.getByRole('heading', { name: 'Navigation Summary' }).count(), { timeout: 15_000 }).toBe(1)
@@ -432,7 +426,7 @@ describe('web e2e: navigation & panes over a rich seeded session', () => {
       observerSessionBaseline,
     ])
     await assertBaselineSucceeded(observerSessionResponse, 'observer session.list')
-    await observer.getByText('Ungrouped', { exact: true }).waitFor({ timeout: 30_000 })
+    await observer.getByRole('treeitem', { name: 'Recent', exact: true }).waitFor({ timeout: 30_000 })
     await ensureSeedOpen(observer)
 
     try {

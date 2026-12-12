@@ -174,6 +174,100 @@ function rerender(b: ReturnType<typeof mount>, overrides: Partial<WorkspaceBrows
   b.view.rerender(<WorkspaceBrowser {...b.props} />)
 }
 
+describe('WorkspaceBrowser sections', () => {
+  const order = () => Array.from(document.querySelectorAll<HTMLElement>('[data-sidebar-section]'), el => el.dataset.sidebarSection)
+  const button = (name: string) => screen.getByRole('button', { name })
+  const day = (offset: number) => {
+    const date = new Date()
+    date.setDate(date.getDate() + offset)
+    return `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, '0')}${String(date.getDate()).padStart(2, '0')}`
+  }
+  const task = (id: string, offset: number) => ({
+    ...workspace(id, [id], `[Agent] ${id}-0123456789ab`), path: `/work/${day(offset)}/${id}`,
+  })
+
+  it('keeps a hidden section in the saved order and restores every independent fold on reload', () => {
+    const items = [workspace('project', []), task('today', 0), task('yesterday', -1), task('old', -7)]
+    const props = {
+      useSessions: hook(sessionState([summary('loose', 1), summary('today', 2)])),
+      useWorkspaces: hook(workspaceState(items, [], [sid('today')])),
+    }
+    const b = mount(props)
+    expect(order()).toEqual(['pinned', 'projects', 'tasks', 'recent'])
+    expect(button('今天').getAttribute('aria-expanded')).toBe('true')
+    expect(button('昨天').getAttribute('aria-expanded')).toBe('false')
+    expect(button('更早').getAttribute('aria-expanded')).toBe('false')
+    expect(screen.getByText('[Agent] today-0123456789ab')).toBeTruthy()
+    fireEvent.click(button('今天'))
+    fireEvent.click(button('昨天'))
+    for (const name of ['置顶', '项目', '任务']) fireEvent.click(button(name))
+    expect(b.props.open).not.toHaveBeenCalled()
+    fireEvent.click(button('视图选项'))
+    expect(button('项目').getAttribute('aria-expanded')).toBe('false')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    act(() => {
+      b.store.actions.moveSection('projects', 'projects', 'before')
+      b.store.actions.moveSection('pinned', 'tasks', 'after')
+    })
+    expect(order()).toEqual(['projects', 'tasks', 'pinned', 'recent'])
+    act(() => { b.store.actions.moveSection('projects', 'pinned', 'after') })
+    expect(order()).toEqual(['tasks', 'pinned', 'projects', 'recent'])
+    rerender(b, { useWorkspaces: hook(workspaceState([])), useSessions: hook(sessionState([])) })
+    expect(order()).toEqual(['projects'])
+    b.view.unmount()
+    mount({ ...props, useWorkspaces: hook(workspaceState([...items, task('new', 0)], [], [sid('today')])) })
+    expect(order()).toEqual(['tasks', 'pinned', 'projects', 'recent'])
+    for (const name of ['置顶', '项目', '任务']) expect(button(name).getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(button('任务'))
+    expect(button('今天').getAttribute('aria-expanded')).toBe('false')
+    expect(button('昨天').getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('keeps explicit calendar choices across midnight while untreated days use their new defaults', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date(2026, 11, 31, 23, 59, 59))
+      const items = [task('old', -7), task('previous', -1), task('current', 0)]
+      const b = mount({ useWorkspaces: hook(workspaceState(items)) })
+      const dates = () => Array.from(document.querySelectorAll<HTMLElement>('[data-task-day]'), el => el.dataset.taskDay)
+      expect(dates()).toEqual(['20261231', '20261230', 'earlier'])
+      fireEvent.click(button('昨天'))
+      act(() => { vi.advanceTimersByTime(1000) })
+      expect(button('昨天').getAttribute('aria-expanded')).toBe('false')
+      expect(button('12月30日').getAttribute('aria-expanded')).toBe('true')
+      expect(screen.queryByText('今天')).toBeNull()
+      rerender(b, { useWorkspaces: hook(workspaceState([...items, task('new', 0)])) })
+      expect(button('今天').getAttribute('aria-expanded')).toBe('true')
+      expect(dates()).toEqual(['20270101', '20261231', '20261230', 'earlier'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('separates task roots from their project ancestor, moves pins once and reveals a hidden date from search', () => {
+    const items = [{ ...workspace('parent', []), path: '/work' }, task('target', -1)]
+    const b = mount({ useSessions: hook(sessionState([summary('target', 1)])), useWorkspaces: hook(workspaceState(items)) })
+    act(() => { b.store.actions.setGroupBy('workspace-tree') })
+    const target = '[Agent] target-0123456789ab'
+    fireEvent.click(button('昨天'))
+    fireEvent.click(screen.getByText(target))
+    expect(screen.getByText('target').closest('[data-sidebar-section]')?.getAttribute('data-sidebar-section')).toBe('tasks')
+    rerender(b, { useWorkspaces: hook(workspaceState(items, [], [sid('target')])) })
+    expect(screen.getAllByText('target')).toHaveLength(1)
+    expect(within(screen.getByRole('tree', { name: '置顶' })).getByText('target')).toBeTruthy()
+    rerender(b, { useWorkspaces: hook(workspaceState(items)) })
+    expect(screen.getAllByText('target')).toHaveLength(1)
+    fireEvent.click(button('昨天'))
+    fireEvent.click(button('任务'))
+    fireEvent.click(button('搜索会话'))
+    fireEvent.change(screen.getByPlaceholderText('搜索会话名称'), { target: { value: 'target' } })
+    fireEvent.click(screen.getByText('target'))
+    expect(button('任务').getAttribute('aria-expanded')).toBe('true')
+    expect(button('昨天').getAttribute('aria-expanded')).toBe('true')
+    expect(scrollIntoView.mock.instances.at(-1)).toBe(screen.getByText('target').closest('[role="treeitem"]'))
+  })
+})
+
 describe('WorkspaceBrowser', () => {
   it.each([
     ['workspace', 'manual'], ['workspace', 'updated'],
@@ -193,7 +287,7 @@ describe('WorkspaceBrowser', () => {
     })
     const ordinary = () => screen.getByRole('tree', { name: '会话' })
     const header = b.view.container.querySelector<HTMLElement>('[data-sidebar-workspace-header]')!
-    const headerTitle = groupBy === 'flat' ? '会话' : '工作区'
+    const headerTitle = groupBy === 'flat' ? '会话' : '项目'
     const parent = (title: string) => within(ordinary()).getByText(title).closest('[role="treeitem"]')?.parentElement?.parentElement
     const ownerBefore = [parent('alpha-session'), parent('beta-session')]
     if (groupBy !== 'flat') expect(ownerBefore[0]).not.toBe(ownerBefore[1])
@@ -205,7 +299,7 @@ describe('WorkspaceBrowser', () => {
     expect(keys).toEqual((orderBy === 'updated' ? ['alpha-session', 'beta-session'] : ['beta-session', 'alpha-session'])
       .map(id => `session:${id}`))
     expect(pinned.compareDocumentPosition(header) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(header.nextElementSibling).toBe(ordinary().closest('[data-sidebar-list-area]'))
+    expect(header.closest('[data-sidebar-section]')).toBe(ordinary().closest('[data-sidebar-section]'))
     expect(within(header).getByText(headerTitle).getAttribute('aria-hidden')).toBeNull()
     expect(within(header).getByRole('button', { name: '视图选项' })).toBeTruthy()
     expect(screen.getAllByText(headerTitle, { exact: true })).toHaveLength(1)
@@ -216,7 +310,7 @@ describe('WorkspaceBrowser', () => {
     rerender(b, { useWorkspaces: hook(workspaceState(items)) })
     expect(screen.queryByRole('heading', { name: '置顶' })).toBeNull()
     expect(screen.getAllByText(headerTitle, { exact: true })).toHaveLength(1)
-    expect(header.nextElementSibling).toBe(ordinary().closest('[data-sidebar-list-area]'))
+    expect(header.closest('[data-sidebar-section]')).toBe(ordinary().closest('[data-sidebar-section]'))
     expect(parent('alpha-session')).toBe(ownerBefore[0])
     expect(parent('beta-session')).toBe(ownerBefore[1])
   })
@@ -229,14 +323,14 @@ describe('WorkspaceBrowser', () => {
     })
     expect(within(screen.getByRole('tree', { name: '置顶' })).getByText('loose-pin')).toBeTruthy()
     expect(screen.queryByText('暂无会话')).toBeNull()
-    expect(screen.queryByText('未分组')).toBeNull()
+    expect(screen.queryByText('最近')).toBeNull()
 
     rerender(b, { useWorkspaces: hook(workspaceState([], [sid('loose-pin')], [sid('loose-pin')])) })
     expect(screen.queryByRole('heading', { name: '置顶' })).toBeNull()
-    act(() => b.store.actions.setArchivedFilter('only'))
+    act(() => { b.store.actions.setArchivedFilter('only') })
     expect(screen.queryByRole('tree', { name: '置顶' })).toBeNull()
-    if (mode === 'workspace') fireEvent.click(screen.getByText('未分组'))
-    expect(within(screen.getByRole('tree', { name: '会话' })).getByText('loose-pin')).toBeTruthy()
+    if (mode === 'workspace') fireEvent.click(screen.getByText('最近'))
+    expect(within(screen.getByRole('tree', { name: mode === 'flat' ? '会话' : '最近' })).getByText('loose-pin')).toBeTruthy()
   })
 
   it('moves focus with a pinned row and keeps it in the sidebar when the row returns to a folded group', () => {
@@ -248,7 +342,7 @@ describe('WorkspaceBrowser', () => {
     fireEvent.click(screen.getByText('alpha'))
     const row = () => screen.getByRole('treeitem', { name: /focus-target/ })
     const original = row()
-    act(() => original.focus())
+    act(() => { original.focus() })
     rerender(b, { useWorkspaces: hook(workspaceState(items, [], [sid('focus-target')])) })
     expect(row()).not.toBe(original)
     expect(document.activeElement).toBe(row())
@@ -621,7 +715,7 @@ describe('WorkspaceBrowser', () => {
       useSessions: hook(sessions),
       useWorkspaces: hook(workspaceState([workspace('alpha', ['alpha-s']), workspace('beta', ['beta-s'])])),
     })
-    expect(screen.getByText('工作区')).toBeTruthy()
+    expect(screen.getByText('项目')).toBeTruthy()
     expect(screen.getByText('alpha')).toBeTruthy()
     // Sessions hidden while their group is folded.
     expect(screen.queryByText('alpha-s')).toBeNull()
@@ -647,7 +741,7 @@ describe('WorkspaceBrowser', () => {
     expect(screen.getByRole('menuitem', { name: '手动排序' }).hasAttribute('disabled')).toBe(false)
     fireEvent.click(screen.getByRole('menuitem', { name: '按工作区' }))
     expect(b.store.getSnapshot().groupBy).toBe('workspace')
-    expect(screen.getByText('工作区')).toBeTruthy()
+    expect(screen.getByText('项目')).toBeTruthy()
 
     // Escape closes the menu without picking.
     fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
@@ -1498,8 +1592,8 @@ describe('WorkspaceBrowser', () => {
     })
     // The loose session's group is UNGROUPED_KEY: expanded by the effect.
     expect(screen.getByText('loose')).toBeTruthy()
-    expect(screen.queryByRole('button', { name: '工作区“未分组”的操作' })).toBeNull()
-    expect(screen.queryByRole('button', { name: '在“未分组”中新建会话' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '工作区“最近”的操作' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '在“最近”中新建会话' })).toBeNull()
   })
 
   it('keeps an already-expanded group when the selection moves within it', () => {
@@ -2038,7 +2132,7 @@ describe('WorkspaceBrowser', () => {
     try {
       const b = mount()
       const add = screen.getByRole('button', { name: '添加工作区' })
-      const header = add.closest('[class*="sectionHeader"]')!
+      const header = b.view.container.querySelector('[data-sidebar-search-row]')!
       // jsdom observes the motion opt-in; the browser suite measures the resulting transitions.
       const motionEnabled = () => header.className.includes('searchSpacingMotion')
       expect(motionEnabled()).toBe(false)
@@ -2060,7 +2154,7 @@ describe('WorkspaceBrowser', () => {
       expect(input.value).toBe('')
       expect(screen.getByRole('button', { name: '搜索会话' }).getAttribute('aria-expanded')).toBe('false')
       expect(screen.getByRole('button', { name: '添加工作区' })).toBe(add)
-      expect(add.closest('[class*="sectionHeader"]')).toBe(header)
+      expect(b.view.container.querySelector('[data-sidebar-search-row]')).toBe(header)
       rerender(b, { wide: false })
       fireEvent.click(screen.getByRole('button', { name: '搜索会话' }))
       rerender(b, { wide: true })
@@ -2153,7 +2247,7 @@ describe('WorkspaceBrowser', () => {
       const expandSidebar = vi.fn()
       const b = mount({ wide: false, expandSidebar })
       // No wide chrome in rail state.
-      expect(screen.queryByText('工作区')).toBeNull()
+      expect(screen.queryByText('项目')).toBeNull()
       expect(screen.queryByPlaceholderText('搜索会话名称')).toBeNull()
       fireEvent.click(screen.getByRole('button', { name: '搜索会话' }))
       expect(expandSidebar).toHaveBeenCalledTimes(1)
@@ -2485,7 +2579,7 @@ describe('WorkspaceBrowser', () => {
       useSessions: hook(sessions),
       useWorkspaces: hook(workspaceState([])),
     })
-    fireEvent.click(screen.getByText('未分组'))
+    fireEvent.click(screen.getByText('最近'))
 
     const dragAfter = (sourceTitle: string, targetTitle: string): void => {
       const source = screen.getByText(sourceTitle).closest('[role="treeitem"]') as HTMLElement
@@ -2743,9 +2837,9 @@ describe('WorkspaceBrowser', () => {
     })
     browser.openDialog(wid('alpha'), 'Alpha', 'delete')
     const dialog = screen.getByRole('dialog', { name: '删除工作区' })
-    expect(dialog.textContent).toContain('将把“Alpha”从工作区列表中移除')
+    expect(dialog.textContent).toContain('将把“Alpha”从侧栏中移除')
     expect(dialog.textContent).toContain('文件夹与会话记录会保留')
-    expect(dialog.textContent).toContain('其会话将显示在“未分组”下')
+    expect(dialog.textContent).toContain('其会话将显示在“最近”下')
 
     const confirm = screen.getByRole<HTMLButtonElement>('button', { name: '删除工作区' })
     fireEvent.click(confirm)

@@ -23,7 +23,7 @@ import {
   acknowledgeReloadConnectionLoss, assertFixtureInventory, captureStableAria, compareOrRefreshGolden,
   launchWebScaffold, readPersistedEvents, seedSession, watchConsole, webSnapshotMode, type WebScaffold,
 } from './scaffold.ts'
-import { newEnglishPage, saveFailureShot } from './support.ts'
+import { newEnglishPage, saveFailureShot, revealSidebarProjects } from './support.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 
 const SNAPSHOT_DIR = fileURLToPath(new URL('../../../snapshots/web/workspace-management', import.meta.url))
@@ -52,7 +52,7 @@ describe('web e2e: workspace management (create / rename / grouping / hover affo
    * the click lands in the dialog with no menu in between.
    */
   async function browseTo(path: string): Promise<Locator> {
-    await page.getByRole('button', { name: 'Add workspace' }).click()
+    await (await revealSidebarProjects(page)).getByRole('button', { name: 'Add workspace', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: 'Select Workspace Directory' })
     await dialog.waitFor({ timeout: 10_000 })
     await dialog.getByRole('button', { name: 'Edit path' }).click()
@@ -133,7 +133,7 @@ describe('web e2e: workspace management (create / rename / grouping / hover affo
 
   beforeAll(async () => {
     scaffold = await launchWebScaffold({})
-    // Seed one cold session (Ungrouped bucket) for the flat view + hover card.
+    // Seed one cold session (Recent bucket) for the flat view + hover card.
     const sessionCwd = join(scaffold.workspaceCwd, 'workspace')
     await mkdir(sessionCwd, { recursive: true })
     await writeFile(join(sessionCwd, 'a.txt'), 'alpha\n')
@@ -285,9 +285,9 @@ describe('web e2e: workspace management (create / rename / grouping / hover affo
     const dialog = page.getByRole('dialog', { name: 'Delete workspace' })
     await dialog.waitFor({ timeout: 10_000 })
     const copy = await dialog.textContent()
-    expect(copy).toContain('workspace list')
+    expect(copy).toContain('from the sidebar')
     expect(copy).toContain('folder and session logs will be kept')
-    expect(copy).toContain('sessions will appear under Ungrouped')
+    expect(copy).toContain('sessions will appear under Recent')
     await dialog.getByRole('button', { name: 'Delete workspace' }).click()
     await expect.poll(() => dialog.count(), { timeout: 10_000 }).toBe(0)
 
@@ -296,7 +296,7 @@ describe('web e2e: workspace management (create / rename / grouping / hover affo
       () => page.getByRole('button', { name: `Workspace actions for ${workspace.title}` }).count(),
       { timeout: 10_000 },
     ).toBe(0)
-    await expect.poll(() => page.getByText('Ungrouped', { exact: true }).count(), { timeout: 10_000 })
+    await expect.poll(() => page.locator('[data-sidebar-section="recent"]').count(), { timeout: 10_000 })
       .toBeGreaterThanOrEqual(1)
     await expect.poll(
       () => page.locator('[role="treeitem"][aria-selected="true"]').count(),
@@ -324,7 +324,7 @@ describe('web e2e: workspace management (create / rename / grouping / hover affo
       { timeout: 10_000 },
     ).not.toEqual([])
     expect(reregistered?.sessionIds).not.toContain(SEED_ID)
-    await expect.poll(() => page.getByText('Ungrouped', { exact: true }).count(), { timeout: 10_000 })
+    await expect.poll(() => page.locator('[data-sidebar-section="recent"]').count(), { timeout: 10_000 })
       .toBeGreaterThanOrEqual(1)
     expect(await readFile(join(scaffold.workspaceCwd, 'workspace', 'a.txt'), 'utf8')).toBe('alpha\n')
     await stat(seededLogPath)
@@ -342,7 +342,7 @@ describe('web e2e: workspace management (create / rename / grouping / hover affo
     await page.reload({ waitUntil: 'load' })
     await page.waitForSelector('[class*="frame"]', { timeout: 30_000 })
     acknowledgeReloadConnectionLoss(tripwire, warningStart)
-    await expect.poll(() => page.getByText('Ungrouped', { exact: true }).count(), { timeout: 15_000 })
+    await expect.poll(() => page.locator('[data-sidebar-section="recent"]').count(), { timeout: 15_000 })
       .toBeGreaterThanOrEqual(1)
     await expect.poll(
       () => page.locator('[role="treeitem"][aria-selected="true"]').count(),
@@ -413,26 +413,30 @@ describe('web e2e: workspace management (create / rename / grouping / hover affo
   it('switches to the flat "In one list" view and persists the preference', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-ws-flat'))
     // Grouped default: workspace group rows render (the seeded session sits
-    // under Ungrouped; the created workspaces are empty groups).
-    await expect.poll(() => page.getByText('Workspaces', { exact: true }).count(), { timeout: 10_000 }).toBe(1)
+    // under Recent; the created workspaces are empty groups).
+    await expect.poll(() => page.locator('[data-sidebar-workspace-header]').getByRole('button', { name: 'Projects', exact: true }).count(), { timeout: 10_000 }).toBe(1)
     // Grouping and ordering moved into the View options menu.
-    await page.getByRole('button', { name: 'View options' }).click()
+    await (await revealSidebarProjects(page)).getByRole('button', { name: 'View options', exact: true }).click()
     await page.getByRole('menuitem', { name: 'In one list' }).click()
     // Flat mode: the section label flips and the seeded session is a
     // top-level row with no group headers above it.
-    await expect.poll(() => page.getByText('Sessions', { exact: true }).count(), { timeout: 10_000 }).toBeGreaterThanOrEqual(1)
-    await expect.poll(() => page.getByText('Ungrouped', { exact: true }).count(), { timeout: 5_000 }).toBe(0)
-    await expect.poll(() => page.locator('[role="treeitem"]').count(), { timeout: 10_000 }).toBeGreaterThanOrEqual(1)
+    const flatLabel = page.locator('[data-sidebar-workspace-header]').getByText('Sessions', { exact: true })
+    const flatRow = page.locator(`[data-sidebar-section="projects"] [data-row-key="session:${SEED_ID}"]`)
+    await flatLabel.waitFor({ timeout: 10_000 })
+    await expect.poll(() => page.locator('[data-sidebar-section="recent"]').count(), { timeout: 5_000 }).toBe(0)
+    await flatRow.waitFor({ timeout: 10_000 })
     expect(await page.evaluate(() => localStorage.getItem('dsh.workspace.view.v5'))).toContain('flat')
     // Persisted across reload; then restore grouped for inter-spec hygiene.
     const warningStart = tripwire.warnings.length
     await page.reload({ waitUntil: 'load' })
     await page.waitForSelector('[class*="frame"]', { timeout: 30_000 })
     acknowledgeReloadConnectionLoss(tripwire, warningStart)
-    await expect.poll(() => page.getByText('Ungrouped', { exact: true }).count(), { timeout: 15_000 }).toBe(0)
-    await page.getByRole('button', { name: 'View options' }).click()
+    await flatLabel.waitFor({ timeout: 15_000 })
+    await flatRow.waitFor({ timeout: 15_000 })
+    expect(await page.locator('[data-sidebar-section="recent"]').count()).toBe(0)
+    await (await revealSidebarProjects(page)).getByRole('button', { name: 'View options', exact: true }).click()
     await page.getByRole('menuitem', { name: 'WorkSpace', exact: true }).click()
-    await expect.poll(() => page.getByText('Ungrouped', { exact: true }).count(), { timeout: 10_000 }).toBeGreaterThanOrEqual(1)
+    await expect.poll(() => page.locator('[data-sidebar-section="recent"]').count(), { timeout: 10_000 }).toBeGreaterThanOrEqual(1)
     expect(tripwire.pageErrors).toEqual([])
   }, 90_000)
 
@@ -504,24 +508,17 @@ describe('web e2e: workspace management (create / rename / grouping / hover affo
   }, 60_000)
 
   /**
-   * Expand Ungrouped and return its only non-blank session row. A selected
+   * Expand Recent and return its only non-blank session row. A selected
    * blank Session from a deleted Workspace may also be visible, without actions.
    * @returns the session row locator, already present.
    */
   async function seededSessionRow(target = page) {
-    const ungroupedRow = target.getByText('Ungrouped', { exact: true }).locator('..').locator('..')
-    const ungroupedSection = ungroupedRow.locator('..')
-    // Initial-current auto-expansion can race this gesture; converge on
-    // expanded rather than assuming which update wins first.
-    await expect.poll(async () => {
-      if (await ungroupedRow.getAttribute('aria-expanded') !== 'true') {
-        await target.getByText('Ungrouped', { exact: true }).click()
-        await target.waitForTimeout(50)
-      }
-      return await ungroupedRow.getAttribute('aria-expanded')
-    }, { timeout: 5_000 }).toBe('true')
+    const recent = target.locator('[data-sidebar-section="recent"]')
+    const header = recent.getByRole('treeitem', { name: 'Recent', exact: true })
+    await header.waitFor({ timeout: 10_000 })
+    if (await header.getAttribute('aria-expanded') !== 'true') await header.click()
     // CSS includes the actions button while it is hidden until row hover.
-    const rows = ungroupedSection.locator('[role="treeitem"]')
+    const rows = recent.locator('[role="treeitem"]')
       .filter({ has: target.locator('button[aria-label^="Session actions for "]') })
     await expect.poll(() => rows.count(), { timeout: 10_000 }).toBe(1)
     return rows.first()
@@ -752,14 +749,12 @@ describe('web e2e: workspace management (create / rename / grouping / hover affo
           const consoleWatch = watchConsole(ui)
           await ui.context().grantPermissions(['clipboard-read', 'clipboard-write'])
           await ui.goto(hoverScaffold.authenticatedUrl)
-          await ui.getByRole('button', { name: 'View options' }).click()
+          await (await revealSidebarProjects(ui)).getByRole('button', { name: 'View options', exact: true }).click()
           await ui.getByRole('menuitem', { name: layout, exact: true }).click()
           if (layout !== 'In one list') {
-            const header = ui.getByText('Ungrouped', { exact: true }).locator('..').locator('..')
-            await expect.poll(async () => {
-              if (await header.getAttribute('aria-expanded') !== 'true') await ui.getByText('Ungrouped', { exact: true }).click()
-              return header.getAttribute('aria-expanded')
-            }).toBe('true')
+            const header = ui.locator('[data-sidebar-section="recent"]').getByRole('treeitem', { name: 'Recent', exact: true })
+            if (await header.getAttribute('aria-expanded') !== 'true') await header.click()
+            await expect.poll(() => header.getAttribute('aria-expanded')).toBe('true')
           }
           const first = ui.locator('[data-row-key="session:hover-first"]').getByText('Hover first', { exact: true })
           const second = ui.locator('[data-row-key="session:hover-second"]').getByText('Hover second', { exact: true })
@@ -867,7 +862,7 @@ describe('web e2e: workspace management (create / rename / grouping / hover affo
     onTestFailed(() => saveFailureShot(page, 'web-e2e-ws-archive'))
     const initialRow = await seededSessionRow()
     // Selecting the seed hides any blank stray left by Workspace deletion,
-    // so archiving this last visible Ungrouped Session must remove the bucket.
+    // so archiving this only visible loose Session must remove Recent.
     await initialRow.click()
     const { title } = await scaffold.ctx.sessionController.rename({
       sessionId: brandString<SessionId>(SEED_ID), title: `Archive target ${SEED_ID}`,
@@ -878,16 +873,16 @@ describe('web e2e: workspace management (create / rename / grouping / hover affo
     })
     await expect.poll(() => sessionRow.count(), { timeout: 10_000 }).toBe(1)
     await expect.poll(() => sessionRow.getAttribute('aria-selected'), { timeout: 10_000 }).toBe('true')
-    const ungroupedSection = page.getByText('Ungrouped', { exact: true }).locator('..').locator('..').locator('..')
-    await expect.poll(() => ungroupedSection.locator('[role="treeitem"]').count(), { timeout: 10_000 }).toBe(2)
+    const recent = page.locator('[data-sidebar-section="recent"]')
+    await expect.poll(() => recent.locator('[data-row-key^="session:"]').count(), { timeout: 10_000 }).toBe(1)
     // Row menu: hover reveals the actions button; Archive session commits
     // without a confirmation dialog (non-destructive: log + accounting stay).
     await clickHoverAction(sessionRow, `Session actions for ${title}`)
     await page.getByRole('menuitem', { name: 'Archive session' }).click()
     // The row disappears on the archive-set echo; with no other visible
-    // stray, the whole Ungrouped bucket withdraws.
+    // stray, the Recent section disappears.
     await expect.poll(() => sessionRow.count(), { timeout: 10_000 }).toBe(0)
-    await expect.poll(() => page.getByText('Ungrouped', { exact: true }).count(), { timeout: 10_000 }).toBe(0)
+    await expect.poll(() => page.locator('[data-sidebar-section="recent"]').count(), { timeout: 10_000 }).toBe(0)
     // Durable on the host: the registry-global set carries the id while the
     // session log itself stays in persistence untouched.
     expect([...scaffold.ctx.workspaceRegistry.archivedSessionIds]).toEqual([brandString<SessionId>(SEED_ID)])
@@ -897,7 +892,7 @@ describe('web e2e: workspace management (create / rename / grouping / hover affo
     await page.reload({ waitUntil: 'load' })
     await page.waitForSelector('[class*="frame"]', { timeout: 30_000 })
     acknowledgeReloadConnectionLoss(tripwire, warningStart)
-    await expect.poll(() => page.getByText('Workspaces', { exact: true }).count(), { timeout: 15_000 }).toBe(1)
+    await expect.poll(() => page.locator('[data-sidebar-workspace-header]').getByRole('button', { name: 'Projects', exact: true }).count(), { timeout: 15_000 }).toBe(1)
     // The last Session can leave the new-session page with no selected row.
     // Wait for composer focus so reconnection cannot steal the next editor's focus.
     await expect.poll(
@@ -905,7 +900,7 @@ describe('web e2e: workspace management (create / rename / grouping / hover affo
         .evaluate(element => element === document.activeElement),
       { timeout: 15_000 },
     ).toBe(true)
-    // The archived row must not resurface (the Ungrouped bucket itself may
+    // The archived row must not resurface (the Recent section itself may
     // reappear if selection restore lands on another stray — not this test's
     // concern).
     expect(await sessionRow.count()).toBe(0)
@@ -953,7 +948,7 @@ describe('web e2e: workspace management (create / rename / grouping / hover affo
     const section = parent.locator('xpath=ancestor::*[contains(@class, "groupSection")][1]')
     await page.getByRole('tree', { name: 'Sessions', exact: true }).getByText('project-one', { exact: true }).waitFor()
     expect(await section.getByText('project-one', { exact: true }).count()).toBe(0)
-    await page.getByRole('button', { name: 'View options', exact: true }).click()
+    await (await revealSidebarProjects(page)).getByRole('button', { name: 'View options', exact: true }).click()
     const optionsExpected = fileURLToPath(new URL('./expected/workspace-management/grouping-options.expected.md', import.meta.url))
     await compareOrRefreshGolden(optionsExpected, await captureStableAria(page, '[role="menu"]', scaffold.workspaceCwd), MODE)
     await page.getByRole('menuitem', { name: 'Workspace Tree', exact: true }).click()
@@ -1007,11 +1002,11 @@ describe('web e2e: workspace management (create / rename / grouping / hover affo
     expect(await parent.getAttribute('aria-expanded')).toBe('false')
     await parent.click()
     await section.getByText('project-two', { exact: true }).waitFor()
-    await page.getByRole('button', { name: 'View options', exact: true }).click()
+    await (await revealSidebarProjects(page)).getByRole('button', { name: 'View options', exact: true }).click()
     await page.getByRole('menuitem', { name: 'WorkSpace', exact: true }).click()
     await page.getByRole('tree', { name: 'Sessions', exact: true }).getByText('project-two', { exact: true }).waitFor()
     expect(await section.getByText('project-two', { exact: true }).count()).toBe(0)
-    await page.getByRole('button', { name: 'View options', exact: true }).click()
+    await (await revealSidebarProjects(page)).getByRole('button', { name: 'View options', exact: true }).click()
     await page.getByRole('menuitem', { name: 'Workspace Tree', exact: true }).click()
     await section.getByText('project-two', { exact: true }).waitFor()
     const previousParentSessionIds = [...parentWorkspace.sessionIds]
