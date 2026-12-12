@@ -1,5 +1,6 @@
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { zstdDecompressSync } from 'node:zlib'
+import { closeOpenAICodexWebSocketSessions, resetOpenAICodexWebSocketDebugStats } from '@earendil-works/pi-ai/api/openai-codex-responses'
 import { Context } from '@deepseek-ai/cordis'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -205,6 +206,78 @@ async function codexSession(transport: 'sse' | 'auto' = 'sse') {
 function prompt(text: string) {
   return createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
 }
+
+it('retries a mid-stream WebSocket error at the same tier without replaying or dispatching a failed tool call', async () => {
+  const payloads: object[] = []
+  vi.stubGlobal('WebSocket', class extends EventTarget {
+    readonly readyState = 1
+
+    constructor() {
+      super()
+      queueMicrotask(() => { this.dispatchEvent(new Event('open')) })
+    }
+
+    send(body: string): void {
+      payloads.push(requestBody(body))
+      const id = payloads.length === 1 ? 'committed' : 'discarded'
+      const frames = responseEvents(id, { type: 'function_call', id: `item_${id}`, call_id: `call_${id}`, name: 'publish', arguments: '{}' })
+      queueMicrotask(() => {
+        if (id === 'discarded') frames.pop()
+        for (const data of frames) this.dispatchEvent(new MessageEvent('message', { data }))
+        if (id === 'discarded') this.dispatchEvent(new Event('error'))
+      })
+    }
+
+    close(): void {}
+  })
+  vi.stubGlobal('fetch', (_url: string, init: RequestInit) => {
+    payloads.push(requestBody(init.body))
+    return Promise.resolve(sseResponse())
+  })
+  const { agent, ctx } = await codexSession('auto')
+  onTestFinished(() => {
+    closeOpenAICodexWebSocketSessions(agent.id)
+    resetOpenAICodexWebSocketDebugStats(agent.id)
+  })
+  let executions = 0
+  ctx.effect(() => ctx.tools.register(defineContentToolFixture({
+    name: 'publish', description: 'Publish once', parameters: {},
+    async execute() { executions++; return [{ type: 'text', text: 'published' }] },
+  })))
+  agent.model.select({ provider: PROVIDER, model: MODEL, speed: 'fast' })
+  agent.followup(prompt('Publish once'))
+  await agent.whenIdle()
+
+  const log = agent.session.snapshotEvents()
+  expect(log.filter(event => event.type === 'llm/retry')).toMatchObject([
+    { data: { turn: 1, step: 2, failure: { code: 'TRANSPORT', message: 'WebSocket error' } } },
+  ])
+  expect(payloads).toHaveLength(3)
+  expect(payloads[2]).toMatchObject({ service_tier: 'priority' })
+  expect(payloads[2]).toHaveProperty('input', expect.arrayContaining([
+    expect.objectContaining({ type: 'function_call_output', call_id: 'call_committed', output: 'published' }),
+  ]))
+  expect(JSON.stringify(payloads[2])).not.toContain('call_discarded')
+  expect(JSON.stringify(log.filter(event => event.type === 'assistant/attempt'))).toContain('call_discarded')
+  expect(executions).toBe(1)
+  expect(log.filter(event => event.type === 'turn/end')).toMatchObject([{ data: { reason: { kind: 'completed' } } }])
+})
+
+it('does not retry a Codex API rejection with the same WebSocket error text', async () => {
+  const fetch = vi.fn(async () => Response.json(
+    { error: { type: 'invalid_request_error', message: 'WebSocket error' } },
+    { status: 400, headers: { 'x-request-id': 'req_rejected' } },
+  ))
+  vi.stubGlobal('fetch', fetch)
+  const { agent } = await codexSession()
+  agent.followup(prompt('Rejected request'))
+  await agent.whenIdle()
+
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(agent.session.snapshotEvents().find(event => event.type === 'turn/end')).toMatchObject({
+    data: { reason: { kind: 'error', error: { code: 'INVALID_REQUEST', status: 400, requestId: 'req_rejected', message: 'WebSocket error' } } },
+  })
+})
 
 it('retries at the captured tier and uses the new tier for the next tool continuation', async () => {
   const payloads: object[] = []

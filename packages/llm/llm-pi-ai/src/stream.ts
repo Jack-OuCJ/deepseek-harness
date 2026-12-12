@@ -70,10 +70,10 @@ function transportCode(message: string): Extract<BuiltinLlmFailureCode, 'TIMEOUT
  * @param message - pi-ai's rendered error text.
  * @param status - the HTTP status of the response that failed the call, when
  *   pi-ai reported one; without it the status rules read the text.
- * @param rawStopReason - the provider's terminal stream reason, when available.
+ * @param output - terminal assistant message carrying provider diagnostics and the raw stop reason.
  * @returns the harness failure code.
  */
-function classifyPiAiError(message: string, status?: number, rawStopReason?: string): BuiltinLlmFailureCode {
+function classifyPiAiError(message: string, status: number | undefined, output: AssistantMessage): BuiltinLlmFailureCode {
   // Not every protocol leads its text with the status: `openai-responses`
   // renders `<provider> API error (<status>): <body>` and Gemini renders the
   // JSON body alone, so a reported status replaces the scan of quoted bodies.
@@ -88,9 +88,14 @@ function classifyPiAiError(message: string, status?: number, rawStopReason?: str
   if (/\b5\d\d\b/.test(statusSource)) return 'SERVER'
   // pi-ai renders this gateway wording with or without its error code, depending on the stream event that carried it.
   if (status === undefined && /upstream.?sse.?stream.?failed/i.test(message)) return 'TRANSPORT'
+  // A failed WebSocket connection can fall back to SSE. Only a confirmed
+  // mid-stream interruption distinguishes this text from an API rejection.
+  if (status === undefined && message === 'WebSocket error' && output.diagnostics?.some(diagnostic =>
+    diagnostic.type === 'provider_transport_failure' && diagnostic.details?.phase === 'after_message_stream_start',
+  )) return 'TRANSPORT'
   // Gemini ends a generation with this stop for a transient failure on its side, which pi-ai
   // retries. `MALFORMED_FUNCTION_CALL` reports invalid model output and keeps `PI_AI_ERROR`.
-  if (status === undefined && rawStopReason === 'MALFORMED_RESPONSE') return 'SERVER'
+  if (status === undefined && output.rawStopReason === 'MALFORMED_RESPONSE') return 'SERVER'
   // pi-ai gives the same Gemini stop this wording when OpenRouter relays it as a completed turn without visible output.
   if (status === undefined && /returned an empty response/i.test(message)) return EMPTY_RESPONSE_CODE
   if (status === undefined && /^Throttling error:/i.test(message)) return 'RATE_LIMIT'
@@ -169,7 +174,8 @@ function responseFacts(
  *   `contextWindow`, and zero-output `length` usage that fills the window map
  *   to `CONTEXT_WINDOW_EXCEEDED`; a `stop` with no content blocks maps to an
  *   `EMPTY_RESPONSE` error, while terminal `pending` and `deferred` states map
- *   to non-retryable `PI_AI_ERROR` failures.
+ *   to non-retryable `PI_AI_ERROR` failures. A bare `WebSocket error` maps to
+ *   `TRANSPORT` only with a mid-stream transport diagnostic.
  */
 export function mapStopReason(message: AssistantMessage, contextWindow?: number, response?: ProviderResponse): FinishReason {
   const piAiOverflow = isContextOverflow(message, contextWindow)
@@ -217,14 +223,9 @@ export function mapStopReason(message: AssistantMessage, contextWindow?: number,
     }
     case 'error': {
       const text = message.errorMessage ?? 'pi-ai stream error'
-      return {
-        kind: 'error',
-        failure: {
-          message: text,
-          code: classifyPiAiError(text, failedResponse(text, response)?.status, message.rawStopReason),
-          ...responseFacts(text, response),
-        },
-      }
+      const facts = responseFacts(text, response)
+      const code = classifyPiAiError(text, facts.status, message)
+      return { kind: 'error', failure: { message: text, code, ...facts } }
     }
   }
 }

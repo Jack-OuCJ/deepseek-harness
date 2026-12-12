@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for guide.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/upgrade-guide/v0.2.3-alpha.3/pi-ai-websocket-error/guide.md
+/:
+  en: a93d4e25e8bcec5f
+  zh: 03188810852d27a5
+/pi-ai-websocket-error-classification:
+  en: 0bbc906385c420cb
+  zh: 2c5f62accba359e2
+/pi-ai-websocket-error-classification/change:
+  en: 15b1471fe5e73ad8
+  zh: c9f5be9c7bec3140
+/pi-ai-websocket-error-classification/migration:
+  en: 6020a6da88901f90
+  zh: bcca5bd33a9b0801

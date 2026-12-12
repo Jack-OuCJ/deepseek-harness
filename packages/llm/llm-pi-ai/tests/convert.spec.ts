@@ -1103,6 +1103,35 @@ describe('mapStopReason / mapUsage', () => {
   })
 
   it.each([
+    ['provider_transport_failure', 'after_message_stream_start', 'TRANSPORT'],
+    ['provider_transport_failure', 'before_message_stream_start', 'PI_AI_ERROR'],
+    ['provider_transport_failure', undefined, 'PI_AI_ERROR'],
+    ['other', 'after_message_stream_start', 'PI_AI_ERROR'],
+  ] as const)('maps a bare WebSocket error with diagnostic %s at %s to %s', (type, phase, code) => {
+    const errorMessage = 'WebSocket error'
+    expect(mapStopReason(assistant({
+      stopReason: 'error', errorMessage,
+      diagnostics: [{ type, timestamp: 0, ...phase && { details: { phase } } }],
+    }))).toEqual({ kind: 'error', failure: { message: errorMessage, code } })
+  })
+
+  it('does not infer a transport failure from the WebSocket error text alone', () => {
+    const message = assistant({ stopReason: 'error', errorMessage: 'WebSocket error' })
+    expect(mapStopReason(message)).toMatchObject({ kind: 'error', failure: { code: 'PI_AI_ERROR' } })
+  })
+
+  it('keeps HTTP rejection details when the reported text matches a socket error', () => {
+    const message = assistant({
+      stopReason: 'error', errorMessage: 'WebSocket error',
+      diagnostics: [{ type: 'provider_transport_failure', timestamp: 0, details: { phase: 'after_message_stream_start' } }],
+    })
+    expect(mapStopReason(message, undefined, { status: 400, headers: { 'x-request-id': 'req_bad' } })).toEqual({
+      kind: 'error',
+      failure: { message: 'WebSocket error', code: 'INVALID_REQUEST', status: 400, requestId: 'req_bad' },
+    })
+  })
+
+  it.each([
     'other side closed',
     'HTTP2 request did not get a response',
     'WebSocket closed unexpectedly',
