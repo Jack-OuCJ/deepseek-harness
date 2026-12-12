@@ -72,7 +72,7 @@ Request `agentOptions` override `provider`, `model`, and `maxTokens` independent
 
 ### What you get
 
-A successful run returns the child's final assistant text (or accumulated partial text after cancellation) as result output. The child's model route, tools, and session come from the child runtime itself — the parent supplies the task, working directory, and `initialize` route. The child's last durable `turn/end` maps into the seam vocabulary: `completed` and `max-tokens` pass through, `blocked` becomes `refusal`, and an unexpected or missing terminal becomes `error`. An `aborted` result stays aborted; only a child-side `disposed` cause adds a `child-disposed` diagnostic.
+A successful run returns the child's final assistant text (or accumulated partial text after cancellation) as result output. The child's model route, tools, and session come from the child runtime itself — the parent supplies the task, working directory, `initialize` route, and a speed preference bound to the child's Session id. The child resolves the speed against the model in its own runtime. The child's last durable `turn/end` maps into the seam vocabulary: `completed` and `max-tokens` pass through, `blocked` becomes `refusal`, and an unexpected or missing terminal becomes `error`. An `aborted` result stays aborted; only a child-side `disposed` cause adds a `child-disposed` diagnostic.
 
 ### Failure and recovery
 
@@ -90,7 +90,7 @@ This section explains how the backend drives a child Harness runtime and where t
 
 ### Design concept
 
-- **Full harness peer.** Each child is a complete Harness runtime in its own process — own composition, session, model route, and tools; only the resolved working directory and the `initialize` route cross from the parent.
+- **Full harness peer.** Each child is a complete Harness runtime in its own process — own composition, session, model route, and tools; the resolved working directory, `initialize` route, and saved speed preference cross from the parent.
 - **One runtime per run.** Every run spawns a fresh runtime process; there is no pooling.
 - **The JSON-RPC wire is the serialization boundary.** Same-process subagent values are not defensively cloned; the protocol is where hostile input is validated.
 

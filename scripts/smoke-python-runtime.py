@@ -2004,6 +2004,12 @@ def smoke_sdk_restart_snapshot(base_url: str, executable: Path, update_snapshots
         dsh_home = root / "home"
         sessions = dsh_home / "sessions"
         patch = write_advanced_profile_patch(root, "restart.patch.yml", sessions)
+        patch_rows = json.loads(patch.read_text())
+        patch_rows.append({"insert": [{
+            "id": "session-speed-resume",
+            "name": (Path(__file__).resolve().parent / "fixtures" / "session-speed-resume.mjs").as_uri(),
+        }]})
+        patch.write_text(json.dumps(patch_rows, indent=2))
         first_request = len(MockModelHandler.requests)
 
         def connect(model: str = "smoke-model") -> DeepSeekHarness:
@@ -2058,8 +2064,19 @@ def smoke_sdk_restart_snapshot(base_url: str, executable: Path, update_snapshots
             sessions,
         )
         before_resume = logs[RESTART_FIRST_SESSION_ID]
+        speed_notifications: list[dict[str, object]] = []
+
+        def observe_speed(notification: Notification) -> None:
+            event = notification.payload.get("event") if notification.method == "session.event" else None
+            if isinstance(event, dict) and event.get("type") == "model/selection":
+                data = event.get("data")
+                if isinstance(data, dict) and "speed" in data:
+                    speed_notifications.append({"type": event["type"], "data": data})
+
         with connect("resumed-smoke-model") as harness:
-            session = harness.resume_session(RESTART_FIRST_SESSION_ID, {"permission_mode": "read-only"})
+            with harness.client.subscribe_session_notifications(RESTART_FIRST_SESSION_ID) as subscription:
+                session = harness.resume_session(RESTART_FIRST_SESSION_ID, {"permission_mode": "read-only"})
+                subscription.drain(observe_speed)
             if session.id != RESTART_FIRST_SESSION_ID:
                 raise AssertionError(f"resume changed the saved identity: {session.id}")
             if len(MockModelHandler.requests) != first_request + 2:
@@ -2101,10 +2118,15 @@ def smoke_sdk_restart_snapshot(base_url: str, executable: Path, update_snapshots
             for record in restored[len(before_resume):]
             if record.get("type") == "model/selection"
         ]
-        if selection_events != [{"type": "model/selection", "data": {
-            "provider": "deepseek-official", "model": "resumed-smoke-model",
-        }}]:
-            raise AssertionError(f"resume did not persist the initialized model: {selection_events}")
+        resumed_route = {"provider": "deepseek-official", "model": "resumed-smoke-model"}
+        speed_selection = {"type": "model/selection", "data": {**resumed_route, "speed": "ultrafast"}}
+        if selection_events != [{"type": "model/selection", "data": resumed_route}, speed_selection]:
+            raise AssertionError(f"resume did not persist the initialized model and speed preference: {selection_events}")
+        if speed_notifications != [speed_selection]:
+            raise AssertionError(f"SDK notifications omitted the recorded speed: {speed_notifications}")
+        request_headers = [event["data"]["header"]["config"] for event in resumed.events if event.get("type") == "request/header"]
+        if len(request_headers) != 1 or "speed" in request_headers[0] or "service_tier" in requests[0]:
+            raise AssertionError("the speed preference was applied to a route without speed tiers")
         if requests[0].get("model") != "resumed-smoke-model":
             raise AssertionError(f"resumed request ignored the initialized model: {requests[0]}")
         permission_events = [

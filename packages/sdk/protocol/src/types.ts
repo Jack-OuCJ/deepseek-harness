@@ -8,7 +8,7 @@
  * @module @deepseek-ai/dsh-sdk-protocol/types
  */
 
-import type { ContentBlock, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, ModelSpeed, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { CommandExecution } from '@deepseek-ai/dsh-commands/types'
 import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import type { SubagentStopReason } from '@deepseek-ai/dsh-subagent'
@@ -26,6 +26,8 @@ export interface InitializeParams {
   model: string
   /** Optional adapter-owned reasoning effort for the selected provider/model route. */
   reasoningEffort?: ReasoningEffortId
+  /** Speed preference for the addressed Session on creation. Resume keeps the stored preference. */
+  initialSessionSpeed?: { sessionId: string; speed: ModelSpeed }
   /** Optional positive output-token cap inherited by SDK-created agents and their in-process descendants. */
   maxTokens?: number
   /** Host-provided capabilities; omission retains native in-process answerers. */

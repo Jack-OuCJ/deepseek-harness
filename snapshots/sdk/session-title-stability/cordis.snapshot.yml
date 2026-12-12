@@ -50,6 +50,9 @@
               - id: title-model
                 reasoningEfforts: [low, high]
                 defaultReasoningEffort: high
+                speeds: [standard, fast, ultrafast]
+    - id: title-speed
+      name: './title-speed.mjs'
     - id: session-title-provider
       name: '@deepseek-ai/dsh-session-title-all-prompts-llm'
       config:
