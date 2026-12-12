@@ -10,6 +10,8 @@ import type {
   LlmDiscoveredModel, LlmModelDiscoveryRequest,
   SettingsNamespaceView, SettingsPathOpView,
 } from '@deepseek-ai/dsh-api-remotes/client'
+import { bindCodexAuthorization } from './codex-authorization.ts'
+import type { CodexAuthorizationControls } from './codex-authorization.ts'
 
 /** What one namespace write answered. */
 export type SettingsWriteOutcome =
@@ -32,6 +34,8 @@ export type ModelDiscoveryOutcome =
 
 /** The Host operations the Models page and its cards invoke. */
 export interface ModelsOperations {
+  /** Codex credential actions when the Client mounts the Authorization Remote namespace. */
+  codexAuthorization?: Pick<CodexAuthorizationControls, 'start' | 'signOut'>
   /**
    * Store one credential literal under its reference.
    * @param ref - credential reference name.
@@ -74,7 +78,9 @@ export interface ModelsOperations {
  * @returns the callbacks the section and its cards are injected with.
  */
 export function createModelsOperations(ctx: ClientContext): ModelsOperations {
+  const codexAuthorization = bindCodexAuthorization(ctx)
   return {
+    ...codexAuthorization === undefined ? {} : { codexAuthorization },
     storeCredential: async (ref, value) => {
       const response = await ctx.remote.credentials.set(ref, value)
       return response.ok ? undefined : response.error.message

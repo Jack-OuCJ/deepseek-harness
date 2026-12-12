@@ -126,6 +126,9 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'desktopFiles/applications': 'owner-only', // owner lists a Host file's desktop applications
   'sessionStatus/follow': 'owner-only', // owner reading reminders
   'sessionStatus/mark': 'owner-only', // owner reading reminders
+  'authorization/describe': 'owner-only', // owner grant status
+  'authorization/signIn': 'owner-only', // owner OAuth interaction
+  'authorization/signOut': 'owner-only', // owner removal of a stored OAuth grant
   'credentials/describe': 'owner-only', // owner credentials; secrets never reach a reader
   'credentials/set': 'owner-only', // owner credentials; secrets never reach a reader
   'credentials/unset': 'owner-only', // owner credentials; secrets never reach a reader

@@ -313,6 +313,22 @@
   gap: 6px;
 }
 
+.authorizationActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.authorizationActions a {
+  text-decoration: none;
+}
+
+.authorizationCode {
+  color: var(--dsw-alias-label-primary);
+  overflow-wrap: anywhere;
+}
+
 .fieldLabel {
   display: inline-flex;
   align-items: center;

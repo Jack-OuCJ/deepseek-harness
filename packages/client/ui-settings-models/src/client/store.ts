@@ -14,6 +14,8 @@ import type {
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { SettingsDescribeFace } from '@deepseek-ai/dsh-client-ui-settings/client'
+import { CODEX_PROVIDER, describeCodexAuthorization } from './codex-authorization.ts'
+import type { CodexAuthorizationStatus } from './codex-authorization.ts'
 import type { SettingsSchemaOperations } from './schema-operations.ts'
 
 /** Row id of the pi-ai adapter, whose `providers` dict holds the pi-ai routes that the page adds and edits. */
@@ -110,6 +112,8 @@ export function joinProviderDirectory(
 export interface ProviderRow {
   /** Account route has usable credentials for the configured inference origin. */
   accountAvailable?: boolean
+  /** Credential record status for Codex routes using native OAuth. */
+  codexAuthorization?: CodexAuthorizationStatus
   /** The directory entry (route id, display name, settings address, live state). */
   entry: ProviderDirectoryEntry
   /** Whether any layer configures this provider (its profile resolves). */
@@ -301,6 +305,10 @@ export class ModelsSettingsStore {
         credential: undefined,
       }
     })
+    const codex = rows.find(row => row.entry.provider === CODEX_PROVIDER && row.adapterNs === PI_AI_ADAPTER_NS
+      && row.apiKeyEnv === undefined && row.entry.nativeAuth?.oauth === true && row.entry.nativeAuth.env.length === 0
+      && namespaces.has(row.entry.settingsNs))
+    if (codex !== undefined) codex.codexAuthorization = await describeCodexAuthorization(this.ctx)
     if (rows.some(row => row.entry.provider === 'deepseek-account')) {
       const catalog = await this.ctx.remote.models.catalog()
       for (const row of rows) {

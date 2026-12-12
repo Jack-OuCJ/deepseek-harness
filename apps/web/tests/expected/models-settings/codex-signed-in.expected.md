@@ -1,0 +1,3 @@
+- region "ChatGPT 登录":
+  - status: 已登录
+  - button "退出登录"
