@@ -118,6 +118,14 @@ describe('dsh-tool-subagent', () => {
     expect(schema!.description).not.toContain('job_output')
   })
 
+  it('rejects cwd through the executor when the backend does not expose it', async () => {
+    const started = vi.fn()
+    const ctx = await setup({ provider: 'mock' }, { onStart: started })
+    const result = await callSubagent(ctx, { description: 'inspect packages', prompt: 'list the packages', cwd: '.' })
+    expect(result.isError).toBe(true)
+    expect(started).not.toHaveBeenCalled()
+  })
+
   it('classifies delegations as concurrency-safe', async () => {
     const ctx = await setup({ provider: 'mock' })
     expect(new ToolExecutionPipeline(ctx, { get: (name, scope) => ctx.tools.get(name, scope) }).executionMode({
