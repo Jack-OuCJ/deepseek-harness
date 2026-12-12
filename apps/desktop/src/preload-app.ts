@@ -35,6 +35,9 @@ function createProductApi(): DshDesktopProductApi {
       }) },
     },
     deviceInfo: () => ipcRenderer.invoke(DESKTOP_IPC.deviceInfo) as Promise<string>,
+    ...(process.platform === 'darwin' ? {
+      setDockUnreadCount: (count: number): void => { ipcRenderer.send(DESKTOP_IPC.dockUnreadCount, count) },
+    } : {}),
     keyboard: {
       closeWindow: revision => ipcRenderer.invoke(DESKTOP_IPC.shortcutsCloseWindow, revision) as Promise<void>,
       subscribe: (listener) => {

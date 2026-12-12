@@ -424,10 +424,11 @@ describe('web e2e: agent-preset selection', () => {
 
   it('labels a resumed session with the preset it was created under', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-agent-preset-header'))
-    // The seeded session's cwd is the scaffold root rather than the connected
-    // workspace, so it lists under Ungrouped; the group collapses by default.
-    await page.getByRole('treeitem', { name: /^Ungrouped/ }).click()
-    await page.locator('[role="treeitem"]').last().click()
+    // The seed is not attached to the connected workspace.
+    const recent = page.locator('[data-sidebar-section="recent"]')
+    const header = recent.getByRole('treeitem', { name: 'Recent', exact: true })
+    if (await header.getAttribute('aria-expanded') !== 'true') await header.click()
+    await recent.locator(`[data-row-key="session:${SEED_ID}"]`).click()
     await page.getByText('Seeded turn.').waitFor({ timeout: 15_000 })
 
     const snapshot = await captureStableAria(page, '[class*="titleRow"]', scaffold.workspaceCwd)
@@ -462,9 +463,10 @@ it('shows the composer preset notice in each Session that can still choose, unti
     const tripwire = watchConsole(page)
     onTestFailed(() => saveFailureShot(page, 'web-e2e-agent-preset-composer-notice'))
     await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
-    await page.getByRole('treeitem', { name: /^Ungrouped/ }).click({ timeout: 30_000 })
+    const recent = page.locator('[data-sidebar-section="recent"]')
+    await recent.getByRole('treeitem', { name: 'Recent', exact: true }).click({ timeout: 30_000 })
     // Seeded rows carry no title until their Session opens, so the two rows are told apart by position and message.
-    const rows = page.locator('[role="treeitem"]')
+    const rows = recent.locator('[data-row-key^="session:"]')
     const chip = page.getByRole('button', { name: 'Agent preset: Standard mode', exact: true })
     const notice = page.getByRole('note', { name: COMPOSER_NOTICE_TITLE })
     const editor = page.locator('[data-composer-input][contenteditable="true"]').first()
@@ -529,8 +531,9 @@ it('offers a started Session that records no preset its choice in the composer u
     const tripwire = watchConsole(page)
     onTestFailed(() => saveFailureShot(page, 'web-e2e-agent-preset-composer'))
     await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
-    await page.getByRole('treeitem', { name: /^Ungrouped/ }).click({ timeout: 30_000 })
-    await page.locator('[role="treeitem"]').last().click()
+    const recent = page.locator('[data-sidebar-section="recent"]')
+    await recent.getByRole('treeitem', { name: 'Recent', exact: true }).click({ timeout: 30_000 })
+    await recent.locator(`[data-row-key="session:${sessionId}"]`).click()
     await page.getByText('Seeded turn.').waitFor({ timeout: 15_000 })
 
     const chip = (name: string) => page.getByRole('button', { name: `Agent preset: ${name}`, exact: true })

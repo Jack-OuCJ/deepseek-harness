@@ -126,13 +126,12 @@ async function bench(access: 'fake' | 'static' = 'fake') {
   // The Host snapshots the injected hooks derive from and a pin's order write
   // reads at completion; a test replaces them whole, so an unchanged snapshot
   // keeps its identity between reads.
-  let workspaceSnapshot = workspaceState([])
-  let sessionSnapshot = sessionState([])
-  const subscribe = () => () => {}
-  const workspacesSubscribe = vi.fn(subscribe)
+  const workspaces = createSnapshotStore(workspaceState([]))
+  const sessions = createSnapshotStore(sessionState([]))
+  const workspacesSubscribe = vi.fn((listener: () => void) => workspaces.subscribe(listener))
   const initializeDefault = vi.fn(async (): Promise<WorkspaceView | undefined> => undefined)
   ctx.provide('workspaces', {
-    list: { getSnapshot: () => workspaceSnapshot, subscribe: workspacesSubscribe },
+    list: { getSnapshot: () => workspaces.getSnapshot(), subscribe: workspacesSubscribe },
     create,
     initializeDefault,
     rename,
@@ -146,7 +145,7 @@ async function bench(access: 'fake' | 'static' = 'fake') {
     insertSessionBefore: vi.fn(async () => ({})),
   } as never)
   ctx.provide('sessions', {
-    list: { getSnapshot: () => sessionSnapshot, subscribe },
+    list: sessions,
     create: vi.fn(async () => 'created' as never),
     retain,
     using,
@@ -174,8 +173,8 @@ async function bench(access: 'fake' | 'static' = 'fake') {
     whenResourceAccess, stopGuard, status,
     retain, using, selectPanel, search, renameSession, binding, fork, pickDirectory, pinSession, unpinSession,
     workspacesSubscribe, initializeDefault, history, scope, sessionOf,
-    setWorkspaces: (snapshot: WorkspaceSnapshot): void => { workspaceSnapshot = snapshot },
-    setSessions: (snapshot: SessionListState): void => { sessionSnapshot = snapshot },
+    setWorkspaces: (snapshot: WorkspaceSnapshot): void => { workspaces.set(snapshot) },
+    setSessions: (snapshot: SessionListState): void => { sessions.set(snapshot) },
   }
 }
 
@@ -260,6 +259,49 @@ describe('ui-workspace apply', () => {
     const guarded = vi.fn(() => () => {})
     expect(b.ctx.uiWorkspace.whenAccess('w1' as WorkspaceId, 'workspace/follow', guarded)).toBe(b.stopGuard)
     expect(b.whenResourceAccess).toHaveBeenCalledWith('workspace', 'w1', 'workspace/follow', guarded)
+  })
+
+  it('publishes distinct eligible unread Sessions and clears the Dock badge on disconnect or unload', async () => {
+    const b = await bench()
+    onTestFinished(() => b.ctx.fiber.dispose())
+    const setDockUnreadCount = vi.fn<(count: number) => void>()
+    vi.stubGlobal('dshDesktop', { setDockUnreadCount })
+    try {
+      const items = [summary('one', 1), summary('two', 2), { ...summary('blank', 3), blank: true },
+        { ...summary('side', 4), origin: 'side' as const }, { ...summary('child', 5), origin: 'subagent' as const }]
+      const markAll = (): void => { b.status.table.set(new Map([...items.map(({ id }) => id), sid('unknown')].map(id => [id, {
+        running: false, pendingInteraction: undefined, completionUnread: true, completionFailed: false,
+      }]))) }
+      const catalog = sessionState(items)
+      b.setSessions({ ...catalog, phase: 'pending' })
+      b.setWorkspaces({ ...workspaceState([]), phase: 'pending' })
+      markAll()
+      const fiber = b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ recentViewLimit: 10 }))
+      await fiber.await()
+      b.setSessions(catalog)
+      expect(setDockUnreadCount.mock.calls).toEqual([[0]])
+      b.setWorkspaces(workspaceState([]))
+      markAll()
+      expect(setDockUnreadCount.mock.calls).toEqual([[0], [2]])
+      b.setWorkspaces(workspaceState([], [sid('two')]))
+      expect(setDockUnreadCount).toHaveBeenLastCalledWith(1)
+      b.status.setUnread(sid('one'), false)
+      expect(setDockUnreadCount).toHaveBeenLastCalledWith(0)
+      markAll()
+      expect(setDockUnreadCount).toHaveBeenLastCalledWith(1)
+      b.status.readingReady.set(false)
+      expect(setDockUnreadCount).toHaveBeenLastCalledWith(0)
+      b.status.readingReady.set(true)
+      expect(setDockUnreadCount).toHaveBeenLastCalledWith(1)
+      await fiber.dispose()
+      expect(setDockUnreadCount).toHaveBeenLastCalledWith(0)
+      const published = setDockUnreadCount.mock.calls.length
+      b.setWorkspaces(workspaceState([]))
+      b.setSessions(sessionState([]))
+      b.status.readingReady.set(false)
+      markAll()
+      expect(setDockUnreadCount).toHaveBeenCalledTimes(published)
+    } finally { vi.unstubAllGlobals() }
   })
 
   it('hangs Workspace-guarded effects on the calling plugin, so they leave when it unloads', async () => {

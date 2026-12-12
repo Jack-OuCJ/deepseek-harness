@@ -1,7 +1,7 @@
 /**
  * Derives the workspace browser tree from caller-projected Workspace and
- * Session order. Unassigned Sessions trail under Ungrouped; only the selected
- * blank Session remains visible.
+ * Session order. Pinned Sessions have their own section; remaining unassigned
+ * Sessions trail under Ungrouped. Only the selected blank Session is visible.
  */
 import {
   type SessionListState, type SessionSearchResultItem, type SessionSummary,
@@ -71,7 +71,7 @@ export interface SessionNode {
   completed: boolean
   /** Latest unread completion ended with an execution error. */
   failed: boolean
-  /** In the registry-global pin set: leads its section, reorderable only among pinned rows. */
+  /** Shown in the top-level pinned section. */
   pinned: boolean
   /** In the registry-global archive set: shown grayed in place and not openable. */
   archived: boolean
@@ -98,6 +98,8 @@ export interface GroupNode {
   expanded: boolean
   /** The group contains the selected session (active folder tint; supplied here so the renderer never scans). */
   containsCurrent: boolean
+  /** A visible member is running, even when its row is hidden by a fold. */
+  running?: boolean
   /** Visible session rows (empty while the group is folded). */
   sessions: readonly SessionNode[]
 }
@@ -245,8 +247,13 @@ export type ArchivedFilter = 'default' | 'show' | 'only'
  * conversations open from their source Session's right Sidebar; archived
  * sessions follow the archived filter, while their accounting slots remain
  * either way so unarchiving restores position.
+ * @param session - Catalog row to check.
+ * @param current - Current Session identity, if blank rows may be shown.
+ * @param archived - Archived Session identities.
+ * @param archivedFilter - Archive visibility policy.
+ * @returns Whether the row is eligible for the list.
  */
-function sessionVisible(
+export function sessionVisible(
   session: SessionSummary,
   current: SessionId | undefined,
   archived: ReadonlySet<SessionId>,
@@ -269,7 +276,7 @@ function sessionVisible(
 
 /** Registry-global row state consumed by every tree derivation. */
 export interface SessionRowState {
-  /** Registry-global pin ids; pinned rows lead their section in the local order. */
+  /** Registry-global pin ids, separate from Workspace membership. */
   pinnedSessionIds: readonly SessionId[]
   /** Archive set; members keep their slots and show grayed while visible. */
   archivedSessionIds: readonly SessionId[]
@@ -278,23 +285,19 @@ export interface SessionRowState {
 }
 
 /**
- * Keep the visible New Session placeholder first, then partition pinned and
- * ordinary rows without changing either partition's caller order.
+ * Select the visible catalog members that belong in the top-level pinned section.
+ * @param list - Session catalog and summaries.
+ * @param rowState - registry-wide pins, archives, and active archive filter.
+ * @returns pinned ids independently of Workspace expansion and display order.
  */
-function sectionMembers(
-  members: readonly SessionSummary[],
-  pinned: ReadonlySet<SessionId>,
-  archived: ReadonlySet<SessionId>,
-): SessionSummary[] {
-  const placeholders: SessionSummary[] = []
-  const leading: SessionSummary[] = []
-  const rest: SessionSummary[] = []
-  for (const member of members) {
-    if (member.blank) placeholders.push(member)
-    else if (!archived.has(member.id) && pinned.has(member.id)) leading.push(member)
-    else rest.push(member)
-  }
-  return [...placeholders, ...leading, ...rest]
+export function pinnedSectionMembers(list: SessionListState, rowState: SessionRowState): ReadonlySet<SessionId> {
+  if (rowState.archivedFilter === 'only' || rowState.pinnedSessionIds.length === 0) return new Set()
+  const pinned = new Set(rowState.pinnedSessionIds)
+  const archived = new Set(rowState.archivedSessionIds)
+  return new Set(list.ids.filter((id) => {
+    const summary = list.byId[id]
+    return pinned.has(id) && summary !== undefined && sessionVisible(summary, undefined, archived, 'default')
+  }))
 }
 
 /**
@@ -347,6 +350,7 @@ function groupByWorkspace(
   workspaces: readonly WorkspaceView[],
   archived: ReadonlySet<SessionId>,
   archivedFilter: ArchivedFilter,
+  pinned: ReadonlySet<SessionId>,
   ungroupedOrder: readonly string[] | undefined,
 ): Group[] {
   const current = currentRowSessionId(list)
@@ -358,7 +362,7 @@ function groupByWorkspace(
       const summary = list.byId[id]
       if (summary === undefined) continue // account may lead the list pull; the row appears when the summary lands
       accounted.add(id)
-      if (!sessionVisible(summary, current, archived, archivedFilter)) continue
+      if (pinned.has(id) || !sessionVisible(summary, current, archived, archivedFilter)) continue
       members.push(summary)
     }
     // The archived-only view lists archives, not the Workspace inventory, so
@@ -372,7 +376,7 @@ function groupByWorkspace(
   const stray = list.ids
     .map(id => list.byId[id])
     .filter((s): s is SessionSummary =>
-      s !== undefined && !accounted.has(s.id) && sessionVisible(s, current, archived, archivedFilter))
+      s !== undefined && !accounted.has(s.id) && !pinned.has(s.id) && sessionVisible(s, current, archived, archivedFilter))
   if (stray.length > 0) {
     groups.push(buildGroup(
       UNGROUPED_KEY,
@@ -424,7 +428,7 @@ function sessionNode(
     runningSubagentCount: runningChildCount(list, s.id, statuses),
     completed: status?.completionUnread === true,
     failed: status?.completionFailed === true,
-    pinned: !archived.has(s.id) && pinned.has(s.id),
+    pinned: !s.blank && !archived.has(s.id) && pinned.has(s.id),
     archived: archived.has(s.id),
     updatedAt: s.updatedAt,
     ...(root === undefined || root === '' ? {} : { cwd: root }),
@@ -436,8 +440,8 @@ function sessionNode(
  * Derive the workspace browser groups with every session as a top-level row.
  *
  * Every group shows, except that the archived-only filter drops groups
- * without visible members; sessions populate under expanded groups with
- * pinned rows leading in the selected local order. Blank sessions are
+ * without visible members. Expanded groups list their unpinned members in
+ * the supplied order. Blank sessions are
  * excluded except for the selected provisional New Session row; archived
  * sessions keep their slots and appear per the archived filter. Content
  * search lives outside this derivation (see {@link deriveSearchResults}).
@@ -456,15 +460,18 @@ export function deriveGroups(
   view: TreeView,
 ): GroupNode[] {
   const archived = new Set(rowState.archivedSessionIds)
-  const pinned = new Set(rowState.pinnedSessionIds)
+  const pinned = pinnedSectionMembers(list, rowState)
   const expandedGroups = new Set(view.expandedGroups)
   const current = currentRowSessionId(list)
-  const currentGroup = current === undefined
+  const currentGroup = current === undefined || pinned.has(current)
     ? undefined
     : owningGroupKey(workspaces, current)
   const groups: GroupNode[] = []
-  for (const g of groupByWorkspace(list, workspaces, archived, rowState.archivedFilter, view.ungroupedOrder)) {
+  for (const g of groupByWorkspace(list, workspaces, archived, rowState.archivedFilter, pinned, view.ungroupedOrder)) {
     const expanded = expandedGroups.has(g.key)
+    const sessions = expanded ? g.sessions.map(session => sessionNode(session, list, statuses, pinned, archived)) : []
+    const blankIndex = sessions.findIndex(session => session.blank)
+    if (blankIndex > 0) sessions.unshift(...sessions.splice(blankIndex, 1))
     groups.push({
       key: g.key,
       workspaceId: g.workspaceId,
@@ -474,10 +481,8 @@ export function deriveGroups(
       sessionCount: g.sessions.length,
       expanded,
       containsCurrent: g.key === currentGroup,
-      sessions: expanded
-        ? sectionMembers(g.sessions, pinned, archived)
-          .map(session => sessionNode(session, list, statuses, pinned, archived))
-        : [],
+      running: g.sessions.some(session => statuses.get(session.id)?.running ?? session.running),
+      sessions,
     })
   }
   return groups
@@ -513,13 +518,12 @@ export function visibleSessionIds(
 }
 
 /**
- * Derive flat rows from the browser's complete ordered Session ids, with
- * pinned rows fronted ahead of the supplied order.
- * @param list - sessions list snapshot used to select the ids.
- * @param sessionIds - complete account members in the selected order, including hidden archives.
+ * Derive visible rows for a flat section in the supplied order.
+ * @param list - Sessions list snapshot used to resolve the ids.
+ * @param sessionIds - members of the section in display order.
  * @param rowState - registry-global pin and archive sets plus the archived filter.
  * @param statuses - unified UI status by Session.
- * @returns flat rows in sectioned order with current status indicators.
+ * @returns visible rows with current status indicators.
  */
 export function deriveFlat(
   list: SessionListState,
@@ -530,14 +534,12 @@ export function deriveFlat(
   const archived = new Set(rowState.archivedSessionIds)
   const pinned = new Set(rowState.pinnedSessionIds)
   const current = currentRowSessionId(list)
-  const members = sessionIds.flatMap((id) => {
+  return sessionIds.flatMap((id) => {
     const session = list.byId[id]
     return session !== undefined && sessionVisible(session, current, archived, rowState.archivedFilter)
-      ? [session]
+      ? [sessionNode(session, list, statuses, pinned, archived)]
       : []
   })
-  return sectionMembers(members, pinned, archived)
-    .map(session => sessionNode(session, list, statuses, pinned, archived))
 }
 
 /** Display label of each Session's Workspace: its first Workspace's title, else its cwd label. */

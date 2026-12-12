@@ -126,7 +126,7 @@ async function toBottom(page: Page): Promise<void> {
 }
 
 async function openSessionBySearch(page: Page, query: string): Promise<void> {
-  await page.getByText('Ungrouped', { exact: true }).waitFor({ timeout: 30_000 })
+  await page.getByRole('treeitem', { name: 'Recent', exact: true }).waitFor({ timeout: 30_000 })
   const searchButton = page.getByRole('button', { name: 'Search sessions' })
   if (await searchButton.getAttribute('aria-expanded') !== 'true') await searchButton.click()
   await page.getByRole('textbox', { name: 'Search session names', exact: true }).fill(query)

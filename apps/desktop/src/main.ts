@@ -545,6 +545,17 @@ async function main(): Promise<void> {
   const platformView = new DesktopPlatformView(join(app.getAppPath(), 'lib', 'preload-platform-account.cjs'),
     () => locale.id === 'zh-CN' ? 'zh_CN' : 'en_US', process.platform === 'win32' || process.platform === 'linux' ? process.platform : 'darwin',
     owner => isMandatory() || updateOverlays.input(owner).blocked)
+  const dock = process.platform === 'darwin' ? app.dock : undefined
+  let dockBadge = ''
+  const setDockUnreadCount = (count: number): void => {
+    if (dock === undefined) return
+    const label = count === 0 ? '' : String(count)
+    if (label === dockBadge) return
+    try {
+      dock.setBadge(label)
+      dockBadge = label
+    } catch (error) { console.warn('desktop dock: could not update the unread Session badge', error) }
+  }
   const backend = new DesktopBackendController((onFailure) => {
     const host = new DesktopHostProcess(resources.node, resources.dsh, activeProject, {
       inspectPort: developmentHostInspectPort(development),
@@ -641,6 +652,7 @@ async function main(): Promise<void> {
       resolveDragResource: (address: string, signal?: AbortSignal) => host.resolveDragResource(address, signal),
     }
   }, (state) => {
+    if (state.phase !== 'ready') setDockUnreadCount(0)
     if (state.phase === 'error') reportFatal(state.failure, 'host')
     else if (!shuttingDown) backendReady = state.phase === 'ready'
   })
@@ -1022,6 +1034,11 @@ async function main(): Promise<void> {
     return window !== undefined && !window.isDestroyed() && event.sender === window.webContents
       && event.senderFrame === window.webContents.mainFrame && event.senderFrame.url.startsWith(`${SCHEME}://app/`)
   }
+  if (dock !== undefined) ipcMain.on(DESKTOP_IPC.dockUnreadCount, (event, count: unknown) => {
+    if (!fromProductDocument(event) || backend.host === undefined || isQuitting()
+      || typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return
+    setDockUnreadCount(count)
+  })
   ipcMain.on(DESKTOP_IPC.onboardingActive, (event, active: unknown) => {
     const window = mainWindow
     if (window === undefined || !fromProductDocument(event) || typeof active !== 'boolean') return
@@ -1438,6 +1455,7 @@ async function main(): Promise<void> {
     window.on('closed', () => {
       if (mainWindow !== window) return
       mainWindow = undefined
+      setDockUnreadCount(0)
       void textures.reset().catch((error: unknown) => { console.error('Shared texture cleanup failed', error) })
     })
     window.webContents.on('console-message', (details) => {
@@ -1455,9 +1473,11 @@ async function main(): Promise<void> {
     // Only a committed cross-document navigation replaces the document; cancelled, intercepted, and same-document
     // navigations keep its textures.
     window.webContents.on('did-navigate', () => {
+      if (mainWindow === window) setDockUnreadCount(0)
       void textures.reset().catch((error: unknown) => { console.error('Shared texture cleanup after navigation failed', error) })
     })
     window.webContents.on('render-process-gone', (_event, details) => {
+      if (mainWindow === window) setDockUnreadCount(0)
       void textures.reset().catch((error: unknown) => { console.error('Shared texture cleanup failed', error) })
       navigation = undefined
       if (!quitting && !window.isDestroyed() && details.reason !== 'clean-exit') {

@@ -16,8 +16,8 @@
 - scrollbar inset from the sidebar edge: 2px
 - row hitbox inset from the sidebar edge: 8px
 - row background inset from the sidebar edge: 11px
-- relative time covered by the bar: 0px
-- relative time ends inside the content area: true
+- row trailing details covered by the bar: 0px
+- row trailing details end inside the content area: true
 - content area ends before the border box: true
 
 ## Dark palette
@@ -36,6 +36,6 @@
 - scrollbar inset from the sidebar edge: 2px
 - row hitbox inset from the sidebar edge: 8px
 - row background inset from the sidebar edge: 11px
-- relative time covered by the bar: 0px
-- relative time ends inside the content area: true
+- row trailing details covered by the bar: 0px
+- row trailing details end inside the content area: true
 - content area ends before the border box: true

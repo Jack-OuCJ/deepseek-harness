@@ -101,7 +101,7 @@ it('activates the actual default Client registry without experimental packages',
       })
       const navigation = await page.goto(url)
       expect(navigation?.status()).toBe(200)
-      await page.getByRole('tree', { name: 'Sessions' }).waitFor({ state: 'visible' })
+      await page.locator('[data-sidebar-list-area] [data-sidebar-workspace-header]').waitFor({ state: 'visible' })
       const roster = await page.evaluate(readClientRoster)
       const host = await request('roster')
       expect(roster.entries.map(entry => entry.name).sort()).toEqual(host.client.entries.map(entry => entry.id).sort())

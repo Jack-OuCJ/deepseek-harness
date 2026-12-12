@@ -427,14 +427,11 @@ describe.skipIf(MODE === 'record')('web e2e: file and session references through
 
   it('renders the direct message followed by its logged recall as a collapsed Context row', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-reference-order'))
-    const group = page.getByRole('treeitem', { name: /Ungrouped/ })
+    const recent = page.locator('[data-sidebar-section="recent"]')
+    const group = recent.getByRole('treeitem', { name: 'Recent', exact: true })
     await group.waitFor({ timeout: 15_000 })
     if (await group.getAttribute('aria-expanded') !== 'true') await group.click()
-    // Both logs were written behind the running Host and have no cache rows, so
-    // cold listing uses their shared Workspace fallback. Explicit creation
-    // times keep the target first without opening either body for a title.
-    const groupSection = group.locator('xpath=ancestor::*[contains(@class, "groupSection")][1]')
-    const target = groupSection.locator('[role="treeitem"]').nth(1)
+    const target = recent.locator(`[data-row-key="session:${TARGET_SESSION_ID}"]`)
     await target.waitFor({ timeout: 15_000 })
     await target.click()
     await page.locator('[data-chat-flow-kind="user"]').filter({ hasText: 'Research notes' }).waitFor({ timeout: 15_000 })
@@ -464,10 +461,11 @@ describe.skipIf(MODE === 'record')('web e2e: file and session references through
 
   it('adds a sidebar file after retained selection without sending and undoes it as one edit', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-reference-add-to-chat'))
-    const group = page.getByRole('treeitem', { name: /Ungrouped/ })
+    const recent = page.locator('[data-sidebar-section="recent"]')
+    const group = recent.getByRole('treeitem', { name: 'Recent', exact: true })
     await group.waitFor({ timeout: 15_000 })
     if (await group.getAttribute('aria-expanded') !== 'true') await group.click()
-    await page.locator(`[data-row-key="session:${TARGET_SESSION_ID}"]`).click()
+    await recent.locator(`[data-row-key="session:${TARGET_SESSION_ID}"]`).click()
     await page.locator('[data-chat-flow-kind="user"]').filter({ hasText: 'Research notes' }).waitFor()
     const input = page.locator('[data-composer-input]').first()
     const suggestions = page.getByRole('listbox', { name: 'Trigger suggestions' })
@@ -554,10 +552,11 @@ describe.skipIf(MODE === 'record')('web e2e: file and session references through
   })
   it('references a Session row dropped on the composer after the retained selection and undoes it as one edit', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-reference-session-drop'))
-    const group = page.getByRole('treeitem', { name: /Ungrouped/ })
+    const recent = page.locator('[data-sidebar-section="recent"]')
+    const group = recent.getByRole('treeitem', { name: 'Recent', exact: true })
     await group.waitFor({ timeout: 15_000 })
     if (await group.getAttribute('aria-expanded') !== 'true') await group.click()
-    await page.locator(`[data-row-key="session:${TARGET_SESSION_ID}"]`).click()
+    await recent.locator(`[data-row-key="session:${TARGET_SESSION_ID}"]`).click()
     await page.locator('[data-chat-flow-kind="user"]').filter({ hasText: 'Research notes' }).waitFor()
     const input = page.locator('[data-composer-input]').first()
     const chip = input.locator('[data-composer-chip]')

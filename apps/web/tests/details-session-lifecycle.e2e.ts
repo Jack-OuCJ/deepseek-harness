@@ -294,12 +294,12 @@ describe.skipIf(MODE === 'record')('web e2e: details panel follows the current S
     await expect.poll(() => detailsTrack(page), { timeout: 5_000 }).toBe(0)
     expect(await page.getByText('Details', { exact: true }).isVisible()).toBe(false)
 
-    const ungrouped = page.getByText('Ungrouped', { exact: true })
-    const ungroupedRow = ungrouped.locator('..').locator('..')
-    if (await ungroupedRow.getAttribute('aria-expanded') !== 'true') await ungrouped.click()
-    await expect.poll(() => ungroupedRow.getAttribute('aria-expanded')).toBe('true')
+    const recent = page.locator('[data-sidebar-section="recent"]')
+    const recentHeader = recent.getByRole('treeitem', { name: 'Recent', exact: true })
+    if (await recentHeader.getAttribute('aria-expanded') !== 'true') await recentHeader.click()
+    await expect.poll(() => recentHeader.getAttribute('aria-expanded')).toBe('true')
     // A cold Session's row may still show its cwd until its history loads.
-    const seeded = ungroupedRow.locator('..').locator('[role="treeitem"][aria-selected]')
+    const seeded = recent.locator('[role="treeitem"][aria-selected]')
     await expect.poll(() => seeded.count()).toBe(1)
     await seeded.click()
     await page.getByText('DONE', { exact: true }).waitFor({ timeout: 15_000 })

@@ -22,21 +22,21 @@ it('unloads hook consumers with the status table and renders them again after it
   if (status === undefined) throw new Error(`${STATUS} is not in the roster`)
 
   expect(consumers()).toEqual([true, true])
-  expect(slotText('sidebar.workspaces')).toContain('Workspaces')
+  expect(slotText('sidebar.workspaces')).toContain('Projects')
   expect(slotText('main.conversation')).toContain('Choose a workspace to start')
 
   await act(async () => { await status.update({ disabled: true }) })
   await client.flush()
 
   expect(consumers()).toEqual([false, false])
-  expect(slotText('sidebar.workspaces')).not.toContain('Workspaces')
+  expect(slotText('sidebar.workspaces')).not.toContain('Projects')
   expect(slotText('main.conversation')).not.toContain('Choose a workspace to start')
 
   await act(async () => { await status.update({ disabled: false }) })
   await client.flush()
 
   expect(consumers()).toEqual([true, true])
-  expect(slotText('sidebar.workspaces')).toContain('Workspaces')
+  expect(slotText('sidebar.workspaces')).toContain('Projects')
   expect(slotText('main.conversation')).toContain('Choose a workspace to start')
   expect(errors).not.toHaveBeenCalled()
 }, 60_000)

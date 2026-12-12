@@ -5,6 +5,7 @@ import type { Locator } from 'playwright'
 import { chromium } from 'playwright'
 import { expect, it } from 'vitest'
 import { compareOrRefreshGolden, launchWebScaffold, seedSession, watchConsole, webSnapshotMode } from './scaffold.ts'
+import { revealSidebarProjects } from './support.ts'
 
 /** A returning rail uses its compact layout without wide-content or icon-entry animations. */
 async function assertCompactRail(sidebar: Locator): Promise<void> {
@@ -332,18 +333,21 @@ it('overlays the conversation and closes after navigation without losing its sid
       await menu.getByRole('menuitem', { name: 'Pin session', exact: true }).tap()
       await menu.waitFor({ state: 'hidden' })
       const unpin = selectedRow.getByRole('button', { name: 'Unpin session', exact: true })
+      const pinnedTree = drawer.locator('[data-sidebar-section="pinned"]')
+      const workspaceTree = drawer.getByRole('tree', { name: 'Sessions', exact: true })
+      await pinnedTree.getByRole('treeitem', { selected: true }).waitFor()
+      expect(await workspaceTree.getByRole('treeitem', { selected: true }).count()).toBe(0)
       await expect.poll(() => selectedRow.getByLabel('Pinned', { exact: true }).count()).toBe(1)
       expect(await unpin.isVisible()).toBe(true)
-      const timestamp = selectedRow.getByText(/^(?:now|\d+min)$/, { exact: true })
-      expect(await timestamp.count()).toBe(1)
-      expect(await timestamp.textContent()).toMatch(/^(?:now|\d+min)$/)
-      expect(await timestamp.isVisible()).toBe(false)
+      expect(await selectedRow.getByText(/^(?:now|\d+(?:min|h|d))$/).count()).toBe(0)
       const unpinBox = (await unpin.boundingBox())!
       const moreBox = (await more.boundingBox())!
       const folderMoreBox = (await workspaceButtons.nth(0).boundingBox())!
       const folderNewBox = (await workspaceButtons.nth(1).boundingBox())!
       expect(moreBox.x - unpinBox.x).toBeCloseTo(folderNewBox.x - folderMoreBox.x, 1)
       await unpin.tap()
+      await pinnedTree.waitFor({ state: 'detached' })
+      await workspaceTree.getByRole('treeitem', { selected: true }).waitFor()
       await expect.poll(() => selectedRow.getByLabel('Pinned', { exact: true }).count()).toBe(0)
       expect(await drawer.isVisible()).toBe(true)
       await more.tap()
@@ -554,6 +558,7 @@ it('overlays the conversation and closes after navigation without losing its sid
         for (const button of await pointerWorkspaceButtons.all()) await button.waitFor()
         await pointerWorkspace.click()
         for (const label of ['Collapse sidebar', 'View options']) {
+          if (label === 'View options') await revealSidebarProjects(pointerPage)
           await pointerPage.getByRole('button', { name: label, exact: true }).hover()
           const tooltip = pointerPage.getByRole('tooltip').filter({ hasText: label })
           await tooltip.waitFor()
@@ -614,7 +619,7 @@ it('overlays the conversation and closes after navigation without losing its sid
         'reduced motion: drawer and mask settle without transitions',
         'Web header: only the sidebar opener remains, with 48px leading clearance',
         'below 768px: plugin and automation pages use 20px insets; Web view tabs align at 20px, while Desktop and wider Web tabs retain 28px',
-        'touch selected Session: More remains visible; update time is hidden; pinned rows offer Unpin before More with Workspace action spacing',
+        'touch selected Session: More remains visible; no update time is shown; pinned rows offer Unpin before More with Workspace action spacing',
         'touch Workspace: actions appear only while expanded, including after folding the focused row',
         'fine pointer: folded Workspace actions remain available on hover',
         'fine pointer: selected Session actions stay hidden until hover, including at 390px',
@@ -649,6 +654,7 @@ it('dismisses retained sidebar menus at the drawer breakpoint and preserves thei
         await page.setViewportSize({ width: 1024, height: 844 })
         await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).waitFor()
         if (label.startsWith('Session')) await row.hover()
+        else await revealSidebarProjects(page)
         await page.getByRole('button', { name: label, exact: true }).click()
         await page.getByRole('menu').waitFor()
         await page.setViewportSize({ width: 767, height: 844 })

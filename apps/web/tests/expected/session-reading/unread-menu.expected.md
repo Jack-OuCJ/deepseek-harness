@@ -9,3 +9,4 @@
   - menuitem "Archive session"
 Row state: done
 Title font weight: 400
+Dock badge count sent: 1
