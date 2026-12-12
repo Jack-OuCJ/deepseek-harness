@@ -9,25 +9,31 @@
 // the endpoint, the retry policy, and a declared route's own name and protocol —
 // and the model list writes the reasoning levels of its models, as merge patches
 // against the stored profile. Zero
-// model calls: configuration is pure settings/credentials/llm-domain traffic,
-// so there is no fixture and a stray stream would fail loud because the
-// adapter registry is empty. The provider under test is
-// minimax-cn so a developer's real ANTHROPIC/OPENAI environment keys can
-// never shadow the derived reference. The deletion dialog distinguishes a
+// model calls: configuration is pure settings/credentials/llm-domain traffic.
+// Codex sign-in substitutes only the external OAuth interaction. Route editing uses
+// minimax-cn so a developer's real ANTHROPIC/OPENAI environment keys cannot
+// shadow the derived reference. The deletion dialog distinguishes a
 // reference-free profile from a page-managed key before the credential and
 // settings unsets reach the wire.
 import { assertModelInputLayout } from './model-input-layout.ts'
+import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import type { Browser, Page, Request, Route } from 'playwright'
 import { chromium, webkit } from 'playwright'
-import { afterAll, beforeAll, describe, expect, it, onTestFailed, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest'
+import { withFileLock } from '@deepseek-ai/dsh-atomic-write'
+import { credentialKey, credentialRef } from '@deepseek-ai/dsh-credentials'
 import {
   assertFixtureInventory, captureStableAria, compareOrRefreshGolden,
   launchWebScaffold, watchConsole, webSnapshotMode, type WebScaffold,
 } from './scaffold.ts'
 import { openSettings, ZH_BROWSER_LOCALE, saveFailureShot } from './support.ts'
+import {
+  CODEX_ACCESS_TOKEN, CODEX_ACCEPTED_CODE, CODEX_ACCOUNT_ID, CODEX_DEVICE_CODE, CODEX_PAGE_PATTERN,
+  CODEX_REFRESH_TOKEN, CODEX_REJECTED_CODE, openCodexOAuthFixture,
+} from './models-settings-oauth-fixture.ts'
 
 const SNAPSHOT_DIR = fileURLToPath(new URL('./expected/models-settings', import.meta.url))
 const EMPTY_EXPECTED = join(SNAPSHOT_DIR, 'empty.expected.md')
@@ -39,6 +45,9 @@ const MODEL_PICKER_EXPECTED = join(SNAPSHOT_DIR, 'model-picker.expected.md')
 const NATIVE_DELETE_EXPECTED = join(SNAPSHOT_DIR, 'native-delete.expected.md')
 const DELETE_EXPECTED = join(SNAPSHOT_DIR, 'delete.expected.md')
 const MODE = webSnapshotMode()
+const CODEX_KEY = credentialKey('llm-pi-ai', 'openai-codex')
+const OPENAI_KEY = credentialRef('OPENAI_API_KEY')
+const CODEX_REGION_ZH = 'section[aria-label="ChatGPT 登录"]'
 
 describe('web e2e: Models settings page configures a dormant provider', () => {
   let scaffold: WebScaffold
@@ -127,6 +136,7 @@ describe('web e2e: Models settings page configures a dormant provider', () => {
     expect(options).toContain('minimax-cn')
     await pick.selectOption('openai-codex')
     await expect.poll(async () => dialog.getByRole('textbox', { name: 'API 密钥', exact: true }).count(), { timeout: 10_000 }).toBe(0)
+    await dialog.getByRole('button', { name: '使用 ChatGPT 登录', exact: true }).waitFor({ timeout: 10_000 })
     expect(await dialog.getByRole('button', { name: '认证说明', exact: true }).count()).toBe(0)
     expect(await dialog.textContent()).not.toMatch(/oauth/i)
     const nativeSnapshot = await captureStableAria(page, '[role="dialog"]', scaffold.workspaceCwd)
@@ -848,13 +858,267 @@ describe('web e2e: Models settings page configures a dormant provider', () => {
     expect(tripwire.pageErrors).toEqual([])
   }, 60_000)
 
+  it('signs into ChatGPT after saving the grant and signs out locally, with cancel and failed exchange retry', async () => {
+    const oauthPage = await browser.newPage({ viewport: { width: 1680, height: 1000 }, locale: ZH_BROWSER_LOCALE })
+    onTestFinished(() => oauthPage.close())
+    onTestFailed(() => saveFailureShot(oauthPage, 'web-e2e-models-chatgpt-oauth'))
+    const oauthTripwire = watchConsole(oauthPage)
+    const fixture = openCodexOAuthFixture()
+    const context = oauthPage.context()
+    const authorizationPage = async (route: Route): Promise<void> => {
+      if (new URL(route.request().url()).pathname !== '/oauth/authorize') {
+        await route.abort()
+        return
+      }
+      await route.fulfill({ status: 200, contentType: 'text/html', body: '<title>Fixture sign-in page</title><p>Fixture sign-in page</p>' })
+    }
+    const credentialsPath = join(scaffold.harnessHome, '.credentials.yaml')
+    const settingsPath = join(scaffold.harnessHome, 'profiles', 'scaffold', 'cordis.patch.yml')
+    const dialog = oauthPage.getByRole('dialog', { name: '设置' })
+    const add = dialog.getByRole('button', { name: '添加模型提供商', exact: true })
+    const provider = dialog.getByLabel('提供商', { exact: true })
+    const codexRow = dialog.getByRole('listitem').filter({
+      has: oauthPage.getByRole('button', { name: '删除 openai-codex', exact: true }),
+    })
+    const edit = codexRow.getByRole('button', { name: '编辑 openai-codex', exact: true })
+    const signedInDot = codexRow.getByRole('img', { name: '已登录', exact: true })
+    const region = dialog.getByRole('region', { name: 'ChatGPT 登录', exact: true })
+    const start = region.getByRole('button', { name: '使用 ChatGPT 登录', exact: true })
+    const cancel = region.getByRole('button', { name: '取消登录', exact: true })
+    const submit = region.getByRole('button', { name: '继续', exact: true })
+    const signedIn = region.getByText('已登录', { exact: true })
+    const signOut = region.getByRole('button', { name: '退出登录', exact: true })
+    const link = region.getByRole('link', { name: '打开登录页面', exact: true })
+    const code = region.getByLabel('授权码或回调地址', { exact: true })
+    const inFlight = () => scaffold.ctx.authorization.describe(CODEX_KEY)?.inFlight
+    const openModels = async (): Promise<void> => {
+      await openSettings(oauthPage, 'zh')
+      await dialog.getByRole('button', { name: '模型', exact: true }).click()
+    }
+    const selectProvider = async (id: string): Promise<void> => {
+      await add.click()
+      await provider.selectOption(id)
+    }
+    const startBrowserLogin = async (): Promise<URL> => {
+      await start.click()
+      await region.getByText('Select OpenAI Codex login method:', { exact: true }).waitFor()
+      await region.getByRole('combobox').selectOption({ label: 'Browser login (default)' })
+      await submit.click()
+      await code.waitFor()
+      expect(await code.getAttribute('type')).toBe('password')
+      const href = await link.getAttribute('href')
+      if (href === null) throw new Error('Codex sign-in link has no destination')
+      const url = new URL(href)
+      expect(`${url.origin}${url.pathname}`).toBe('https://auth.openai.com/oauth/authorize')
+      expect(url.searchParams.get('redirect_uri')).toBe('http://localhost:1455/auth/callback')
+      return url
+    }
+
+    try {
+      await context.route(CODEX_PAGE_PATTERN, authorizationPage)
+      await oauthPage.goto(scaffold.authenticatedUrl)
+      await openModels()
+      await selectProvider('openai')
+      const key = dialog.getByLabel('API 密钥', { exact: true })
+      await key.fill('fixture-openai-api-key')
+      expect(await key.getAttribute('type')).toBe('password')
+      expect(await dialog.getByRole('button', { name: '使用 ChatGPT 登录', exact: true }).count()).toBe(0)
+      await dialog.getByRole('button', { name: '保存', exact: true }).click()
+      await dialog.getByText('已保存 openai。', { exact: true }).waitFor()
+      const before = await readFile(credentialsPath, 'utf8')
+      expect(before).toContain('OPENAI_API_KEY: fixture-openai-api-key')
+      expect(await readFile(settingsPath, 'utf8')).toContain('apiKeyEnv: OPENAI_API_KEY')
+
+      await selectProvider('openai-codex')
+      expect(await key.count()).toBe(0)
+      await startBrowserLogin()
+      await cancel.click()
+      await start.waitFor()
+      expect(inFlight()).toBe(false)
+      expect(fixture.exchanges).toHaveLength(0)
+      expect(await readFile(credentialsPath, 'utf8')).toBe(before)
+
+      await startBrowserLogin()
+      await code.fill(CODEX_REJECTED_CODE)
+      await submit.click()
+      await region.getByText('登录未完成，请确认登录状态后重试', { exact: true }).waitFor()
+      expect(await region.textContent()).not.toContain('fixture token diagnostic')
+      expect(await signedIn.count()).toBe(0)
+      expect(fixture.exchanges.map(body => body.get('code'))).toEqual([CODEX_REJECTED_CODE])
+      expect(await readFile(credentialsPath, 'utf8')).toBe(before)
+
+      const authorize = await startBrowserLogin()
+      const snapshot = await captureStableAria(oauthPage, CODEX_REGION_ZH, scaffold.workspaceCwd, {
+        replacements: [[authorize.href, 'https://auth.openai.com/oauth/authorize?{{query}}']],
+      })
+      await compareOrRefreshGolden(join(SNAPSHOT_DIR, 'codex-manual.expected.md'), snapshot, MODE)
+      const [popup] = await Promise.all([oauthPage.waitForEvent('popup'), link.click()])
+      try {
+        await popup.getByText('Fixture sign-in page', { exact: true }).waitFor()
+        expect(popup.url()).toBe(authorize.href)
+        expect(await popup.evaluate(() => window.opener === null)).toBe(true)
+      } finally {
+        await popup.close()
+      }
+      expect(await signedIn.count()).toBe(0)
+      const state = authorize.searchParams.get('state')
+      if (state === null) throw new Error('Codex sign-in link has no state')
+      const redirect = new URL('http://localhost:1455/auth/callback')
+      redirect.searchParams.set('code', CODEX_ACCEPTED_CODE)
+      redirect.searchParams.set('state', state)
+
+      const lockReady = Promise.withResolvers<undefined>()
+      const unlock = Promise.withResolvers<undefined>()
+      // The external endpoint can return before the real store can commit the grant.
+      const holder = withFileLock(credentialsPath, async () => {
+        lockReady.resolve(undefined)
+        await unlock.promise
+      })
+      try {
+        await Promise.race([lockReady.promise, holder])
+        await code.fill(redirect.href)
+        await submit.click()
+        await expect.poll(() => fixture.exchanges.length, { timeout: 10_000 }).toBe(2)
+        const exchange = fixture.exchanges[1]
+        if (exchange === undefined) throw new Error('Missing Codex token request')
+        const verifier = exchange.get('code_verifier')
+        if (verifier === null) throw new Error('Missing PKCE verifier in the Codex token request')
+        expect(exchange.get('code')).toBe(CODEX_ACCEPTED_CODE)
+        expect(exchange.get('redirect_uri')).toBe('http://localhost:1455/auth/callback')
+        expect(createHash('sha256').update(verifier).digest('base64url')).toBe(authorize.searchParams.get('code_challenge'))
+        fixture.releaseToken()
+        await expect.poll(fixture.consumedToken, { timeout: 10_000 }).toBe(true)
+        expect(inFlight()).toBe(true)
+        expect(await signedIn.count()).toBe(0)
+        expect(await readFile(credentialsPath, 'utf8')).toBe(before)
+      } finally {
+        unlock.resolve(undefined)
+        await holder
+      }
+
+      await signedIn.waitFor()
+      const committed = await readFile(credentialsPath, 'utf8')
+      expect(committed).toContain('OPENAI_API_KEY: fixture-openai-api-key')
+      expect(committed).toContain(CODEX_ACCESS_TOKEN)
+      expect(committed).toContain(CODEX_REFRESH_TOKEN)
+      expect(await scaffold.ctx.credentials.readRecord(CODEX_KEY)).toMatchObject({
+        kind: 'grant', payload: { type: 'oauth', accountId: CODEX_ACCOUNT_ID },
+      })
+      await dialog.getByRole('button', { name: '保存', exact: true }).click()
+      await dialog.getByText('已保存 openai-codex。', { exact: true }).waitFor()
+      const settings = await readFile(settingsPath, 'utf8')
+      expect(settings).toContain('openai-codex: {}')
+      for (const text of [CODEX_ACCESS_TOKEN, CODEX_REFRESH_TOKEN, CODEX_ACCEPTED_CODE]) {
+        expect(settings).not.toContain(text)
+        expect(await oauthPage.content()).not.toContain(text)
+      }
+
+      await oauthPage.reload()
+      await openModels()
+      await signedInDot.waitFor()
+      await edit.click()
+      await signedIn.waitFor()
+      await compareOrRefreshGolden(join(SNAPSHOT_DIR, 'codex-signed-in.expected.md'),
+        await captureStableAria(oauthPage, CODEX_REGION_ZH, scaffold.workspaceCwd), MODE)
+
+      await oauthPage.setViewportSize({ width: 390, height: 844 })
+      for (const control of [signedInDot, signedIn, signOut]) {
+        const bounds = await control.boundingBox()
+        if (bounds === null) throw new Error('Signed-in Codex control is not visible at 390px')
+        expect(bounds.x).toBeGreaterThanOrEqual(0)
+        expect(bounds.x + bounds.width).toBeLessThanOrEqual(390)
+      }
+      await signOut.click()
+      await start.waitFor()
+      await signedIn.waitFor({ state: 'detached' })
+      expect(await scaffold.ctx.credentials.readRecord(CODEX_KEY)).toBeUndefined()
+      const signedOut = await readFile(credentialsPath, 'utf8')
+      expect(signedOut).not.toContain(CODEX_ACCESS_TOKEN)
+      expect(signedOut).not.toContain(CODEX_REFRESH_TOKEN)
+      expect(signedOut).toContain('OPENAI_API_KEY: fixture-openai-api-key')
+      expect(await readFile(settingsPath, 'utf8')).toBe(settings)
+      await signedInDot.waitFor({ state: 'detached' })
+
+      await oauthPage.reload()
+      await openModels()
+      await edit.click()
+      await start.waitFor()
+      expect(await signedInDot.count()).toBe(0)
+      expect(oauthTripwire.pageErrors).toEqual([])
+    } finally {
+      scaffold.ctx.authorization.cancel(CODEX_KEY)
+      fixture.releaseToken()
+      try {
+        await expect.poll(inFlight, { timeout: 10_000 }).toBe(false)
+      } finally {
+        fixture.close()
+        await context.unroute(CODEX_PAGE_PATTERN, authorizationPage)
+      }
+      await scaffold.ctx.credentials.deleteRecord(CODEX_KEY)
+      await scaffold.ctx.credentials.unset(OPENAI_KEY)
+      await scaffold.ctx.settings.mutate('llm-pi-ai', [
+        { op: 'unset', path: ['providers', 'openai-codex'] }, { op: 'unset', path: ['providers', 'openai'] },
+      ])
+    }
+  })
+
+  it('shows the ChatGPT device code and cancels polling without storing a grant', async () => {
+    const english = await browser.newPage({ locale: 'en-US' })
+    const fixture = openCodexOAuthFixture()
+    const inFlight = () => scaffold.ctx.authorization.describe(CODEX_KEY)?.inFlight
+    try {
+      await english.context().route(CODEX_PAGE_PATTERN, async (route) => { await route.abort() })
+      await english.goto(scaffold.authenticatedUrl)
+      await openSettings(english, 'en')
+      const dialog = english.getByRole('dialog', { name: 'Settings', exact: true })
+      await dialog.getByRole('button', { name: 'Models', exact: true }).click()
+      await dialog.getByRole('button', { name: 'Add model provider', exact: true }).click()
+      await dialog.getByLabel('Provider', { exact: true }).selectOption('openai-codex')
+      const region = dialog.getByRole('region', { name: 'ChatGPT sign-in', exact: true })
+      const start = region.getByRole('button', { name: 'Sign in with ChatGPT', exact: true })
+      await start.click()
+      await region.getByRole('combobox').selectOption({ label: 'Device code login (headless)' })
+      await region.getByRole('button', { name: 'Continue', exact: true }).click()
+      const code = region.getByText(CODEX_DEVICE_CODE, { exact: true })
+      const link = region.getByRole('link', { name: 'Open sign-in page', exact: true })
+      const cancel = region.getByRole('button', { name: 'Cancel sign-in', exact: true })
+      await code.waitFor()
+      expect(await link.getAttribute('href')).toBe('https://auth.openai.com/codex/device')
+      await expect.poll(() => fixture.devicePolls[0], { timeout: 10_000 }).toBe(
+        JSON.stringify({ device_auth_id: 'fixture-device', user_code: CODEX_DEVICE_CODE }),
+      )
+      expect(inFlight()).toBe(true)
+      await english.setViewportSize({ width: 390, height: 844 })
+      expect(await english.evaluate(() => window.innerWidth)).toBe(390)
+      for (const control of [code, link, cancel]) {
+        const bounds = await control.boundingBox()
+        if (bounds === null) throw new Error('Device sign-in control is not visible at 390px')
+        expect(bounds.x).toBeGreaterThanOrEqual(0)
+        expect(bounds.x + bounds.width).toBeLessThanOrEqual(390)
+      }
+      await cancel.click()
+      await start.waitFor()
+      expect(inFlight()).toBe(false)
+      expect(fixture.exchanges).toHaveLength(0)
+      expect(await scaffold.ctx.credentials.readRecord(CODEX_KEY)).toBeUndefined()
+    } finally {
+      scaffold.ctx.authorization.cancel(CODEX_KEY)
+      try {
+        await expect.poll(inFlight, { timeout: 10_000 }).toBe(false)
+      } finally {
+        fixture.close()
+        await english.close()
+      }
+    }
+  })
+
   it.skipIf(MODE === 'record')('keeps the fixture inventory closed', async () => {
     await assertFixtureInventory(SNAPSHOT_DIR, [
       'configured.expected.md', 'declared-edit.expected.md', 'declared.expected.md',
       'delete.expected.md', 'empty.expected.md', 'model-picker.expected.md',
       'native-delete.expected.md', 'native-keyless.expected.md', 'catalog-inputs.expected.md',
       'mobile-collapsed.expected.md', 'mobile-expanded.expected.md',
-      'refreshing.expected.md', 'image-only.expected.md',
+      'refreshing.expected.md', 'image-only.expected.md', 'codex-manual.expected.md', 'codex-signed-in.expected.md',
     ])
   })
 })

@@ -59,6 +59,8 @@
       - option "xiaomi-token-plan-sgp"
       - option "zai"
       - option "zai-coding-cn"
+    - region "ChatGPT 登录":
+      - button "使用 ChatGPT 登录"
     - region "模型":
       - button "模型" [expanded]
       - button "获取可用模型"

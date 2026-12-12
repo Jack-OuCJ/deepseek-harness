@@ -2164,6 +2164,31 @@ describe('ModelsSection', () => {
     expect(precedes(seat, panel.getByLabelText(en.keyInput))).toBe(true)
   })
 
+  it('refreshes Codex authorization without saving or discarding the catalog draft', async () => {
+    const scripted = scriptedFace()
+    scripted.face.llm.listConfigurableProviders.mockResolvedValue(remoteOk([{
+      provider: 'openai-codex', displayName: 'Codex', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'openai-codex'],
+      nativeAuth: { env: [], oauth: true }, defaultBaseURL: 'https://example.test', baseURLEnv: [],
+    }]))
+    const signOut = vi.fn(async () => remoteOk(undefined))
+    ctxWith(scripted.face).provide('remote.authorization', {
+      describe: async () => remoteOk({ configured: signOut.mock.calls.length === 0, inFlight: false }),
+      signOut,
+    })
+    const { mutate, set } = await mountFace(scripted)
+    fireEvent.click(screen.getByRole('button', { name: en.add }))
+    const panel = within(screen.getByRole('tabpanel', { name: en.addCatalog }))
+    expect(panel.queryByLabelText(en.keyInput)).toBeNull()
+    fireEvent.click(panel.getByText(en.customized))
+    fireEvent.change(panel.getByLabelText(en.baseUrl), { target: { value: 'https://draft.example.test' } })
+    fireEvent.click(panel.getByRole('button', { name: en.codexSignOut }))
+    expect(await panel.findByRole('button', { name: en.codexSignIn })).toBeTruthy()
+    expect(signOut).toHaveBeenCalledWith('llm-pi-ai/openai-codex')
+    expect(panel.getByLabelText<HTMLInputElement>(en.baseUrl).value).toBe('https://draft.example.test')
+    expect(mutate).not.toHaveBeenCalled()
+    expect(set).not.toHaveBeenCalled()
+  })
+
   it('opens the add card on the catalog mode with both modes offered', async () => {
     await mountSection()
     fireEvent.click(screen.getByRole('button', { name: en.add }))
