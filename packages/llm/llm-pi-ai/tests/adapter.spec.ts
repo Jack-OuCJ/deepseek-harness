@@ -926,7 +926,7 @@ describe('provider profile lifecycle', () => {
 
   it('sends the developer role on a declared route only when its switch asks for it', async () => {
     vi.stubEnv('PI_TEST_KEY', 'test-key')
-    const server = await mockServer([{ events: textEvents }, { events: textEvents }])
+    const server = await mockServer([{ events: textEvents }, { events: textEvents }, { events: textEvents }])
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(LlmPiAi, {
@@ -941,6 +941,7 @@ describe('provider profile lifecycle', () => {
             // reject that role.
             { id: 'acme-think', reasoningEfforts: { off: null, high: 'high' }, compat: { supportsDeveloperRole: true } },
             { id: 'acme-guess', reasoningEfforts: { off: null, high: 'high' } },
+            { id: 'acme-system', reasoningEfforts: { off: null, high: 'high' }, compat: { supportsDeveloperRole: false } },
           ],
         },
       },
@@ -961,6 +962,8 @@ describe('provider profile lifecycle', () => {
     // The switch is the only thing that changes it: the same route, same
     // endpoint, same reasoning declaration still gets pi-ai's guess.
     expect(await roles('acme-guess')).toEqual(['system'])
+    expect(await roles('acme-system')).toEqual(['system'])
+    for (const request of server.requests) expect(request).not.toHaveProperty('service_tier')
   })
 
   it('omits the tool list from a request without tools after tool history unless the route requires it', async () => {

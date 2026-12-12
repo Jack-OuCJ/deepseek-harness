@@ -14,6 +14,7 @@
 
 import { builtinProviders, getAllBuiltinModels, getBuiltinModels } from '@earendil-works/pi-ai/providers/all'
 import type { BuiltinProvider } from '@earendil-works/pi-ai/providers/all'
+import type { ModelSpeed } from '@deepseek-ai/dsh-llm/types'
 import type {
   AnthropicMessagesCompat,
   Api,
@@ -30,6 +31,17 @@ import type {
   Provider,
   ThinkingLevelMap,
 } from '@earendil-works/pi-ai'
+
+const CODEX_SPEEDS: readonly ModelSpeed[] = ['standard', 'fast', 'ultrafast']
+
+/**
+ * List the DSH speed tiers for models using the Codex Responses protocol.
+ * @param model - materialized model after any route overrides.
+ * @returns selectable tiers, or undefined for other protocols.
+ */
+export function codexSpeeds(model: Model<Api>): readonly ModelSpeed[] | undefined {
+  return model.api === 'openai-codex-responses' ? CODEX_SPEEDS : undefined
+}
 
 /**
  * Pricing for a model the installed catalog does not describe. The harness
@@ -426,11 +438,9 @@ type OfferedCompatField = OfferedIn<
  * per model (winning over the route, field by field).
  *
  * pi-ai decides each of these from the provider id and baseURL when no layer
- * sets it, and a private gateway's URL says nothing: for an endpoint it does
- * not recognize the detection answers as though it were OpenAI itself, which
- * is wrong for most OpenAI-compatible gateways. So every field here is one a
- * deployment must be able to state because nothing can infer it, while the
- * other fields pi-ai's catalog sets for a named vendor stay withheld.
+ * sets it. Its inferred defaults may differ from what a private gateway
+ * supports. Profiles can override the fields listed here; other vendor
+ * settings remain under the control of the installed catalog.
  *
  * A field belongs to the protocols whose upstream compat type declares it: a
  * model-level switch its protocol does not take fails resolution, and a
@@ -891,7 +901,13 @@ function resolveModelReasoning(
 }
 
 /** The compat block a materialized model carries, whichever protocol it speaks. */
-type ModelCompat = OpenAICompletionsCompat | OpenAIResponsesCompat | AnthropicMessagesCompat | BedrockCompat | MistralConversationsCompat
+type ModelCompat =
+  | OpenAICompletionsCompat
+  | OpenAIResponsesCompat
+  | AnthropicMessagesCompat
+  | BedrockCompat
+  | MistralConversationsCompat
+  | GoogleCompat
 
 /**
  * Resolve one model's compat block from the profile's switches.

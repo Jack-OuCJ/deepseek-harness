@@ -280,13 +280,13 @@ describe('historical tool availability on the wire', () => {
     const payload = Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'fixture-account' } })).toString('base64url')
     const token = `e30.${payload}.fixture`
     const update = addition()
-    const { requests } = await send('openai-codex', 'gpt-5.6-sol', {
+    const { requests, result } = await send('openai-codex', 'gpt-5.6-sol', {
       messages: [user('first'), update], tools: [baseline, added],
       toolHistory: { tools: [baseline], updates: [{ messageId: update.id, additions: [added] }] },
     }, token)
-    expect(requests).toHaveLength(1)
-    expect(requests[0]).not.toHaveProperty('tools')
+    expect(requests, JSON.stringify(result.finish)).toHaveLength(1)
     expect(requests[0]).toMatchObject({
+      service_tier: 'default',
       input: [
         { type: 'additional_tools', role: 'developer', tools: [{ type: 'function', name: 'read' }] },
         { role: 'user', content: [{ type: 'input_text', text: 'first' }] },
@@ -301,6 +301,7 @@ describe('historical tool availability on the wire', () => {
         { role: 'developer', content: 'Instruction one.\n\nInstruction two.' },
       ],
     })
+    expect(requests[0]).not.toHaveProperty('tools')
   })
 
   it('retains removed declarations and reactivates them through Anthropic history', async () => {
@@ -331,22 +332,37 @@ describe('historical tool availability on the wire', () => {
     expect(JSON.stringify(requests[0])).not.toContain('tool_removal')
   })
 
-  it('rebuilds the Responses baseline after its immediate tool is removed', async () => {
+  it.each([
+    {
+      modelId: 'gpt-5.4',
+      expected: {
+        tools: [{ name: 'search' }],
+        input: [{ role: 'user', content: [{ type: 'input_text', text: 'first' }] }],
+      },
+    },
+    {
+      modelId: 'gpt-5.6-sol',
+      expected: {
+        input: [
+          { type: 'additional_tools', role: 'developer', tools: [{ name: 'search' }] },
+          { role: 'user', content: [{ type: 'input_text', text: 'first' }] },
+          { role: 'developer', content: 'Instruction one.\n\nInstruction two.' },
+        ],
+      },
+    },
+  ])('uses the current Responses declarations after a removal on $modelId', async ({ modelId, expected }) => {
     const update = addition()
     const remove = createDeveloperMessage({ source: { kind: 'tool-registry' }, content: [{ type: 'tool-removal', toolName: 'read' }] })
-    const { requests } = await send('openai', 'gpt-5.6-sol', {
-      messages: [user('first'), update, remove], tools: [added],
+    const { requests } = await send('openai', modelId, {
+      speed: 'fast', messages: [user('first'), update, remove], tools: [added],
       toolHistory: { tools: [baseline], updates: [
         { messageId: update.id, additions: [added] }, { messageId: remove.id, additions: [] },
       ] },
     })
     expect(requests).toHaveLength(1)
-    expect(requests[0]).not.toHaveProperty('tools')
-    expect(requests[0]).toHaveProperty('input', [
-      { type: 'additional_tools', role: 'developer', tools: [expect.objectContaining({ name: 'search' })] },
-      { role: 'user', content: [{ type: 'input_text', text: 'first' }] },
-      { role: 'developer', content: 'Instruction one.\n\nInstruction two.' },
-    ])
+    expect(requests[0]).toMatchObject(expected)
+    expect(requests[0]).not.toHaveProperty('service_tier')
+    if (!('tools' in expected)) expect(requests[0]).not.toHaveProperty('tools')
     expect(JSON.stringify(requests[0])).not.toContain('tool_removal')
     expect(JSON.stringify(requests[0])).not.toContain('Read a file')
   })
