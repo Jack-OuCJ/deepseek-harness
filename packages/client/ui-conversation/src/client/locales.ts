@@ -11,6 +11,7 @@ const PLAN_NEXT_ACTION_EN = 'describe your task to generate plan'
 export const zh = {
   'quote.remove': '移除引用',
   'shortcut.newline': '换行',
+  'shortcut.modelMenu': '打开模型菜单',
   'shortcut.complementary': '使用互补的 Queue／Steer 方式',
   'shortcut.slash': '打开命令菜单',
   'shortcut.mention': '打开引用菜单',
@@ -436,6 +437,7 @@ export type ConversationKey = keyof typeof zh
 export const en = {
   'quote.remove': 'Remove quote',
   'shortcut.newline': 'New line',
+  'shortcut.modelMenu': 'Open model menu',
   'shortcut.complementary': 'Use the complementary Queue / Steer action',
   'shortcut.slash': 'Open command menu',
   'shortcut.mention': 'Open reference menu',
@@ -860,6 +862,7 @@ export const en = {
 export const ja = {
   'quote.remove': '引用を削除',
   'shortcut.newline': '改行',
+  'shortcut.modelMenu': 'モデルメニューを開く',
   'shortcut.complementary': '補助のキュー / 実行中の指示変更を使用',
   'shortcut.slash': 'コマンドメニューを開く',
   'shortcut.mention': '参照メニューを開く',
@@ -1282,6 +1285,7 @@ export const ja = {
 export const es = {
   'quote.remove': 'Eliminar cotización',
   'shortcut.newline': 'Nueva linea',
+  'shortcut.modelMenu': 'Abrir el menú de modelos',
   'shortcut.complementary': 'Usar la acción alternativa de poner en cola o redirigir',
   'shortcut.slash': 'Abrir menú de comandos',
   'shortcut.mention': 'Abrir menú de referencia',
@@ -1706,6 +1710,7 @@ export const es = {
 export const fr = {
   'quote.remove': 'Supprimer le devis',
   'shortcut.newline': 'Nouvelle ligne',
+  'shortcut.modelMenu': 'Ouvrir le menu des modèles',
   'shortcut.complementary': 'Utiliser l’action alternative de mise en attente ou de guidage',
   'shortcut.slash': 'Ouvrir le menu des commandes',
   'shortcut.mention': 'Ouvrir le menu de référence',
@@ -2130,6 +2135,7 @@ export const fr = {
 export const de = {
   'quote.remove': 'Zitat entfernen',
   'shortcut.newline': 'Neue Zeile',
+  'shortcut.modelMenu': 'Modellmenü öffnen',
   'shortcut.complementary': 'Die alternative Aktion zum Vormerken oder Lenken verwenden',
   'shortcut.slash': 'Befehlsmenü öffnen',
   'shortcut.mention': 'Referenzmenü öffnen',
@@ -2554,6 +2560,7 @@ export const de = {
 export const ru = {
   'quote.remove': 'Удалить цитату',
   'shortcut.newline': 'Новая линия',
+  'shortcut.modelMenu': 'Открыть меню моделей',
   'shortcut.complementary': 'Использовать альтернативное действие: поставить в очередь или направить',
   'shortcut.slash': 'Открыть командное меню',
   'shortcut.mention': 'Открыть справочное меню',
@@ -2978,6 +2985,7 @@ export const ru = {
 export const pt = {
   'quote.remove': 'Remover cotação',
   'shortcut.newline': 'Nova linha',
+  'shortcut.modelMenu': 'Abrir o menu de modelos',
   'shortcut.complementary': 'Usar a ação alternativa de enfileirar ou orientar',
   'shortcut.slash': 'Abrir menu de comando',
   'shortcut.mention': 'Abrir menu de referência',
