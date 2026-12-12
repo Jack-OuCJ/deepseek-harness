@@ -28,7 +28,7 @@ export type {
   EscalationRequest,
   SandboxEscalationErrorCode,
 } from './escalation.ts'
-export { canonicalPath, workspaceWritableRoots, writableRoots, SandboxInvalidRootError } from './roots.ts'
+export { canonicalPath, resolveWorkspaceRoot, workspaceWritableRoots, writableRoots, SandboxInvalidRootError } from './roots.ts'
 export { remoteSandboxPolicy } from './remote-policy.ts'
 
 /**
@@ -58,6 +58,13 @@ export interface SandboxExecutionPolicy {
   mode: SandboxMode
   /** Absolute root directory `workspace-write` may write under. */
   workspaceRoot: string
+  /**
+   * The authorized physical spelling of `workspaceRoot`, when pinned. In
+   * `workspace-write` the enforcing host must reject a root that no longer
+   * resolves to this existing directory path. Omission allows normal
+   * canonicalization; other modes do not use the pin for write grants.
+   */
+  pinnedWorkspaceRoot?: string
   /**
    * Extra physical absolute directories `workspace-write` may also write under.
    * Absence means none. The enforcing host rejects missing, non-directory, and

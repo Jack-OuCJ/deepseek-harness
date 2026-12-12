@@ -116,7 +116,7 @@ export interface Config {
 
 /** Inputs that select the sandbox policy for one capability call. */
 export interface SandboxPolicyRequest {
-  /** Calling Session whose current workspace root supplies the boundary. */
+  /** Calling Session; its working directory supplies the write root unless the Session pins one. */
   session?: Session
   /** Explicit approved mode override, which outranks session policy. */
   mode?: SandboxMode
@@ -155,6 +155,7 @@ export class SandboxPolicyService extends Service {
   readonly additionalWritableRoots: readonly string[] | undefined
   /** Independently owned grants for each live Session; never restored from its log. */
   private readonly writableRootRegistrations = new WeakMap<Session, Map<symbol, string>>()
+  private readonly pinnedWorkspaceRoots = new WeakMap<Session, string>()
   private sandboxModeProjectionHandle!: ProjectionHandle<SandboxMode | null>
 
   constructor(ctx: Context, config: Config) {
@@ -188,34 +189,33 @@ export class SandboxPolicyService extends Service {
         order: scope.systemPrompt.getContextOrder('SANDBOX_POLICY'),
         text: (context) => {
           const session = context.agent?.session
-          return session === undefined ? '' : renderPolicyContext(this.contextPolicy(session))
+          return session === undefined ? '' : this.policyContext(session)
         },
       })
     })
   }
 
-  /**
-   * The policy the model reads: the resolved one or, while a selected execution host is the agent's only machine, the
-   * policy that host's calls carry as `remoteSandboxPolicy` derives it: rooted at the selected directory, without this
-   * machine's additional writable directories.
-   */
-  private contextPolicy(session: Session): SandboxExecutionPolicy {
+  /** A selected execution host gets its own write root only for an unpinned workspace. */
+  private policyContext(session: Session): string {
     const policy = this.resolve({ session })
-    if (this.ctx.get('toolExecHosts')?.allowHostSwitch !== false) return policy
+    if (this.ctx.get('toolExecHosts')?.allowHostSwitch !== false) return renderPolicyContext(policy)
     const onlyHost = this.ctx.get('workingDirectory')?.host(session)
-    if (onlyHost === undefined) return policy
-    return { mode: policy.mode, workspaceRoot: onlyHost.cwd }
+    if (onlyHost === undefined) return renderPolicyContext(policy)
+    if (policy.mode === 'workspace-write' && policy.pinnedWorkspaceRoot !== undefined) {
+      return 'Current DSH file policy: workspace-write. The session workspace is pinned to another host. It does not authorize writes on the selected execution host.'
+    }
+    return renderPolicyContext({ mode: policy.mode, workspaceRoot: onlyHost.cwd })
   }
 
   /**
    * Resolve the complete policy for one capability call. An approved explicit
    * mode outranks the session's last `sandbox/mode` event, which outranks the
-   * deployment default. A session's working directory is its workspace-write
-   * boundary, so a Host move of the Session moves the boundary; the configured
-   * root is the fallback for agentless calls and, without the working-directory
-   * service, sessions without a header directory. Configured extra roots and
-   * this Session's active registrations are snapshotted together; existing
-   * operations and processes keep their policy.
+   * deployment default. A pinned session uses the pinned root and only the
+   * deployment's extra roots. Otherwise a Host move of the session moves its
+   * write root, and the policy includes both configured and session-registered
+   * extra roots. The configured workspace root serves agentless calls and,
+   * without the working-directory service, sessions without a header directory.
+   * Existing operations and processes keep their policy.
    * @param request - optional session and approved mode override.
    * @returns the fully resolved per-call mode and absolute workspace root.
    * @throws `SandboxInvalidRootError` (`SANDBOX_INVALID_ROOT`) when the session's directory is
@@ -223,16 +223,40 @@ export class SandboxPolicyService extends Service {
    */
   resolve(request: SandboxPolicyRequest = {}): SandboxExecutionPolicy {
     const { session } = request
-    const registrations = session === undefined ? undefined : this.writableRootRegistrations.get(session)
+    const pinnedWorkspaceRoot = session === undefined ? undefined : this.pinnedWorkspaceRoots.get(session)
+    const registrations = session === undefined || pinnedWorkspaceRoot !== undefined
+      ? undefined
+      : this.writableRootRegistrations.get(session)
     const additionalWritableRoots = registrations === undefined
       ? this.additionalWritableRoots
       : resolveAdditionalWritableRoots([...(this.additionalWritableRoots ?? []), ...registrations.values()])
     return {
       mode: request.mode ?? (session === undefined ? undefined : this.overrideOf(session)) ?? this.defaultMode,
-      workspaceRoot: this.sessionWorkspaceRoot(session),
+      workspaceRoot: pinnedWorkspaceRoot ?? this.sessionWorkspaceRoot(session),
+      ...pinnedWorkspaceRoot === undefined ? {} : { pinnedWorkspaceRoot },
       ...additionalWritableRoots === undefined ? {} : { additionalWritableRoots },
       ...session === undefined ? {} : { sessionId: session.id },
     }
+  }
+
+  /**
+   * Set the authorized workspace root for future operations of this live Session.
+   * The caller supplies the already authorized physical path on the execution
+   * host. The pin is not logged, cannot be changed, and suppresses extra roots
+   * registered for this Session, not roots configured for the deployment.
+   * @param session - exact live Session to constrain before its first execution.
+   * @param root - authorized, canonical absolute directory on the execution host.
+   * @throws {SandboxInvalidRootError} The path is not absolute, contains a NUL byte, or differs from the existing pin.
+   */
+  pinWorkspaceRoot(session: Session, root: string): void {
+    if (!isExecutionWorldPath(root)) {
+      throw new SandboxInvalidRootError(root, 'expected an authorized absolute path without NUL bytes', 'pinned sandbox workspace root')
+    }
+    const previous = this.pinnedWorkspaceRoots.get(session)
+    if (previous !== undefined && previous !== root) {
+      throw new SandboxInvalidRootError(root, `the Session is already pinned to ${JSON.stringify(previous)}`, 'pinned sandbox workspace root')
+    }
+    this.pinnedWorkspaceRoots.set(session, root)
   }
 
   /**

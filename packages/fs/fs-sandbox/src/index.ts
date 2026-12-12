@@ -34,7 +34,7 @@ import type { FsDeleteOutcome, FsMoveOutcome, FsEditOutcome, FsEditRequest, FsTa
 import { writableRoots } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
-import { isPathUnder } from './containment.ts'
+import { isLexicallyUnder, isPathUnder } from './containment.ts'
 
 /**
  * Plugin config: the local backend's knobs verbatim (`cwd` resolution default
@@ -187,10 +187,10 @@ export class SandboxedFileSystem extends LocalFileSystem {
     const fresh = await this.resolve(target.displayPath)
     let contained = false
     for (const root of writableRoots(policy)) {
-      if (await isPathUnder(fresh.targetKey, root)) {
-        contained = true
-        break
-      }
+      // Do not stat a pin again on a lexical miss: a replacement link would confer its target's identity.
+      if (root === policy.pinnedWorkspaceRoot) contained = isLexicallyUnder(fresh.targetKey, root, true)
+      else contained = await isPathUnder(fresh.targetKey, root)
+      if (contained) break
     }
     if (!contained) {
       throw new FsError(`cannot write "${target.displayPath}": file access denied under workspace-write mode`, 'FS_SANDBOX_DENIED')

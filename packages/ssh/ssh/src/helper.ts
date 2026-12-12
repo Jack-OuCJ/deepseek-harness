@@ -90,11 +90,14 @@ export async function runSshHelper(transport: HelperTransport): Promise<void> {
   }
   const policy = async (raw: unknown, signal: AbortSignal): Promise<SandboxExecutionPolicy> => {
     const parsed = policySchema.parse(raw)
-    const { sessionId, additionalWritableRoots: additional, ...fields } = parsed
-    const target = await ctx.fs.resolve(parsed.workspaceRoot, { signal })
+    const { sessionId, additionalWritableRoots: additional, pinnedWorkspaceRoot, ...fields } = parsed
+    // Leave a pinned root untouched until the remote executor validates its physical path.
+    let workspaceRoot = parsed.workspaceRoot
+    if (pinnedWorkspaceRoot === undefined) workspaceRoot = ctx.fs.processPath(await ctx.fs.resolve(workspaceRoot, { signal }))
     return {
       ...fields,
-      workspaceRoot: ctx.fs.processPath(target),
+      workspaceRoot,
+      ...pinnedWorkspaceRoot === undefined ? {} : { pinnedWorkspaceRoot },
       ...additional === undefined ? {} : { additionalWritableRoots: additional },
       ...sessionId === undefined ? {} : { sessionId: brandString<NonNullable<SandboxExecutionPolicy['sessionId']>>(sessionId) },
     }

@@ -21,7 +21,14 @@ function comparablePath(path: string, caseSensitive: boolean): string {
   return caseSensitive ? path : path.toLowerCase()
 }
 
-function isLexicallyUnder(path: string, root: string, caseSensitive: boolean): boolean {
+/**
+ * Compare physical path spellings without resolving either path again.
+ * @param path - canonical target key, which may end in a missing suffix.
+ * @param root - canonical writable root.
+ * @param caseSensitive - whether lexical comparison preserves case.
+ * @returns whether the path is inside or equal to the root by spelling.
+ */
+export function isLexicallyUnder(path: string, root: string, caseSensitive: boolean): boolean {
   const comparableTarget = comparablePath(path, caseSensitive)
   const comparableRoot = comparablePath(root, caseSensitive)
   if (comparableTarget === comparableRoot) return true

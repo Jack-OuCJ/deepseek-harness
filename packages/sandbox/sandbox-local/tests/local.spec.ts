@@ -8,7 +8,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -131,6 +131,28 @@ describe('profile dialects', () => {
     const grant = `(subpath "${realpathSync(tmpdir())}")`
     expect(profile).toContain(grant)
     expect(profile.split(grant)).toHaveLength(2)
+  })
+})
+
+describe('pinned workspace roots', () => {
+  it.each(['bwrap', 'landlock', 'seatbelt', 'windows-acl'] as const)('refuses %s grants when the root is replaced', async (runner) => {
+    const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-pinned-workspace-')))
+    tempDirs.push(base)
+    const workspaceRoot = join(base, 'ws')
+    const outside = join(base, 'outside')
+    mkdirSync(workspaceRoot)
+    mkdirSync(outside)
+    const { ctx, sandbox } = await setup({}, {
+      chain: [runner], landlockLauncher: 'fake-landlock', windowsAclRunnerArgs: ['fake-acl-runner'],
+    })
+    const policy: SandboxPolicy = { mode: 'workspace-write', workspaceRoot, pinnedWorkspaceRoot: workspaceRoot }
+    try {
+      const { argv } = await sandbox.confine(['command'], policy)
+      expect(argv).toEqual(expect.arrayContaining(['--', 'command']))
+      rmSync(workspaceRoot, { recursive: true })
+      symlinkSync(outside, workspaceRoot, 'junction')
+      await expect(sandbox.confine(['command'], policy)).rejects.toMatchObject({ code: 'SANDBOX_INVALID_ROOT' })
+    } finally { await ctx.fiber.dispose() }
   })
 })
 

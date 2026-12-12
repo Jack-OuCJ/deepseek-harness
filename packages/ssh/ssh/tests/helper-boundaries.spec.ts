@@ -279,6 +279,27 @@ describe.skipIf(process.platform === 'win32')('SSH helper wire and lifecycle bou
     }
   })
 
+  it('preserves a pinned workspace root through remote write authorization', async () => {
+    const base = await realpath(await mkdtemp(join(homedir(), '.dsh-ssh-pin-')))
+    onTestFinished(() => rm(base, { recursive: true, force: true }))
+    const test = await createHelperHarness()
+    onTestFinished(() => test.close())
+    const workspace = join(base, 'workspace')
+    const outside = join(base, 'outside')
+    await mkdir(workspace)
+    await mkdir(outside)
+    const path = join(workspace, 'data.txt')
+    const request = {
+      target: { targetKey: path, displayPath: path }, content: 'content',
+      policy: { mode: 'workspace-write', workspaceRoot: workspace, pinnedWorkspaceRoot: workspace },
+    }
+    await expect(test.client.request('fs.write', request, writeResultSchema)).resolves.toMatchObject({ operation: 'create' })
+    await rm(workspace, { recursive: true })
+    await symlink(outside, workspace, 'dir')
+    await expect(test.client.request('fs.write', request, writeResultSchema)).rejects.toMatchObject({ code: 'SANDBOX_INVALID_ROOT' })
+    await expect(stat(join(outside, 'data.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
   it('routes process and terminal lifecycle operations while rejecting unknown ids', async () => {
     const test = await createHelperHarness()
     try {

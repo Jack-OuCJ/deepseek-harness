@@ -136,7 +136,8 @@ export type ExecHostRunner<A extends ExecHostValue, T> = (handle: ExecHostHandle
    * The file-effect policy this run executes under, with absolute paths on the target machine. Absent means
    * `danger-full-access`. The daemon fences the run's file writes itself; where it has no usable runner, a command the
    * run starts rejects with `SANDBOX_UNAVAILABLE` before it spawns. `sessionId` is host-side backend state and is not
-   * sent.
+   * sent. A pinned `workspace-write` policy is refused with `SANDBOX_UNAVAILABLE`: a path alone does not
+   * authorize writes on another machine.
    */
   readonly sandbox?: SandboxExecutionPolicy
 }) => Promise<T>
@@ -438,13 +439,14 @@ export class ExecHostRegistry extends Service {
     options.signal.throwIfAborted()
     if (this.disposal !== undefined) throw this.disposal
     const registration = this.registration(handle)
+    const policy = runPolicy(options.sandbox)
     // One reconnect covers a connection that closed before this run was sent, such as a daemon that just went idle.
     for (let attempt = 0; ; attempt++) {
       if (this.registrations.get(handle) !== registration) throw unreachable(new Error(`Execution host "${handle}" was unregistered`))
       const connection = await this.connected(handle, options, attempt === 0)
       if (connection === undefined) continue
       try {
-        return await this.send(connection, handle, definition, args, options)
+        return await this.send(connection, handle, definition, args, options, policy)
       } catch (error) {
         // The connection closed between opening and sending; nothing ran, so reconnect once.
         /* v8 ignore start -- needs the channel to end between the handshake reply and the run request. */
@@ -481,11 +483,11 @@ export class ExecHostRegistry extends Service {
 
   private async send<T>(
     connection: Connection, handle: ExecHostHandle, definition: Definition<T>, args: ExecHostValue, options: CallOptions,
+    policy: SandboxExecutionPolicy | undefined,
   ): Promise<T> {
     const run = this.nextRun++
     const { source, methods, hash, handlers } = definition
     const { definitions } = connection
-    const policy = runPolicy(options.sandbox)
     const awaitStop = options.awaitStop === true
     // Host handlers stop with the host-side run, whether or not the daemon observes the cancellation.
     const finished = new AbortController()
@@ -682,6 +684,9 @@ const MECHANISMS: { readonly [K in ExecHostChannelSecurity['kind']]: readonly Ex
 function runPolicy(policy: SandboxExecutionPolicy | undefined): SandboxExecutionPolicy | undefined {
   if (policy === undefined) return undefined
   const { mode, workspaceRoot, additionalWritableRoots } = policy
+  if (mode === 'workspace-write' && policy.pinnedWorkspaceRoot !== undefined) {
+    throw new ExecHostError('A pinned workspace cannot grant writes on another execution host. Use the original host.', SANDBOX_UNAVAILABLE)
+  }
   return { mode, workspaceRoot, ...additionalWritableRoots === undefined ? {} : { additionalWritableRoots } }
 }
 

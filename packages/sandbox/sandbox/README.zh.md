@@ -105,6 +105,8 @@ kind: "package-reference"
 
 ### 可写根目录
 
+在 `workspace-write` 模式下，如果策略指定了 `pinnedWorkspaceRoot`，执行主机会检查工作区是否仍解析到已授权的物理目录路径。检查失败时，主机报告 `SANDBOX_INVALID_ROOT`，不会授权其他路径。未固定的工作区根目录仍按常规方式规范化。
+
 `workspaceWritableRoots` 为 bwrap 和 Landlock 推导工作区与显式额外目录。`writableRoots` 为 Seatbelt 和进程内文件系统围栏加入主机临时区域。两者都对根目录去重，并拒绝不存在、不是目录或经过符号链接解析的额外路径。路径比较接受 Windows 上的大小写和分隔符差异。每次执行都会重新检查这些路径。Windows 子进程忽略额外根目录；文件工具仍然执行这些授权。参见[模式定义](../../../docs/subsystems/sandbox.zh.md)。
 
 ### 可从单个拷贝文件加载
@@ -113,7 +115,7 @@ kind: "package-reference"
 
 ### 另一台机器的运行策略
 
-`remoteSandboxPolicy(policy, directory, defaultDirectory)` 推导执行主机某次运行所携带的策略。模式原样传递，因为目标机器必须执行同样的文件效果，或拒绝它无法约束的命令。工作区根目录变成本次调用在该机器上的目录；调用未指名目录且模式受限时，则变成该机器的默认目录。`additionalWritableRoots` 和 `sessionId` 留在本机：目标机器没有对应的目录或会话状态，在那里授权其中任何一项都会把该次运行扩大到调用方从未指名的路径。未挂载策略的组合，以及在未指名目录的 `danger-full-access` 调用，完全不发送策略。
+`remoteSandboxPolicy(policy, directory, defaultDirectory)` 推导执行主机某次运行所携带的策略。固定了工作区根目录的 `workspace-write` 授权只在原主机生效。即使目标路径同名，函数也会以 `SANDBOX_INVALID_ROOT` 拒绝该策略。其他情况下，模式原样传递，因为目标机器必须执行同样的文件效果，或拒绝它无法约束的命令。工作区根目录变成本次调用在该机器上的目录；调用未指名目录且模式受限时，则变成该机器的默认目录。`additionalWritableRoots` 和 `sessionId` 留在本机：目标机器没有对应的目录或会话状态，在那里授权其中任何一项都会把该次运行扩大到调用方从未指名的路径。未挂载策略的组合，以及在未指名目录的 `danger-full-access` 调用，完全不发送策略。
 
 </details>
 
