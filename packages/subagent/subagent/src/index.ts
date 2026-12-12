@@ -77,6 +77,7 @@ import type { SubagentDescendantListEntry } from './list-children.ts'
 import { subagentIdentityProjectionDefinition, subagentTimingProjectionDefinition } from './projection.ts'
 import { subagentCatalogProjectionDefinition } from './catalog.ts'
 import { ROOT_AGENT_NAME } from './names.ts'
+import { isRoleModelUnavailable } from './model-selection.ts'
 
 export type {} from './catalog.ts'
 export type {} from './projection.ts'
@@ -93,6 +94,7 @@ export type {
   SubagentMemberNames,
   SubagentProvider,
   SubagentResult,
+  SubagentRoleOverlay,
   SubagentRun,
   SubagentSendMessageOptions,
   SubagentStartRequest,
@@ -200,6 +202,16 @@ export class SubagentRuntime extends TypertRemoteService {
     maxActiveSubagents: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(8).volatile(),
   })
   static inject = ['workingDirectory', 'sessionProjections']
+
+  /**
+   * Classify live LLM failures that invalidate an optional role model binding.
+   * @param error - failure resolving the model binding.
+   * @returns true for known model, provider, or credential unavailability only.
+   */
+  static isRoleModelUnavailable(error: unknown): boolean {
+    return isRoleModelUnavailable(error)
+  }
+
   private providers = new Map<string, SubagentProvider>()
   private manager: SubagentManager | undefined
   /**
@@ -271,6 +283,7 @@ export class SubagentRuntime extends TypertRemoteService {
    * @returns identities, execution result, and exact-activation disposal. A reserved
    * childId requires a local backend and guarantees an accepted messageId.
    * @throws PROVIDER_CHANGED if the selected provider is removed or replaced before dispatch.
+   * @throws INVALID_CWD or CWD_OUTSIDE_WORKSPACE if a model-selected directory cannot be used.
    */
   async startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation> {
     const provider = this.expectProvider(spec.provider)
@@ -279,6 +292,15 @@ export class SubagentRuntime extends TypertRemoteService {
     }
     assertSubagentMaxDepth(spec.maxDepth)
     this.assertCapabilities(provider, spec)
+    if (spec.modelCwd !== undefined) {
+      if (provider.capabilities.cwd !== true || provider.continuable !== true || provider.inheritsParentContext) {
+        throw new SubagentError(
+          `subagent provider "${provider.name}" does not support directory selection for a fresh local child`,
+          'UNSUPPORTED_CAPABILITY',
+        )
+      }
+      if (spec.cwd !== undefined) throw new SubagentError('use either the Host or the model directory, not both', 'INVALID_CWD')
+    }
     const manager = this.requireManager()
     if (this.ctx.get('agents')?.get(spec.parent.id) !== spec.parent) {
       throw new SubagentError('subagent creation requires the exact live parent agent', 'UNAUTHORIZED')
@@ -567,6 +589,7 @@ export class SubagentRuntime extends TypertRemoteService {
       provider: request.provider,
       model: request.model,
       ...request.reasoningEffort === undefined ? {} : { reasoningEffort: brandString<ReasoningEffortId>(request.reasoningEffort) },
+      ...request.speed === undefined ? {} : { speed: request.speed },
     }
     try {
       await this.assertListedModel(selection)
@@ -656,6 +679,13 @@ export class SubagentRuntime extends TypertRemoteService {
 
   /** Reject the first requested capability that the provider lacks. */
   private assertCapabilities(provider: SubagentProvider, request: SubagentStartRequest): void {
+    if (request.role !== undefined && (provider.capabilities.role !== true
+      || provider.continuable !== true || provider.inheritsParentContext)) {
+      throw new SubagentError(
+        `subagent provider "${provider.name}" does not support role selection for a fresh local child`,
+        'UNSUPPORTED_CAPABILITY',
+      )
+    }
     if (request.agentPreset !== undefined && (!provider.capabilities.agentPreset || provider.inheritsParentContext)) {
       throw new SubagentError(
         `subagent provider "${provider.name}" does not support independent agent preset selection`,

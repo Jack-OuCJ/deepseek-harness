@@ -47,6 +47,12 @@ export interface SubagentActivationSpec extends Omit<SubagentStartRequest, 'labe
   readonly name?: string
   /** Optional reserved identity for a local child; external backends allocate their own ids. */
   readonly childId?: SessionId
+  /**
+   * Directory requested by the model for a fresh local child. Unlike trusted Host `cwd`, this
+   * selects the child's original project and is confined to the parent's active directory unless
+   * the parent has Full access. Mutually exclusive with `cwd`; omit to use ordinary startup.
+   */
+  readonly modelCwd?: string
   /** Cancellation before publication; callers own later cancellation through dispose. */
   readonly signal: AbortSignal
   /** Parent delivery notifies the model; caller delivery only returns the result. Local children always enter the parent catalog. */
@@ -134,8 +140,8 @@ export interface SubagentRunEndInfo extends SubagentRunInfo {
 /**
  * Start-time options supported by a registered backend. The manager checks
  * every requested option before preparing a local child or starting an external
- * execution. depthLimit controls maxDepth; the remaining flag names match
- * SubagentStartRequest fields.
+ * execution. `depthLimit` controls `maxDepth`; `cwd` controls `modelCwd` on
+ * {@link SubagentActivationSpec}.
  */
 export interface SubagentCapabilities {
   readonly agentOptions: boolean
@@ -143,6 +149,18 @@ export interface SubagentCapabilities {
   readonly agentPreset: boolean
   readonly outputSchema: boolean
   readonly depthLimit: boolean
+  /** Fresh local children may start in a model-selected directory without inheriting parent history. */
+  readonly cwd?: true
+  /** Fresh local children may receive a trusted role overlay; no parent history is accepted. */
+  readonly role?: true
+}
+
+/** Resolved role supplied by a trusted local caller and retained across child resumes. */
+export interface SubagentRoleOverlay {
+  /** Literal role instructions appended as a child system prompt section. */
+  readonly instructions: string
+  /** Inherit delegated policy, or permit only audited read-only operations. */
+  readonly permission: 'inherit' | 'read-only'
 }
 
 /**
@@ -150,7 +168,7 @@ export interface SubagentCapabilities {
  * shares these task options and defines its own label and cancellation policy.
  */
 export interface SubagentStartRequest {
-  /** Initial child directory; relative paths resolve against the parent's current directory. Omitted inherits that directory at start. */
+  /** Trusted Host selection; relative paths resolve against the parent's current directory. Omission inherits that directory at start. */
   readonly cwd?: string
   /**
    * Independent preset id; omission joins the parent's current generation.
@@ -158,6 +176,8 @@ export interface SubagentStartRequest {
    * parent context.
    */
   readonly agentPreset?: string
+  /** Trusted Host input for a fresh local provider with {@link SubagentCapabilities.role}; never forward raw model arguments. */
+  readonly role?: SubagentRoleOverlay
   /** Optional short display label persisted with a session-backed child. */
   readonly label?: string
   /** Initial task; local continuable children record it as a message from the parent agent. */

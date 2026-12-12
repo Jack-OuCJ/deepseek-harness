@@ -503,6 +503,8 @@ export interface DefineToolOptions<S extends ParameterSchemaSpec, O extends Valu
   readonly timeoutMs?: number
   /** How `execute` relates to the machine a call runs on; see {@link ToolDefinition.host}. */
   readonly host?: ToolHostMode
+  /** Host-only opt-in; see {@link ToolDefinition.readOnly}. */
+  readonly readOnly?: true
   /** Existing prompt guidance; see {@link ToolDefinition.guidance}. */
   readonly guidance?: ToolGuidance
   /**
@@ -599,6 +601,7 @@ export function defineTool<const S extends ParameterSchemaSpec, const O extends 
     },
     ...(options.deferLoading === true ? { deferLoading: options.deferLoading } : {}),
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    ...(options.readOnly === true ? { readOnly: true } : {}),
     ...(options.guidance !== undefined ? { guidance: options.guidance } : {}),
     ...(options.host !== undefined ? { host: options.host } : {}),
     async execute(args: unknown, exec: ToolRunContext): Promise<JsonValue> {

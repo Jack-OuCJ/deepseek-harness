@@ -8,7 +8,9 @@
 
 所有后端都使用 startActivation。能力标记校验请求选项；`continuable` 声明选择本地 Agent 创建，`start` 选择一次外部执行。面向模型的工具采用 parent 回传。Workflow 与 code mode 消费者可以等待 caller 结果，不额外向父代理注入消息。历史子会话的 descriptor 不可用时，以 `mode: 'unknown'` 保持可发现性，但不授予继续执行能力；[包 README](../../packages/subagent/subagent/README.zh.md) 定义目录持久化语义。
 
-由 Host 选定的可选 `cwd` 指定子级的初始目录；相对路径以父级的当前目录为基准解析。省略时，在准入阶段捕获该目录。面向模型的委派工具不传目录。本地子 Session 保留父级的原始项目，冷恢复保留其日志中的目录状态。
+可信 Host 的 `cwd` 指定子级的初始目录，不改变子级的原始项目。相对路径以父级的当前目录为基准解析。省略 `cwd` 和 `modelCwd` 时，子级从准入时父级所在的目录启动。
+
+新建本地 spawn 子级时，工具将 `cwd` 作为 `modelCwd` 传入，用来指定子级的原始项目。目标必须解析为现有目录。[目录选择规则](../../packages/subagent/subagent/README.zh.md#use-this-package)定义父级可选的路径。
 
 ```ts type-equiv
 /** Current concurrency capacity of one subagent tree; observing it reserves no slots. */
@@ -24,8 +26,8 @@ interface SubagentCapacity {
 /**
  * Start-time options supported by a registered backend. The manager checks
  * every requested option before preparing a local child or starting an external
- * execution. depthLimit controls maxDepth; the remaining flag names match
- * SubagentStartRequest fields.
+ * execution. `depthLimit` controls `maxDepth`; `cwd` controls `modelCwd` on
+ * {@link SubagentActivationSpec}.
  */
 interface SubagentCapabilities {
   readonly agentOptions: boolean
@@ -33,6 +35,10 @@ interface SubagentCapabilities {
   readonly agentPreset: boolean
   readonly outputSchema: boolean
   readonly depthLimit: boolean
+  /** Fresh local children may start in a model-selected directory without inheriting parent history. */
+  readonly cwd?: true
+  /** Fresh local children may receive a trusted role overlay; no parent history is accepted. */
+  readonly role?: true
 }
 ```
 
@@ -51,6 +57,12 @@ interface SubagentActivationSpec extends Omit<SubagentStartRequest, 'label' | 's
   readonly name?: string
   /** Optional reserved identity for a local child; external backends allocate their own ids. */
   readonly childId?: SessionId
+  /**
+   * Directory requested by the model for a fresh local child. Unlike trusted Host `cwd`, this
+   * selects the child's original project and is confined to the parent's active directory unless
+   * the parent has Full access. Mutually exclusive with `cwd`; omit to use ordinary startup.
+   */
+  readonly modelCwd?: string
   /** Cancellation before publication; callers own later cancellation through dispose. */
   readonly signal: AbortSignal
   /** Parent delivery notifies the model; caller delivery only returns the result. Local children always enter the parent catalog. */
@@ -86,7 +98,7 @@ interface SubagentActivation {
  * shares these task options and defines its own label and cancellation policy.
  */
 interface SubagentStartRequest {
-  /** Initial child directory; relative paths resolve against the parent's current directory. Omitted inherits that directory at start. */
+  /** Trusted Host selection; relative paths resolve against the parent's current directory. Omission inherits that directory at start. */
   readonly cwd?: string
   /**
    * Independent preset id; omission joins the parent's current generation.
@@ -94,6 +106,8 @@ interface SubagentStartRequest {
    * parent context.
    */
   readonly agentPreset?: string
+  /** Trusted Host input for a fresh local provider with {@link SubagentCapabilities.role}; never forward raw model arguments. */
+  readonly role?: SubagentRoleOverlay
   /** Optional short display label persisted with a session-backed child. */
   readonly label?: string
   /** Initial task; local continuable children record it as a message from the parent agent. */
@@ -147,7 +161,11 @@ interface ResolvedSubagentStartRequest extends SubagentStartRequest {
 
 只有 spawn 支持独立的 `agentPreset`；省略选择与 fork 都继承父方的活跃组装。[子级 preset 规则](../../packages/subagent/subagent/README.zh.md#restoring-child-composition)定义显式选择、事件顺序和历史恢复行为。
 
-本地子级模型使用 Agent 的 `modelSelection` 投影。创建在继承历史之后、发布之前记录完整的初始选择；后续切换模型不重写 descriptor。descriptor 只记录身份字段；历史组装字段仍可读取。参见[子级模型规则](../../packages/subagent/subagent/README.zh.md#child-model-choices)。
+本地子级模型使用 Agent 的 `modelSelection` 投影。创建在继承历史之后、发布之前记录完整的初始选择；后续切换模型不重写 descriptor。descriptor 记录身份和[派发时选定的角色](../../packages/subagent/subagent/README.zh.md#restoring-child-composition)（如有）；历史组装字段仍可读取。参见[子级模型规则](../../packages/subagent/subagent/README.zh.md#child-model-choices)。
+
+通过 `modelCwd` 选定的目录固定为本地子级的 `workspace-write` 根目录。省略两个目录选项的进程内子级会继承父级已固定的根目录，fork 子级也不例外。切换当前工作目录不会更改这个根目录。
+
+管理器为具有固定根目录的子级写入版本为 5 的 `subagent/descriptor`。冷恢复时，管理器从子级会话头读取根目录。如果根目录或当前工作目录不存在或解析到其他位置，管理器拒绝 activation。
 
 本地子代理拥有持久 Session，最多有一个在线 activation。Manager 预留身份和容量，在提供方继承父级上下文时把父级对话 fork 给子代理，并管理输入准入、冷恢复以及先子后父的释放顺序。activation 结果在资源释放和完成通知之后结算。释放操作单独报告清理失败，不会覆盖已捕获的结果。结构化结果提交会关闭该 activation 的输入；之后的冷恢复不会继承输出 schema。
 
@@ -228,8 +246,10 @@ interface SubagentSelectModelRequest {
   readonly childSessionId: SessionId
   readonly provider: string
   readonly model: string
-  /** Omission clears an explicit effort and uses the selected model's default. */
+  /** Omission uses the model's default. A speed choice keeps the child's current effort. */
   readonly reasoningEffort?: string
+  /** Update the saved speed for the child's current model. */
+  readonly speed?: ModelSpeed
 }
 ```
 
@@ -420,7 +440,7 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
 
 ### `ctx.subagentModelSelection` — `SubagentModelSelectionConfig`
 
-Host settings owner whose current value authorizes explicit child routes and names the default child route in every Session.
+Host settings owner for live custom roles, child route authorization, and the default child route.
 
 ```ts cordis-catalog
 /**
@@ -438,6 +458,13 @@ allowedRoutes(): AllowedModelRoute[] | undefined
  * @returns a detached route, or undefined when the setting names none.
  */
 defaultRoute(): AllowedModelRoute | undefined
+
+/**
+ * Read the live role list independently of the explicit-model policy.
+ * @returns Detached role definitions, including disabled roles and stale model bindings.
+ * @throws {SubagentError} `INVALID_MODEL_SELECTION_SETTINGS` when an id repeats.
+ */
+roles(): SubagentRole[]
 ```
 
 Source: [`packages/subagent/tool-subagent/src/model-selection-settings.ts`](../../packages/subagent/tool-subagent/src/model-selection-settings.ts)

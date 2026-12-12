@@ -13,6 +13,8 @@ import { HarnessError } from '@deepseek-ai/dsh-llm'
 export type SubagentErrorCode =
   /** A provider registration or a request needs a capability the selected backend lacks. */
   | 'UNSUPPORTED_CAPABILITY'
+  /** The selected composition cannot include the child's system role instructions. */
+  | 'ROLE_PROMPT_UNAVAILABLE'
   /** A provider with the same name is already registered. */
   | 'DUPLICATE_PROVIDER'
   /** No subagent provider is registered under the requested name. */
@@ -33,6 +35,8 @@ export type SubagentErrorCode =
   | 'MODEL_ROUTE_NOT_ALLOWED'
   /** The child model choice is incomplete, or no LLM service can validate it; LLM validation failures keep their `LlmError` code. */
   | 'MODEL_UNAVAILABLE'
+  /** The child now uses a different model than the one targeted by a speed choice. */
+  | 'STALE_MODEL_SELECTION'
   /** The requested LLM provider is not registered with the LLM runtime. */
   | 'LLM_PROVIDER_NOT_FOUND'
   /** The child's target model cannot accept image input. */
@@ -41,8 +45,10 @@ export type SubagentErrorCode =
   | 'DEPTH_EXCEEDED'
   /** A runtime delegation depth is not a non-negative safe integer. */
   | 'INVALID_DEPTH'
-  /** An out-of-process child's working directory is relative or not enterable. */
+  /** The requested child directory is invalid or not enterable. */
   | 'INVALID_CWD'
+  /** The requested directory is outside the parent's active workspace. */
+  | 'CWD_OUTSIDE_WORKSPACE'
   /** A local child cannot start because the working-directory service is absent. */
   | 'WORKING_DIRECTORY_UNAVAILABLE'
   /** The caller is not the exact live agent, or does not own the target in its subagent tree. */

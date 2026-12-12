@@ -27,6 +27,8 @@ import type {} from '@deepseek-ai/dsh-permission-presets'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import { delegationDepthOf } from './depth.ts'
 import { SubagentError } from './error.ts'
+import { applyChildRole } from './role.ts'
+import type { SubagentRoleOverlay } from './types.ts'
 
 /** Thrown when starting a child would exceed the requested depth cap; `code` is `DEPTH_EXCEEDED`. */
 export class SubagentDepthError extends SubagentError {
@@ -151,6 +153,8 @@ export interface ChildComposition {
   readonly persona?: string | undefined
   /** Historical descriptor tool restriction reapplied only during cold resume. */
   readonly toolFilter?: ToolRestriction | undefined
+  /** Trusted role, restored from the child descriptor on cold resume. */
+  readonly role?: SubagentRoleOverlay | undefined
 }
 
 /**
@@ -201,7 +205,9 @@ function applyChildOverrides(childCtx: Context, composition: ChildComposition): 
   childCtx.systemPrompt.context({
     name: 'subagent:delegation',
     order: childCtx.systemPrompt.getContextOrder('SUBAGENT_DELEGATION'),
-    text: SUBAGENT_DELEGATION_CONTEXT,
+    text: composition.role?.permission === 'read-only'
+      ? 'You are a read-only subagent. Use only the tools offered to you. You cannot modify files, run programs, delegate, or send messages to other agents.'
+      : SUBAGENT_DELEGATION_CONTEXT,
   })
   if (composition.persona !== undefined) {
     childCtx.systemPrompt.section({
@@ -211,6 +217,7 @@ function applyChildOverrides(childCtx: Context, composition: ChildComposition): 
     })
   }
   if (composition.toolFilter !== undefined) childCtx.tools.restrict(composition.toolFilter)
+  if (composition.role !== undefined) applyChildRole(childCtx, composition.role)
 }
 
 /** Policy seeded onto a child session's log at the delegation boundary. */
@@ -239,14 +246,20 @@ export interface DelegatedPolicyOverrides {
  * is captured — never deployment defaults or one-shot grants — and the approval
  * policy is pinned to `'never'` regardless of the parent's own policy.
  * @param parent - the delegating parent agent.
+ * @param role - optional resolved role; read-only seeds restrictive knobs instead of inheriting them.
  * @returns the sandbox override (or `undefined` without one) and the approval pin.
  */
-export function captureDelegatedPolicyOverrides(parent: Agent): DelegatedPolicyOverrides {
+export function captureDelegatedPolicyOverrides(parent: Agent, role?: SubagentRoleOverlay): DelegatedPolicyOverrides {
+  const sandbox = parent.ctx.get('sandboxPolicy')
+  const approvalPolicy = parent.ctx.get('approval') === undefined ? undefined : 'never'
+  if (role?.permission === 'read-only') {
+    return { permissionPreset: undefined, sandboxMode: sandbox === undefined ? undefined : 'read-only', approvalPolicy }
+  }
   const preset = parent.ctx.get('permissionPresets')?.current(parent.session)
   return {
     permissionPreset: preset === 'auto' || preset === 'danger-full-access' ? preset : undefined,
-    sandboxMode: parent.ctx.get('sandboxPolicy')?.overrideOf(parent.session),
-    approvalPolicy: parent.ctx.get('approval') === undefined ? undefined : 'never',
+    sandboxMode: sandbox?.overrideOf(parent.session),
+    approvalPolicy,
   }
 }
 

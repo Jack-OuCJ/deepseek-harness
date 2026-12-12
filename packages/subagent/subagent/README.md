@@ -25,7 +25,11 @@ Use `dsh-subagent` to delegate work through named providers and collect managed 
 <a id="use-this-package"></a>
 ## Use this package
 
-Each start accepts an optional Host-chosen `cwd`; a relative path resolves against the parent's current directory, and omission starts the child in that directory. The child keeps its parent's origin metadata and enters its starting directory through `ctx.workingDirectory.set`. A child-owned directory value follows any inherited history, survives continuation and restart, and is independent of later parent changes.
+Each start accepts an optional trusted Host `cwd`. A relative path resolves against the parent's current directory; omission starts the child there. Local children retain the parent's original project and persist their own working directory across continuation and restart.
+
+For fresh local spawn, `modelCwd` accepts a model-chosen path instead of Host `cwd`. The manager resolves an existing canonical directory within the parent's active workspace. Full access can select a directory outside that workspace; Auto cannot. The selected directory becomes the child's original project before Agent publication and supplies its first request and later cold resumes. The selection does not change the parent's directory or broaden the child's delegated permissions.
+
+An invalid or unavailable requested directory rejects startup; the manager does not substitute the parent's directory. An external directory without Full access returns `CWD_OUTSIDE_WORKSPACE`; choose the current directory or a descendant. A directory on a different execution host cannot be verified against the local workspace. Switch to the local host before selecting a child directory or resuming a directory-bound child.
 
 This package is the contract every delegation setup shares. You enable it by mounting the service together with one or more provider backends and the model-facing delegation tool; from then on, an agent can delegate work and the service routes each request to the named provider.
 
@@ -75,14 +79,21 @@ The root is always `lead`. A descendant's full name is the slash-separated path 
 
 In-process spawn accepts an independent `agentPreset`; fork and external backends reject this option. Without a selection, a local child joins the parent's current preset revision. An explicit id mounts the currently available revision, even when that id matches the parent's. Configure model choices through [`dsh-tool-subagent`](../tool-subagent/README.md#selecting-a-child-preset) and persona and tools in the [preset composition](../../preset/agent-preset-registry/README.md).
 
+<a id="child-roles"></a>
+### Child roles
+
+A [custom role](../tool-subagent/README.md#selecting-a-role) adds instructions to the child's system prompt without replacing the preset persona. Start and cold resume fail with `ROLE_PROMPT_UNAVAILABLE` if prompt assembly uses a complete system prompt or drops the role instructions. Later model requests enforce the same rule.
+
+A role can keep ordinary delegated permissions or make the child read-only. A read-only child can call audited file-reading and search tools that its composition provides. The tool executor denies file modifications, arbitrary command or code execution, further delegation, and agent-to-agent messages. Internal session records and structured result delivery remain available.
+
 <a id="child-model-choices"></a>
 ### Child model choices
 
-A local child captures its creator's `agent.model.current()` choice once, then applies configured and requested overrides. Changing provider or model without naming an effort uses the selected model's default effort. Creation requires a complete provider/model choice. The manager captures it before asynchronous preparation and validates explicit model overrides before invoking the backend; a rejected override keeps its `LlmError` name, code, and message. Later creator selections do not change the child.
+A local child captures its creator's `agent.model.current()` choice once, then applies configured and requested overrides. Changing provider or model without naming an effort uses the selected model's default effort. Creation requires a complete provider/model choice. The manager captures it before asynchronous preparation and validates explicit model overrides before invoking the backend; a rejected override keeps its `LlmError` name, code, and message. The child saves the creator’s speed preference at startup and resolves it against its own model for each request. Later creator selections do not change the child.
 
 Before publication or initial input, the manager appends the descriptor and the child's own `model/selection` after any inherited fork history. The initial choice is recorded even when it equals the creator's choice. Subsequent choices use the child's `agent.model`; the descriptor records no model fields. An already prepared step retains its model, while later steps and cold resume use the child's recorded choice.
 
-`selectModel(childId, selection, authority, signal)` validates and records a complete choice for a continuable child. Agent callers need the exact live ancestor authority used for interruption. The remote `selectModelByUser` operation instead requires authorization on the target Session and, like Session model selection, accepts only a model its provider lists in the current catalog. Both require its live tree root, leave user defaults unchanged, and serialize selection with image capability checks through inbox admission. External executions do not support later selection; creation-time `agentOptions` support does not imply this capability. A rejected choice keeps its `LlmError`; `selectModelByUser` reports it as `subagent/model-unavailable` with the LLM message, and reports an unlisted model with the same code.
+`selectModel(childId, selection, authority, signal)` validates and records a complete choice for a continuable child. Agent callers need the exact live ancestor authority used for interruption. The remote `selectModelByUser` operation instead requires authorization on the target Session and, like Session model selection, accepts only a model its provider lists in the current catalog. Both require its live tree root, leave user defaults unchanged, and serialize selection with image capability checks through inbox admission. External executions do not support later selection; creation-time `agentOptions` support does not imply this capability. A speed choice applies to the child's current route and retains its effort. A changed route reports `model-selection/stale-model`. An unsupported tier reports `model-selection/unsupported-speed`. Other LLM validation failures retain the LLM message, and the remote reports them and unlisted models as `subagent/model-unavailable`.
 
 Selecting a cold child's model restores the child for maintenance under its live root, records the choice through the restored Agent, and releases it before returning. The restoration takes no capacity slot, publishes no `subagent/start` or `subagent/end`, sends no completion notice, and refuses manager-routed input. Input sent directly to its Agent while the choice is recorded starts no turn and is canceled with it. If an `agent/created` listener wakes the restored Agent before the choice is recorded, the selection fails with `CONTINUATION_UNAVAILABLE` and the release cancels the started turn. A child with pending input is refused with `CONTINUATION_UNAVAILABLE`, leaving that input to its next execution. A complete new choice also repairs a supported child log with no saved model. Each restoration records the ordinary `session/end-seed` resume marker before the choice. Later continuation restores the saved choice. Success follows the Session durability barrier. Cancellation, stale authority, invalid choices, and unavailable persistence reject the operation. `PERSISTENCE_UNCONFIRMED` (`subagent/model-selection-unconfirmed` remotely) means the choice may have changed without confirmed persistence; reload the child state before retrying.
 
@@ -153,6 +164,8 @@ Cold resume mounts the target's saved preset from its `agentPreset` projection o
 
 Targets without a saved preset use host composition. Historical descriptors that saved a persona or tool restriction reapply it after preset composition. Persisted permission policies replay from the target's own log. Restoration uses the currently registered preset definition, without preserving an earlier revision across restarts.
 
+A role-bearing descriptor saves the instructions and permission mode chosen at dispatch. Cold resume reapplies both without reading the current role settings, even if the role was edited, disabled, or deleted.
+
 The restored Agent reads its model from the child's `modelSelection` projection: a pending choice takes precedence over the latest request, and adapter-defaulted effort remains implicit. A historical descriptor that saved an initial route supplies it only when the projection has no model. The fold includes inherited fork history, so an older fork can resume with an inherited parent choice rather than its descriptor model. New children record their own initial choice after inherited history. A child with neither a recorded choice nor a complete saved route is rejected before activation; selecting its model makes it resumable. Restoration never consults the current creator or root model.
 
 ### Ownership and invariants
@@ -160,7 +173,7 @@ The restored Agent reads its model from the child's `modelSelection` projection:
 - **The manager owns accepted work** — unpublished failures roll back; published handles cancel and release only their exact activation. Every instance belongs to the subagent tree root; creation parent ids remain unchanged.
 - **Registration is effect-scoped** — removing a provider blocks new starts but never revokes accepted runs.
 - **Agent-message authority follows the tree** — the exact live sender and target must belong to one root. Cold delivery verifies the target descriptor and creation catalogs before restoring only the target. Final inbox admission rechecks the sender and subagent tree root; failed restoration releases the new instance.
-- **The descriptor is log-only** — a session event absent from model history and retained across compaction; the writer records identity and the delegation backend, and model choices belong to the child’s own `model/selection` events. Historical composition fields and one-shot descriptors remain readable.
+- **The descriptor is log-only** — a session event absent from model history and retained across compaction. The writer records identity, the delegation backend, and the [snapshotted role](#restoring-child-composition) if present. Model choices belong to the child's own `model/selection` events. Historical composition fields and one-shot descriptors remain readable.
 - **This runtime answers archive admission for children** ([seam](../../workspace/workspace/README.md)) — activity queries, parent-cause cancellation, and pre-step rejection use managed creation ancestors even after an intermediate creator goes offline. Agents without a published Activation use live header ancestry; ordinary forks remain independent. Labels use the current identity projection's latest descriptor only when it belongs to the child's own log; missing, invalid, inherited, or unlabelled identities report only the id. Reporting requires no Session query service and starts after identity projection registration. Each cancellation failure is contained. The Agent registry owns the parent’s turn, job providers own jobs, and the API Session Controller checks archived Sessions and available header ancestry.
 
 </details>
@@ -253,6 +266,20 @@ One fixed statement in each child's runtime-context snapshot; none in the parent
 #### KV Cache effect
 
 Prefix-stable within a child: the statement never changes during the child's lifetime, so it is written once into the first runtime-context snapshot. Parent-side, no direct invalidation; the named tool consumers own any request-prefix changes.
+
+### Role instructions and tools
+
+#### What the model sees
+
+The child sees the role's text under `## Role instructions` in its system prompt. A read-only child sees only admitted tool schemas and receives this runtime-context notice: `You are a read-only subagent. Use only the tools offered to you. You cannot modify files, run programs, delegate, or send messages to other agents.`
+
+#### Token effect
+
+A role adds its instructions to the child prompt. Read-only mode also replaces the ordinary delegation notice and omits disallowed tool schemas.
+
+#### KV Cache effect
+
+The role instructions stay fixed for the life of the child Session, including cold resume. Read-only mode changes the child's tool prefix compared with an unrestricted child.
 
 ## Known Limitations and Deferred Work
 
