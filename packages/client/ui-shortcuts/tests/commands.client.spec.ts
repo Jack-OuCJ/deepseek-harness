@@ -38,6 +38,8 @@ describe('assembled shortcut command owners', () => {
     expect(ownedRows().filter(row => row.keys.length > 0).map(row => row.id)).toEqual(['shortcuts.open'])
     const conversationIds = ['fixed.send', 'fixed.newline', 'fixed.complementary', 'fixed.slash', 'fixed.mention', 'response.stop']
     const fixedIds = () => shortcuts.fixedCatalog.getSnapshot().map(row => row.id)
+    const modelMenu = () => shortcuts.catalog.getSnapshot().find(row => row.id === 'model.open')
+    expect(modelMenu()).toBeDefined()
     expect(fixedIds()).toEqual(expect.arrayContaining(conversationIds))
     expect(shortcuts.fixedCatalog.getSnapshot().find(row => row.id === 'response.stop'))
       .toMatchObject({ group: 'input', keys: ['Esc', 'Esc'] })
@@ -45,6 +47,7 @@ describe('assembled shortcut command owners', () => {
     expect(fixedIds()).toEqual(expect.arrayContaining(conversationIds))
     expect(fixedIds()).not.toContain('fixed.move')
     await client.unload('@deepseek-ai/dsh-client-ui-conversation')
+    expect(modelMenu()).toBeUndefined()
     for (const id of conversationIds) expect(fixedIds()).not.toContain(id)
     for (const owner of ['ui-settings-general', 'ui-layout']) await client.unload(`@deepseek-ai/dsh-client-${owner}`)
     expect(ownedRows()).toEqual([])
