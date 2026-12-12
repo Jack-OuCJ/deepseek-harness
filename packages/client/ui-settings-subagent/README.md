@@ -1,5 +1,5 @@
 ---
-description: "The Subagent settings page on the dsh web client's Plugins page: delegation depth and capacity over the subagent namespace, and the default Subagent model and the models agents may choose over subagent-model-selection, on one page with one save."
+description: "Configure delegation limits, model choices, and custom subagent roles on the dsh web client's Subagent plugin page."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Open **Plugins** in the sidebar and select **Subagent** in the Official group to set how deep and how wide delegation may go, which model subagents use by default, and which models agents may choose for their subagents. The page groups the two Host namespaces, `subagent` and `subagent-model-selection`, under one save; it exists while the Host serves either and shows the sections it serves.
+Open **Plugins** in the sidebar and select **Subagent** in the Official group to set delegation limits, a default subagent model, and the models agents may choose for their subagents. Use the same page to define custom roles for repeated tasks. The page shows only the sections the Host serves and saves them from one form.
 
 ## Table of Contents
 
@@ -27,9 +27,20 @@ Open **Plugins** in the sidebar and select **Subagent** in the Official group to
 
 **Limits** holds **Maximum recursion depth** and **Subagent parallelism limit** side by side, stacking on narrow screens; the information button beside each label discloses its rule — a two-row depth example, and the count that capacity bounds — and a draft that is not a whole number in range blocks the save and says so under the field. Depth yields to a tool's own maximum; capacity counts every live subagent under one main agent across all levels, the main agent excluded.
 
-**Model selection** starts with **Default Subagent model**: children an agent starts without choosing a model run on the selected route instead of the parent agent's model, while a delegation tool with its own configured model keeps it. **Same as parent agent** clears the choice, and a saved route no adapter advertises stays selectable under **Saved but currently unavailable**. The section then stages its permission switch and the exact adapter routes together. Enabling requires at least one selected route; disabling keeps the selected routes for later. Routes the Host stored but no adapter advertises stay listed under **Saved but currently unavailable** and remain removable; a provider that failed to load is reported without hiding the others, and a failed load offers **Retry**.
+**Model selection** starts with **Default Subagent model**. This default applies when an agent delegates without choosing a role or model. A delegation tool with its own default model keeps it. **Same as parent agent** clears the choice, and a saved route no adapter advertises stays selectable under **Saved but currently unavailable**. The section then stages its permission switch and the exact adapter routes together. Enabling requires at least one selected route; disabling keeps the selected routes for later. Routes the Host stored but no adapter advertises stay listed under **Saved but currently unavailable** and remain removable; a provider that failed to load is reported without hiding the others, and a failed load offers **Retry**.
 
-One **Save** writes both sections through their own namespaces, each fenced by the revision its draft read. The writes are independent: a section the Host refuses keeps its draft with the failure reported while the other lands, and a model draft a newer Host revision superseded is reported as a conflict to discard rather than overwriting the newer routes. Leaving the page drops every draft.
+One **Save** applies pending changes. Custom roles and model settings are saved together in one Host update. Limits are saved separately; a failure in one update does not undo the other. If the Host revision changes before the model settings and roles are saved, the page reports a conflict instead of overwriting the newer values. Leaving the page discards unsaved changes.
+
+<a id="custom-roles"></a>
+### Custom roles
+
+Choose **Add role** to create a role. A fresh configuration has no built-in roles. A role needs a unique ID of 1–32 lowercase letters, digits, or hyphens, starting with a letter.
+
+Use the delegation description to tell the parent agent when to select the role. Use the system instructions to tell the child how to do its task. You can edit, enable, disable, or delete a role before saving.
+
+Choose whether a role inherits the parent's model or binds to a specific provider and model. For a bound model you can also choose a reasoning effort. An enabled model allowlist limits the choices. If a saved binding is no longer allowed or its model or effort becomes unavailable, the editor keeps it and shows a warning. See the [dispatch rules](../../subagent/tool-subagent/README.md#selecting-a-role) for the fallback.
+
+Choose inherited permissions for ordinary delegation, or choose read-only to limit the child to [approved read-only tools](../../subagent/subagent/README.md#child-roles).
 
 -----
 
@@ -39,7 +50,7 @@ One **Save** writes both sections through their own namespaces, each fenced by t
 <details>
 <summary>Implementation internals — click to expand</summary>
 
-The Host half is an empty `apply`, present only so the package holds a Loader row the client module system serves the browser half for. The browser half binds each namespace through `ctx.configForms.get`: `SubagentLimitsCardController` stages the limits over the shared `SettingsFormModel` of `ui-primitives`, with a field spec that admits safe whole numbers at or above each field's floor; `SubagentModelSelectionCardController` keeps its own draft because its three fields save as one revision-fenced `mutate` (clearing the default route unsets it), loads `remote.models.catalog()` once the form is ready, joins the stored routes with it, and re-reads the catalogue on `llm/adapters-updated` and `settings/document-updated` while a connection reset drops its draft. `subagentCardFace` composes the two into the one face `SubagentCard` renders inside the shared `SettingsForm`, whose save validates both and writes the dirty ones. The page registers into the Plugins page's `plugins.item` slot through `ctx.configForms.whileServed` over both namespaces.
+The Host's empty `apply` gives the Loader a row for the browser module. The browser binds both namespaces through `ctx.configForms.get`. `SubagentLimitsCardController` stages safe whole numbers at or above each field's minimum in the shared `SettingsFormModel`. `SubagentModelSelectionCardController` saves the model fields and roles through one revision-fenced `mutate` (clearing the default route unsets it). When the form is ready, it joins stored routes with `remote.models.catalog()`. It reloads the catalog on `llm/adapters-updated` and `settings/document-updated` and discards drafts on connection reset. `subagentCardFace` combines both controllers for `SubagentCard` in the shared `SettingsForm`. Saving validates both sections and writes only those with changes. `ctx.configForms.whileServed` watches both namespaces for registration in the Plugins page's `plugins.item` slot.
 
 </details>
 

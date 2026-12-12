@@ -14,6 +14,8 @@ const sdkTransport = 'The SDK serves JSON-RPC over stdio instead of a Web server
 /** Every accepted difference; an entry that no longer matches an observed difference fails the comparison. */
 export const parityExceptions: readonly ParityException[] = [
   { kind: 'tool', key: 'list_subagent_models', side: 'desktop', reason: modelSelection },
+  { kind: 'schema', key: 'subagent:/parameters/properties/role',
+    reason: 'Desktop exposes configured roles with model selection. The SDK disables model selection and inherits the caller route.' },
   { kind: 'schema', key: 'subagent:/parameters/properties/provider', reason: modelSelection },
   { kind: 'schema', key: 'subagent:/parameters/properties/model', reason: modelSelection },
   { kind: 'schema', key: 'subagent:/parameters/properties/reasoning_effort', reason: modelSelection },

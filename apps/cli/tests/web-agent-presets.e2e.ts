@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { readdirSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -213,12 +213,15 @@ async function bootWeb(
   await writeFile(join(fixtureDir, 'package.json'), JSON.stringify({ name: fixtureName, version: '1.0.0', dsh: { bundle: { patch: 'cordis.patch.yml' } } }))
   await writeFile(join(fixtureDir, 'cordis.patch.yml'), JSON.stringify(overrides))
   const manifest = JSON.parse(await readFile(join(profileDir, 'package.json'), 'utf8')) as { dsh: { profile: { bundles: string[] } } }
-  manifest.dsh.profile.bundles.push(fixtureName)
-  await writeFile(join(profileDir, 'package.json'), JSON.stringify(manifest))
+  if (!manifest.dsh.profile.bundles.includes(fixtureName)) {
+    manifest.dsh.profile.bundles.push(fixtureName)
+    await writeFile(join(profileDir, 'package.json'), JSON.stringify(manifest))
+  }
   const resolution = await createRuntimeResolution({ installAnchor: INSTALL_ANCHOR, home, profile })
   const rootConfig = join(profileDir, 'cordis.yml')
   await writeFile(rootConfig, '[]\n')
-  return await boot('dsh-test', rootConfig, [...bundlePatches, ...overrides], async (bootCtx) => {
+  const saved = existsSync(profile.patchPath) ? loadOverlayPatches('dsh-test', profile.patchPath) : []
+  return await boot('dsh-test', rootConfig, [...bundlePatches, ...overrides, ...saved], async (bootCtx) => {
     bootCtx.provide('profileContext', { name: surface, dir: profileDir, patchPath: profile.patchPath,
       installAnchor: INSTALL_ANCHOR, home, cwd: home,
       startedBundles: profileBundles ?? ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'],
@@ -424,6 +427,67 @@ describe('the shipped Web composition', () => {
       await enabled.dispose()
       await disabled.dispose()
     }
+  })
+
+  it('loads saved role fields when the Web composition boots again', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'dsh-role-settings-restart-'))
+    let booted: Context | undefined
+    const role = {
+      id: 'restart-reviewer', description: 'Review changes', instructions: 'Report verified findings.',
+      enabled: false, permission: 'read-only',
+      model: { provider: 'missing-provider', model: 'saved-model', reasoningEffort: 'high' },
+    } as const
+    try {
+      booted = await bootWeb(home)
+      expect(booted.subagentModelSelection.roles()).toEqual([])
+      await booted.settings.update(SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE, { roles: [role] })
+      await booted.fiber.dispose()
+      booted = undefined
+      booted = await bootWeb(home)
+      expect(booted.subagentModelSelection.roles()).toEqual([role])
+    } finally {
+      try { await booted?.fiber.dispose() } finally { await rm(home, { recursive: true, force: true }) }
+    }
+  })
+
+  it('dispatches a configured read-only role through the shipped subagent tool', async () => {
+    const provider = 'role-composition-test'
+    const adapter = new MinimalCompactionAdapter()
+    vi.spyOn(adapter, 'listModels').mockResolvedValue([{ provider, id: 'review-model', name: 'Review model' }])
+    const unregister = ctx.llm.registerAdapter([provider], adapter)
+    onTestFinished(unregister)
+    const handle = await ctx.agents.create({
+      sessionId: brandString<SessionId>(`preset-role-${randomUUID()}`),
+      agentOptions: { provider, model: 'parent-model' },
+      setup: agentCtx => ctx.agentPresets.mount(agentCtx, 'standard').then(() => undefined),
+    })
+    onTestFinished(() => handle.dispose())
+    onTestFinished(() => ctx.settings.update(SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE, { roles: [] }).then(() => undefined))
+    const id = 'reviewer'
+    const instructions = 'Only report verified review findings.'
+    await ctx.settings.update(SUBAGENT_MODEL_SELECTION_SETTINGS_NAMESPACE, {
+      roles: [{ id, description: 'Review changes', instructions, permission: 'read-only', enabled: true,
+        model: { provider, model: 'review-model' } }],
+    })
+    const parent = handle.agent
+    const settled = Promise.withResolvers<SessionId>()
+    const off = ctx.on('subagent/end', (info) => {
+      if (info.parentSessionId === parent.id) settled.resolve(info.id)
+    })
+    onTestFinished(() => { off() })
+    const result = await executeToolFixture(ctx, {
+      agent: parent, callId: brandString<ToolCallId>('preset-role-delegation'), name: 'subagent',
+      arguments: { description: 'Review a change', prompt: 'Review this task.', role: id },
+      signal: new AbortController().signal,
+    })
+    expect(result.isError, JSON.stringify(result.content)).toBe(false)
+    const childId = await settled.promise
+    const request = adapter.requests.find(request => request.sessionId === childId)
+    expect(request?.model).toBe('review-model')
+    expect(JSON.stringify(request?.messages)).toContain(instructions)
+    expect(request?.tools?.map(tool => tool.name)).toContain('read')
+    expect(request?.tools?.map(tool => tool.name)).not.toContain('write')
+    expect(request?.tools?.map(tool => tool.name)).not.toContain('subagent')
   })
 
   it.each(['standard', 'ptc'] as const)('retains delegation tools after repeated preset round trips ending in %s', async (target) => {
