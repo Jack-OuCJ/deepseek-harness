@@ -8,6 +8,7 @@
  */
 import type { LexicalNode, RangeSelection } from 'lexical'
 import { $createRangeSelection, $getRoot, $setSelection } from 'lexical'
+import { $insertPlainText } from './line-breaks.ts'
 import type { ComposerLayout } from './projection.ts'
 import { $composerLayout } from './projection.ts'
 
@@ -100,7 +101,7 @@ export function $replaceDetectSpanWithText(span: DetectSpan, text: string): bool
   const selection = selectSpan($composerLayout(), span)
   if (selection === null) return false
   if (text === '' && !selection.isCollapsed()) selection.removeText()
-  else selection.insertText(text)
+  else $insertPlainText(selection, text)
   return true
 }
 

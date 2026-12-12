@@ -24,6 +24,7 @@ import { registerCommandChipSelection } from './command-chip-selection.ts'
 import { registerTextRefDecoration, rescanTextRefs, TextRefNode } from './text-ref.ts'
 import type { EditorProjection } from './projection.ts'
 import { $composerLayout, $projectComposer, detectOffsetOfClipboardOffset } from './projection.ts'
+import { $insertPlainText, normalizeLineBreaks, registerLineBreakNormalization, splitPlainLines } from './line-breaks.ts'
 import { $replaceDetectSpanWithNodes, $replaceDetectSpanWithText } from './span-map.ts'
 import type { DetectSpan } from './span-map.ts'
 
@@ -53,7 +54,7 @@ const REFERENCE_PLACEHOLDER_RE = /[\uE100-\uE11D\uFFFC]/gu
  */
 function $appendParagraphs(text: string): void {
   const root = $getRoot()
-  for (const line of text.split('\n')) {
+  for (const line of splitPlainLines(text)) {
     const paragraph = $createParagraphNode()
     if (line !== '') paragraph.append($createTextNode(line))
     root.append(paragraph)
@@ -80,6 +81,8 @@ export class DraftEditorRuntime {
   /** Live lexicon subscription disposer; undefined until the controller resolves. */
   private lexiconOff: (() => void) | undefined
   private lexiconSource: ObservableSnapshot<Lexicon> | undefined
+  /** Whether a lexicon rescan arrived while IME composition was active. */
+  private pendingTextRefRescan = false
   /** Undo and redo state owned by the registered history listener. */
   private readonly history: HistoryState = createEmptyHistoryState()
 
@@ -121,14 +124,22 @@ export class DraftEditorRuntime {
       registerReferenceActivation(this.editor, (source, reference) =>
         this.deps.openReference(source, reference)),
       registerHistory(this.editor, this.history, HISTORY_MERGE_DELAY_MS),
-      this.editor.registerUpdateListener(() => { this.deps.onUpdate() }),
+      this.editor.registerUpdateListener(() => {
+        this.deps.onUpdate()
+        if (this.pendingTextRefRescan && !this.editor.isComposing()) {
+          this.pendingTextRefRescan = false
+          rescanTextRefs(this.editor)
+        }
+      }),
       registerCommandChipSeat(this.editor),
       registerCommandChipSelection(this.editor),
+      registerLineBreakNormalization(this.editor),
       registerTextRefDecoration(this.editor, () => this.deps.lexicon()),
       () => {
         this.lexiconOff?.()
         this.lexiconOff = undefined
         this.lexiconSource = undefined
+        this.pendingTextRefRescan = false
       },
     )
     return () => {
@@ -202,7 +213,21 @@ export class DraftEditorRuntime {
     if (lexicon === this.lexiconSource) return
     this.lexiconOff?.()
     this.lexiconSource = lexicon
-    this.lexiconOff = lexicon?.subscribe(() => { rescanTextRefs(this.editor) })
+    this.lexiconOff = lexicon?.subscribe(() => { this.scheduleTextRefRescan() })
+    this.scheduleTextRefRescan()
+  }
+
+  /**
+   * Defer lexicon rescans while IME composition is active so a
+   * `HISTORY_MERGE_TAG` update never snapshots raw mid-composition text into
+   * undo history before transforms normalize it.
+   */
+  private scheduleTextRefRescan(): void {
+    if (this.editor.isComposing()) {
+      this.pendingTextRefRescan = true
+      return
+    }
+    this.pendingTextRefRescan = false
     rescanTextRefs(this.editor)
   }
 
@@ -235,7 +260,11 @@ export class DraftEditorRuntime {
    */
   setDraft(text: string, undoable = false): void {
     const clean = text.replace(REFERENCE_PLACEHOLDER_RE, '')
-    if (clean === this.projection.clipboardText && this.projection.occurrences.length === 0 && this.projection.quotes.length === 0) return
+    if (
+      normalizeLineBreaks(clean) === this.projection.clipboardText
+      && this.projection.occurrences.length === 0
+      && this.projection.quotes.length === 0
+    ) return
     if (undoable) this.keepUndoBaseline()
     this.editor.update(() => {
       $getRoot().clear()
@@ -273,14 +302,14 @@ export class DraftEditorRuntime {
     this.applyEdit(() => {
       const selection = $getSelection()
       if ($isRangeSelection(selection)) {
-        selection.insertText(clean)
+        $insertPlainText(selection, clean)
         return
       }
       // No selection yet (never-focused surface): land at the document end,
       // growing the first paragraph when the tree is empty.
       const root = $getRoot()
       if (root.getChildrenSize() === 0) root.append($createParagraphNode())
-      root.selectEnd().insertText(clean)
+      $insertPlainText(root.selectEnd(), clean)
     }, PASTE_TAG)
   }
 
@@ -471,7 +500,7 @@ export class DraftEditorRuntime {
       let paragraph = $createParagraphNode()
       root.append(paragraph)
       const appendText = (text: string): void => {
-        const lines = text.replace(REFERENCE_PLACEHOLDER_RE, '').split('\n')
+        const lines = splitPlainLines(text.replace(REFERENCE_PLACEHOLDER_RE, ''))
         for (let i = 0; i < lines.length; i += 1) {
           const line = lines[i]
           if (line !== '') paragraph.append($createTextNode(line))
