@@ -158,7 +158,7 @@ export class SessionCommandController {
   }
 
   /**
-   * Validate and record one Session model selection; save the default in the background.
+   * Validate and record a model or speed selection. Model and effort changes also save a profile default.
    * @param request - Session identity and requested model selection.
    * @returns the normalized selection recorded for the Session, without waiting for default persistence.
    */
@@ -166,21 +166,39 @@ export class SessionCommandController {
     const agent = await this.resolveAgent(request.sessionId)
     return this.agents.serializeImageAdmission(agent, async () => {
       try {
+        let effort: ReasoningEffortId | undefined
+        if (request.speed !== undefined) {
+          const current = agent.model.current()
+          if (current?.provider !== request.provider || current.model !== request.model) {
+            throw new RemoteError('model-selection/stale-model', 'The Session model changed. Reopen its model menu.', { sessionId: request.sessionId })
+          }
+          effort = current.reasoningEffort
+        } else if (request.reasoningEffort !== undefined) {
+          effort = brandString<ReasoningEffortId>(request.reasoningEffort)
+        }
         await this.requireModel(request)
         const selected: AgentModelSelection = {
           provider: request.provider,
           model: request.model,
-          ...(request.reasoningEffort === undefined
-            ? {}
-            : { reasoningEffort: brandString<ReasoningEffortId>(request.reasoningEffort) }),
+          ...effort === undefined ? {} : { reasoningEffort: effort },
+          ...request.speed === undefined ? {} : { speed: request.speed },
         }
-        await this.ctx.llm.resolveCallConfig(selected)
-        agent.model.select(selected)
-        void this.ctx.agentDefaultModel.saveSelection(selected).catch((error: unknown) => {
-          this.ctx.logger.warn(
-            `session-controller: model selection changed for the Session but the default was not saved: ${String(error)}`,
+        const config = await this.ctx.llm.resolveCallConfig(selected)
+        if (request.speed !== undefined && request.speed !== config.speed) {
+          throw new RemoteError(
+            'model-selection/unsupported-speed',
+            `Model "${request.model}" does not support speed "${request.speed}".`,
+            { sessionId: request.sessionId },
           )
-        })
+        }
+        agent.model.select(selected)
+        if (request.speed === undefined) {
+          void this.ctx.agentDefaultModel.saveSelection(selected).catch((error: unknown) => {
+            this.ctx.logger.warn(
+              `session-controller: model selection changed for the Session but the default was not saved: ${String(error)}`,
+            )
+          })
+        }
         return { selected: { ...selected } }
       } catch (error) {
         if (remoteErrorOf(error) !== undefined) throw error
