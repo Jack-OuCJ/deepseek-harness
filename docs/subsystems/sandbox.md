@@ -40,7 +40,11 @@ type SandboxEnforcement = 'full' | 'partial'
 
 ## Per-call policy
 
-The complete execution policy is resolved and carried per capability call. It includes `danger-full-access` so a consumer can resolve policy once before deciding whether to bypass confinement. Normal tool calls derive `workspaceRoot` from the calling Session's current working directory; deployment configuration supplies the agentless fallback and shared additional write grants. Live Session registrations add effect-scoped directories to subsequent resolutions. The resolver preserves absolute execution-world spelling. Enforcing providers canonicalize the root where the files exist, so a cwd containing `symlink/..` identifies the directory where the paired subprocess provider actually runs.
+Consumers resolve one policy per call, even when `danger-full-access` bypasses confinement.
+
+The calling session's working directory normally supplies `workspaceRoot`. Deployment configuration supplies the agentless fallback and shared extra write grants. Live Session registrations add directories for unpinned sessions.
+
+Providers resolve unpinned roots on the execution host. For example, `symlink/..` follows the host filesystem, just as it does for a subprocess. Under `workspace-write`, providers reject a pinned root that no longer resolves to the authorized path.
 
 ```ts type-equiv
 /**
@@ -53,6 +57,13 @@ interface SandboxExecutionPolicy {
   mode: SandboxMode
   /** Absolute root directory `workspace-write` may write under. */
   workspaceRoot: string
+  /**
+   * The authorized physical spelling of `workspaceRoot`, when pinned. In
+   * `workspace-write` the enforcing host must reject a root that no longer
+   * resolves to this existing directory path. Omission allows normal
+   * canonicalization; other modes do not use the pin for write grants.
+   */
+  pinnedWorkspaceRoot?: string
   /**
    * Extra physical absolute directories `workspace-write` may also write under.
    * Absence means none. The enforcing host rejects missing, non-directory, and
@@ -77,7 +88,7 @@ interface SandboxExecutionPolicy {
 ```ts type-equiv
 /** Inputs that select the sandbox policy for one capability call. */
 interface SandboxPolicyRequest {
-  /** Calling Session whose current workspace root supplies the boundary. */
+  /** Calling Session; its working directory supplies the write root unless the Session pins one. */
   session?: Session
   /** Explicit approved mode override, which outranks session policy. */
   mode?: SandboxMode
@@ -234,18 +245,29 @@ The sandbox-policy service (`ctx.sandboxPolicy`). Owns the deployment default mo
 /**
  * Resolve the complete policy for one capability call. An approved explicit
  * mode outranks the session's last `sandbox/mode` event, which outranks the
- * deployment default. A session's working directory is its workspace-write
- * boundary, so a Host move of the Session moves the boundary; the configured
- * root is the fallback for agentless calls and, without the working-directory
- * service, sessions without a header directory. Configured extra roots and
- * this Session's active registrations are snapshotted together; existing
- * operations and processes keep their policy.
+ * deployment default. A pinned session uses the pinned root and only the
+ * deployment's extra roots. Otherwise a Host move of the session moves its
+ * write root, and the policy includes both configured and session-registered
+ * extra roots. The configured workspace root serves agentless calls and,
+ * without the working-directory service, sessions without a header directory.
+ * Existing operations and processes keep their policy.
  * @param request - optional session and approved mode override.
  * @returns the fully resolved per-call mode and absolute workspace root.
  * @throws `SandboxInvalidRootError` (`SANDBOX_INVALID_ROOT`) when the session's directory is
  *   relative or contains a NUL byte.
  */
 resolve(request: SandboxPolicyRequest = {}): SandboxExecutionPolicy
+
+/**
+ * Set the authorized workspace root for future operations of this live Session.
+ * The caller supplies the already authorized physical path on the execution
+ * host. The pin is not logged, cannot be changed, and suppresses extra roots
+ * registered for this Session, not roots configured for the deployment.
+ * @param session - exact live Session to constrain before its first execution.
+ * @param root - authorized, canonical absolute directory on the execution host.
+ * @throws {SandboxInvalidRootError} The path is not absolute, contains a NUL byte, or differs from the existing pin.
+ */
+pinWorkspaceRoot(session: Session, root: string): void
 
 /**
  * Permit writes under one directory in this Session's future workspace-write

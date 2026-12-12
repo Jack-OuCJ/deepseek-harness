@@ -1353,6 +1353,18 @@ describe('execution host capability negotiation and run policy', () => {
     expect(requests).toEqual([{ run: 1, ...shipped(String(() => 1)), args: undefined, sandbox: { mode: 'read-only', workspaceRoot: '/' } }])
   })
 
+  it('refuses a pinned write root before opening a connection to another execution host', async () => {
+    const ctx = await boot(serve)
+    const handle = ExecHostHandle('other')
+    const open = vi.fn(async () => { throw new Error('a refused policy must not open a connection') })
+    ctx.execHosts.register({ handle, displayName: 'Other' }, { open })
+    const call = ctx.execHosts.define(() => 1, { result: z.number() })
+    const signal = new AbortController().signal
+    const sandbox = { mode: 'workspace-write' as const, workspaceRoot: '/ws', pinnedWorkspaceRoot: '/ws' }
+    await expect(call(handle, undefined, { signal, sandbox })).rejects.toMatchObject(withCode(SANDBOX_UNAVAILABLE))
+    expect(open).not.toHaveBeenCalled()
+  })
+
   it('sends each run its policy without the session id, and a run that names none without one', async () => {
     const ctx = await boot(serve)
     const requests = fakeDaemon(ctx, 'confining', { sandbox: { runners: ['bwrap'], enforcement: 'full' } }, () => 'ran')

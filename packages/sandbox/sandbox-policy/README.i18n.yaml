@@ -21,11 +21,14 @@
   en: 6704447e52ec295b
   zh: 9ed812d9e29d5533
 /deepseek-ai-dsh-sandbox-policy/use-this-package/minimal-configuration:
-  en: 903221535cdd544b
-  zh: 5049d07a69dc2acf
+  en: 18ad11db3b9d4b2e
+  zh: 7e1f19945d676673
 /deepseek-ai-dsh-sandbox-policy/use-this-package/registering-a-session-s-writable-directory:
   en: 841ea47ef1ed7ee6
   zh: cd573e67a67742e2
+/deepseek-ai-dsh-sandbox-policy/use-this-package/pinning-a-session-s-write-root:
+  en: b0d2fe83fb844749
+  zh: a22a9dd11e17512d
 /deepseek-ai-dsh-sandbox-policy/use-this-package/switching-a-session-s-mode:
   en: dabffeed89b56cc8
   zh: 272680e5656e707c
@@ -36,11 +39,11 @@
   en: 2d560aa6681fcfb8
   zh: e1c6361a6fa40c63
 /deepseek-ai-dsh-sandbox-policy/understand-the-implementation/resolution-precedence:
-  en: bc34dd3840f8c143
-  zh: c6ffff0926278c93
+  en: c6ad87db3340af66
+  zh: 17d5c959f38462b4
 /deepseek-ai-dsh-sandbox-policy/understand-the-implementation/the-per-session-store:
-  en: 819edb63f3763f20
-  zh: 6068d08827596b22
+  en: 428b6769f02746b7
+  zh: 8751196d238965c2
 /deepseek-ai-dsh-sandbox-policy/understand-the-implementation/model-visible-text:
   en: af0d19c6de17a272
   zh: d90e538f9ac85b77
@@ -57,8 +60,8 @@
   en: 593b59dbbb02bc8c
   zh: 38fa746346e9bc06
 /deepseek-ai-dsh-sandbox-policy/model-experience/current-file-sandbox-policy/what-the-model-sees:
-  en: 31d831977449e915
-  zh: 438f974223c13d19
+  en: 0515315548f9c2b3
+  zh: 3c5496266da16d6a
 /deepseek-ai-dsh-sandbox-policy/model-experience/current-file-sandbox-policy/what-the-model-sees/read-only:
   en: 36f15579c9444eb9
   zh: 289f3c4ce040bfe9

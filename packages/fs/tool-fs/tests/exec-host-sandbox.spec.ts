@@ -12,6 +12,7 @@ import * as path from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import ExecHostRegistry, {
   ExecHostError, type ExecHostCapabilities, type ExecHostContext, type ExecHostDefineOptions,
@@ -273,6 +274,17 @@ describe('file tools on a confined exec host', () => {
     const result = await callOnExecHost(ctx as Context, 'write', { file_path: 'a.txt', content: 'hello\n' }, dir, agent)
     expect(result.isError).toBe(false)
     expect(runs()).toEqual(writeRuns({ mode, workspaceRoot: dir }))
+  })
+
+  it('refuses a pinned workspace write before a run reaches another host, even at the same path', async () => {
+    await setup({ mode: 'workspace-write' })
+    const context = ctx as Context
+    const pinned = sessionAgent(dir) as Agent
+    context.sandboxPolicy.pinWorkspaceRoot(pinned.session, dir)
+    const result = await callOnExecHost(context, 'write', { file_path: 'a.txt', content: 'x' }, dir, pinned)
+    expect(result.error).toMatchObject({ info: { name: 'SandboxInvalidRootError', code: 'SANDBOX_INVALID_ROOT' } })
+    expect(runs()).toEqual([])
+    expect(await readdir(dir)).toEqual([])
   })
 
   it('passes the policy to the write of a call made outside a Session', async () => {

@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { canonicalPath, workspaceWritableRoots, writableRoots } from '@deepseek-ai/dsh-sandbox'
+import { canonicalPath, remoteSandboxPolicy, workspaceWritableRoots, writableRoots } from '@deepseek-ai/dsh-sandbox'
 
 /** Every temp root created by this file, removed after each test. */
 const roots: string[] = []
@@ -29,11 +29,54 @@ describe('canonicalPath', () => {
   })
 })
 
+describe('remoteSandboxPolicy', () => {
+  it('never transfers a pinned write grant to a selected or default directory on another host', async () => {
+    const policy = { mode: 'workspace-write' as const, workspaceRoot: '/ws', pinnedWorkspaceRoot: '/ws' }
+    const fallback = vi.fn(async () => '/remote')
+    for (const directory of ['/ws', '/other', undefined]) {
+      await expect(remoteSandboxPolicy(policy, directory, fallback)).rejects.toMatchObject({
+        name: 'SandboxInvalidRootError', code: 'SANDBOX_INVALID_ROOT',
+      })
+    }
+    expect(fallback).not.toHaveBeenCalled()
+  })
+
+  it('keeps the selected mode when it grants no workspace-specific writes', async () => {
+    const policy = { workspaceRoot: '/ws', pinnedWorkspaceRoot: '/ws', additionalWritableRoots: ['/shared'] }
+    const fallback = vi.fn(async () => '/remote')
+    await expect(remoteSandboxPolicy({ ...policy, mode: 'read-only' }, undefined, fallback))
+      .resolves.toEqual({ mode: 'read-only', workspaceRoot: '/remote' })
+    await expect(remoteSandboxPolicy({ ...policy, mode: 'danger-full-access' }, undefined, fallback)).resolves.toBeUndefined()
+    expect(fallback).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('workspaceWritableRoots', () => {
   it('workspace-write grants only the workspace when no extra root is configured', () => {
     const ws = mkdtempSync(join(tmpdir(), 'dsh-ws-'))
     roots.push(ws)
     expect(workspaceWritableRoots({ mode: 'workspace-write', workspaceRoot: ws })).toEqual([realpathSync.native(ws)])
+  })
+
+  it('rejects a pinned root unless it is an existing directory at its authorized spelling', () => {
+    const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-pinned-roots-')))
+    roots.push(base)
+    const ws = join(base, 'workspace')
+    const outside = join(base, 'outside')
+    mkdirSync(outside)
+    const policy = { mode: 'workspace-write' as const, workspaceRoot: ws, pinnedWorkspaceRoot: ws }
+    expect(() => workspaceWritableRoots(policy)).toThrow('cannot read the directory')
+    writeFileSync(ws, 'not a directory')
+    expect(() => workspaceWritableRoots(policy)).toThrow('expected an existing directory')
+    rmSync(ws)
+    mkdirSync(ws)
+    expect(workspaceWritableRoots(policy)).toEqual([ws])
+    expect(() => workspaceWritableRoots({ ...policy, workspaceRoot: outside })).toThrow('expected the authorized path')
+    rmSync(ws, { recursive: true })
+    symlinkSync(outside, ws, 'junction')
+    expect(() => workspaceWritableRoots(policy)).toThrow('restore the workspace directory at its authorized path')
+    expect(workspaceWritableRoots({ ...policy, mode: 'read-only' })).toEqual([])
+    expect(workspaceWritableRoots({ mode: 'workspace-write', workspaceRoot: ws })).toEqual([outside])
   })
 
   it('workspace-write deduplicates physical extra directories and rejects symlink aliases', () => {

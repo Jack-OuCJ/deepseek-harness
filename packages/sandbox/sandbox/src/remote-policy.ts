@@ -6,6 +6,7 @@
  */
 
 import type { SandboxExecutionPolicy } from './index.ts'
+import { SandboxInvalidRootError } from './roots.ts'
 
 /**
  * The policy to pass as an execution host run's `sandbox`, derived from the policy resolved on this host.
@@ -15,7 +16,8 @@ import type { SandboxExecutionPolicy } from './index.ts'
  * the call's directory there, else the machine's default directory — because every path the target compares is a path
  * there; the resolved local root names a directory that may not exist on the other side.
  *
- * Two fields do not travel. `additionalWritableRoots` are this host's directories, granted by a local plugin, and no
+ * A pin identifies a directory only on the original host, so it cannot grant writes on the target.
+ * `additionalWritableRoots` are this host's directories, granted by a local plugin, and no
  * directory on the target machine corresponds to them, so granting them there would widen the run to paths the caller
  * never named. `sessionId` is a local session identity the target has no state under.
  *
@@ -27,6 +29,7 @@ import type { SandboxExecutionPolicy } from './index.ts'
  * @param defaultDirectory - reads the target machine's absolute default directory; called only when a confined mode
  *   needs a root and the call names no directory.
  * @returns the policy to send with the run, or undefined to send none.
+ * @throws {SandboxInvalidRootError} A pinned write grant does not authorize any directory on another machine.
  */
 export async function remoteSandboxPolicy(
   policy: SandboxExecutionPolicy | undefined,
@@ -34,6 +37,9 @@ export async function remoteSandboxPolicy(
   defaultDirectory: () => Promise<string>,
 ): Promise<SandboxExecutionPolicy | undefined> {
   if (policy === undefined) return undefined
+  if (policy.mode === 'workspace-write' && policy.pinnedWorkspaceRoot !== undefined) {
+    throw new SandboxInvalidRootError(policy.pinnedWorkspaceRoot, 'the grant applies only on the original host; use that host for writes', 'pinned sandbox workspace root')
+  }
   if (directory !== undefined) return { mode: policy.mode, workspaceRoot: directory }
   if (policy.mode === 'danger-full-access') return undefined
   return { mode: policy.mode, workspaceRoot: await defaultDirectory() }

@@ -105,6 +105,8 @@ The ladder is a closed table — `read-only` may escalate to `workspace-write` o
 
 ### Writable roots
 
+When `pinnedWorkspaceRoot` is present under `workspace-write`, the enforcing host verifies that the workspace still resolves to the authorized physical directory path. If the check fails, it reports `SANDBOX_INVALID_ROOT` rather than granting a different path. An unpinned workspace root is canonicalized normally.
+
 `workspaceWritableRoots` derives the workspace and explicit extra directories for bwrap and Landlock. `writableRoots` adds the host temporary areas for Seatbelt and the in-process filesystem fence. Both deduplicate roots and reject extra paths that are missing, are not directories, or resolve through symlinks. Path comparison accepts Windows casing and separator differences. Each execution checks the paths again. Windows subprocesses ignore additional roots; file tools still enforce them. See the [mode definitions](../../../docs/subsystems/sandbox.md).
 
 ### Loadable from one copied file
@@ -113,7 +115,7 @@ An execution host's daemon is one JavaScript file copied to another machine. It 
 
 ### The run policy of another machine
 
-`remoteSandboxPolicy(policy, directory, defaultDirectory)` derives the policy an execution host's run carries. The mode travels unchanged, because the target machine must enforce the same file effects, or refuse a command it cannot confine. The workspace root becomes the call's directory on that machine, or the machine's default directory when the call names none and the mode confines. `additionalWritableRoots` and `sessionId` stay here: the target has no corresponding directories or session state, and granting either there would widen the run to paths the caller never named. A composition that mounts no policy, and a `danger-full-access` call that names no directory, send no policy at all.
+`remoteSandboxPolicy(policy, directory, defaultDirectory)` derives the policy an execution host's run carries. It rejects a pinned `workspace-write` policy with `SANDBOX_INVALID_ROOT` even if the target path has the same spelling: the grant applies only on the original host. Otherwise the mode travels unchanged, because the target machine must enforce the same file effects, or refuse a command it cannot confine. The workspace root becomes the call's directory on that machine, or the machine's default directory when the call names none and the mode confines. `additionalWritableRoots` and `sessionId` stay here: the target has no corresponding directories or session state, and granting either there would widen the run to paths the caller never named. A composition that mounts no policy, and a `danger-full-access` call that names no directory, send no policy at all.
 
 </details>
 

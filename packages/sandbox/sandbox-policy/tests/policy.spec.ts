@@ -358,6 +358,18 @@ describe('sandbox:policy request context', () => {
     expect(text?.includes('Additional writable directories')).toBe(root !== '/srv/app')
   })
 
+  it('does not advertise a remote write grant when the Session has a pinned workspace on this machine', async ({ onTestFinished }) => {
+    const ctx = await promptMounted({ mode: 'workspace-write', additionalWritableRoots: ['/shared'] })
+    onTestFinished(() => ctx.fiber.dispose())
+    ctx.provide('workingDirectory', { get: () => '/local', host: () => ({ id: 'build', cwd: '/srv/app' }) } satisfies Pick<WorkingDirectoryService, 'get' | 'host'>)
+    ctx.provide('toolExecHosts', { allowHostSwitch: false } satisfies Pick<ToolExecHostService, 'allowHostSwitch'>)
+    const active = await session(fixtureCtx, 'sess-host-pinned', '/local')
+    ctx.sandboxPolicy.pinWorkspaceRoot(active, '/local')
+    expect(await policyContext(ctx, active)).toBe(
+      'Current DSH file policy: workspace-write. The session workspace is pinned to another host. It does not authorize writes on the selected execution host.',
+    )
+  })
+
   it('keeps the complete rendered prompt byte-stable across TMPDIR changes', async () => {
     const ctx = await promptMounted({ mode: 'workspace-write' })
     const active = await session(fixtureCtx, 'sess-tmpdir-stability', '/projects/current')
