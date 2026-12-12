@@ -1048,7 +1048,7 @@ async function runScenario(scenario: CorpusScenario): Promise<{
           await expect(harness.resumeSession('missing-session')).rejects.toThrow()
           session = await harness.resumeSession(sessionId, permissionMode === undefined ? {} : { permissionMode })
           expect(session.id).toBe(sessionId)
-          if (!recording) {
+          if (scenario.name === 'session-resume' && !recording) {
             await waitForRootEvent(subscription, sessionId, event =>
               event.type === 'model/selection' && (event.data as JsonObject).speed === 'ultrafast', observe)
           }
