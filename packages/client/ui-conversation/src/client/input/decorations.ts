@@ -23,7 +23,7 @@ export interface TextRefRange {
 /** Token matcher: a trigger char at line start or after whitespace, then a word-ish name (never crosses \n). */
 const TEXT_REF_RE = /(^|\s)([/@])([\w-]+)/g
 /** One `@` path token: a quoted path through its closing quote or line end, or an unquoted run. */
-const PATH_TOKEN_RE = /(^|\s)(@(?:"[^"\n]*"?|[^\s"]\S*))/g
+const PATH_TOKEN_RE = /(^|\s)(@(?:"[^"\r\n]*"?|[^\s"]\S*))/g
 /**
  * Punctuation that ends prose rather than a path: the characters the
  * sent-message file and folder rules in ui-reference strip from the end of an
