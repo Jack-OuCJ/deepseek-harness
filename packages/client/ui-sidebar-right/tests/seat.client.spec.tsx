@@ -2,7 +2,7 @@
 import { syncedConfig } from '@deepseek-ai/dsh-client-test-runtime'
 import { apply as applyMenus, inject as injectMenus } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 /** Sidebar presentation and tab subscriptions through the production slot renderer. */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, waitFor } from '@testing-library/react'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { SlotTestRuntime, type SlotView } from '@deepseek-ai/dsh-client-test-runtime'
@@ -43,38 +43,13 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
 const SESSION = 's-test' as SessionId
 const OTHER = 's-other' as SessionId
 const runtimes: SlotTestRuntime[] = []
-let getAnimationsDescriptor: PropertyDescriptor | undefined
-
-beforeEach(() => {
-  getAnimationsDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'getAnimations')
-  Object.defineProperty(Element.prototype, 'getAnimations', { configurable: true, writable: true, value: () => [] })
-})
-
 afterEach(async () => {
   try {
     for (const runtime of runtimes.splice(0)) await runtime.dispose()
   } finally {
     vi.restoreAllMocks()
-    if (getAnimationsDescriptor === undefined) Reflect.deleteProperty(Element.prototype, 'getAnimations')
-    else Object.defineProperty(Element.prototype, 'getAnimations', getAnimationsDescriptor)
   }
 })
-
-/** Browser-owned animation completion controlled independently of the test clock. */
-function transition(property = 'transform') {
-  const done = Promise.withResolvers<Animation>()
-  let state: AnimationPlayState = 'running'
-  const animation = {
-    transitionProperty: property,
-    get playState() { return state },
-    finished: done.promise,
-  } as CSSTransition
-  return {
-    animation,
-    finish: () => { state = 'finished'; done.resolve(animation) },
-    cancel: () => { state = 'idle'; done.reject(new DOMException('Transition canceled', 'AbortError')) },
-  }
-}
 
 async function mountSeat(viewportWidth = 1440, canShow = true, entryCount = 0, opener = false, keepMounted = false) {
   const runtime = await SlotTestRuntime.create()
@@ -645,38 +620,10 @@ describe('RightbarSeat presentation', () => {
     expect(h.frame.closeRightbar).toHaveBeenCalled()
   })
 
-  it('marks the panel as opening from the opening render until its slide ends', async () => {
-    const h = await mountSeat()
-    const panel = element(h.view.container, '[data-sidebar-right-panel]')
-    expect(panel.hasAttribute('data-sidebar-right-opening')).toBe(false)
-    h.open()
-    // The tab the opening seeds mounts under the mark, so it starts at the closed position.
-    const host = element(h.view.container, "[data-dockkit-host='dock']")
-    expect(panel.hasAttribute('data-sidebar-right-opening')).toBe(true)
-    fireEvent.transitionEnd(host)
-    expect(panel.hasAttribute('data-sidebar-right-opening')).toBe(false)
-    act(() => { h.actions.splitPane(SESSION) })
-    expect(panel.hasAttribute('data-sidebar-right-opening')).toBe(false)
-    fireEvent.click(element(h.view.container, '[data-sidebar-right-toggle]'))
-    expect(panel.hasAttribute('data-sidebar-right-opening')).toBe(false)
-    act(() => { h.actions.setExpanded(SESSION, true) })
-    expect(panel.hasAttribute('data-sidebar-right-opening')).toBe(true)
-    // Closing before the slide ends clears the mark.
-    fireEvent.click(element(h.view.container, '[data-sidebar-right-toggle]'))
-    expect(panel.hasAttribute('data-sidebar-right-opening')).toBe(false)
-    // Leaving the screen cancels the slide, so returning shows the items in place.
-    act(() => { h.actions.setExpanded(SESSION, true) })
-    expect(panel.hasAttribute('data-sidebar-right-opening')).toBe(true)
-    act(() => { h.runtime.panelInfo.set({ activePanelId: 'other-panel' as MainPanelId }) })
-    act(() => { h.runtime.panelInfo.set({ activePanelId: null }) })
-    expect(panel.hasAttribute('data-sidebar-right-opening')).toBe(false)
-  })
-
-  it('resizes the split panel without writing an inherited slide distance', async () => {
+  it('resizes the split panel without writing an inherited hidden offset', async () => {
     const h = await mountSeat()
     h.open()
     const panel = element(h.view.container, '[data-sidebar-right-panel]')
-    fireEvent.transitionEnd(element(panel, "[data-dockkit-host='dock']"))
     act(() => { h.actions.splitPane(SESSION) })
     expect(h.view.container.querySelectorAll('[data-dockkit-pane]')).toHaveLength(2)
     for (const width of [518, 620]) {
@@ -781,106 +728,24 @@ describe('RightbarSeat presentation', () => {
   })
 })
 
-describe('RightbarSeat fullscreen entry', () => {
-  it('retains the previous report until its transform finishes, then leaves the track in place on exit', async () => {
-    const h = await mountSeat()
-    act(() => { h.actions.setMode(SESSION, 'fullscreen') })
+describe('RightbarSeat presentation report', () => {
+  it.each([
+    [1440, 'push', true, false],
+    [1440, 'fullscreen', true, true],
+    [767, 'push', false, true],
+  ] as const)('reports open and close synchronously at %ipx in %s mode', async (viewport, mode, track, fullscreen) => {
+    const h = await mountSeat(viewport, track)
+    act(() => { h.actions.setMode(SESSION, mode) })
     const panel = element(h.view.container, '[data-sidebar-right-panel]')
-    const slide = transition()
-    const unrelated = transition('opacity')
-    vi.spyOn(panel, 'getAnimations').mockReturnValue([slide.animation, unrelated.animation])
     h.frame.closeRightbar.mockClear()
     h.open()
     expect(panel.hasAttribute('data-sidebar-right-open')).toBe(true)
-    expect(panel.dataset['sidebarRightPanel']).toBe('fullscreen')
-    expect(h.frame.openRightbar).not.toHaveBeenCalled()
+    expect(panel.dataset['sidebarRightPanel']).toBe(fullscreen ? 'fullscreen' : 'push')
+    expect(h.frame.openRightbar).toHaveBeenCalledExactlyOnceWith(track, fullscreen)
     expect(h.frame.closeRightbar).not.toHaveBeenCalled()
-    await act(async () => { slide.finish(); await slide.animation.finished })
-    expect(h.frame.openRightbar).toHaveBeenCalledExactlyOnceWith(true, true)
-    fireEvent.click(element(h.view.container, '[data-sidebar-right-mode]'))
-    expect(h.frame.openRightbar).toHaveBeenLastCalledWith(true, false)
-    unrelated.finish()
-  })
-
-  it('reports immediately without a transform transition, including zero-duration and reduced-motion entry', async () => {
-    const h = await mountSeat()
-    act(() => { h.actions.setMode(SESSION, 'fullscreen') })
-    const unrelated = transition('opacity')
-    const ended = transition()
-    ended.finish()
-    vi.spyOn(element(h.view.container, '[data-sidebar-right-panel]'), 'getAnimations')
-      .mockReturnValue([unrelated.animation, ended.animation])
-    h.open()
-    expect(h.frame.openRightbar).toHaveBeenCalledExactlyOnceWith(true, true)
-    unrelated.finish()
-  })
-
-  it('reports when reduced motion cancels the entering transition', async () => {
-    const h = await mountSeat(767, false)
-    const slide = transition()
-    vi.spyOn(element(h.view.container, '[data-sidebar-right-panel]'), 'getAnimations').mockReturnValue([slide.animation])
-    h.open()
-    expect(h.frame.openRightbar).not.toHaveBeenCalled()
-    await act(async () => { slide.cancel(); await Promise.allSettled([slide.animation.finished]) })
-    expect(h.frame.openRightbar).toHaveBeenCalledExactlyOnceWith(false, true)
-  })
-
-  it('waits for a replacement transform after cancellation', async () => {
-    const h = await mountSeat(767, false)
-    const first = transition()
-    const replacement = transition()
-    const animations = vi.spyOn(element(h.view.container, '[data-sidebar-right-panel]'), 'getAnimations')
-      .mockReturnValue([first.animation])
-    h.open()
-    animations.mockReturnValue([replacement.animation])
-    await act(async () => { first.cancel(); await Promise.allSettled([first.animation.finished]) })
-    expect(h.frame.openRightbar).not.toHaveBeenCalled()
-    await act(async () => { replacement.finish(); await replacement.animation.finished })
-    expect(h.frame.openRightbar).toHaveBeenCalledExactlyOnceWith(false, true)
-  })
-
-  it.each(['close', 'push', 'session', 'unmount'])('ignores a late completion after %s', async (change) => {
-    const h = await mountSeat()
-    act(() => { h.actions.setMode(SESSION, 'fullscreen') })
-    const slide = transition()
-    vi.spyOn(element(h.view.container, '[data-sidebar-right-panel]'), 'getAnimations').mockReturnValue([slide.animation])
-    h.open()
-    expect(h.frame.openRightbar).not.toHaveBeenCalled()
-    if (change === 'close') fireEvent.click(element(h.view.container, '[data-sidebar-right-toggle]'))
-    else if (change === 'push') fireEvent.click(element(h.view.container, '[data-sidebar-right-mode]'))
-    else if (change === 'session') {
-      await h.runtime.sessions.add({ id: OTHER })
-      act(() => { h.selectSession(OTHER) })
-      act(() => { h.controller.openResource('dsh-resource://file/session/s-other/b.txt') })
-    } else await h.runtime.dispose()
-    const openCalls = [...h.frame.openRightbar.mock.calls]
-    const closeCalls = h.frame.closeRightbar.mock.calls.length
-    await act(async () => { slide.finish(); await slide.animation.finished })
-    expect(h.frame.openRightbar.mock.calls).toEqual(openCalls)
-    expect(h.frame.closeRightbar).toHaveBeenCalledTimes(closeCalls)
-  })
-
-  it('uses the current viewport report when entry crosses the fullscreen breakpoint', async () => {
-    const h = await mountSeat()
-    act(() => { h.actions.setMode(SESSION, 'fullscreen') })
-    const slide = transition()
-    vi.spyOn(element(h.view.container, '[data-sidebar-right-panel]'), 'getAnimations').mockReturnValue([slide.animation])
-    h.open()
-    h.view.update({ width: 420, viewportWidth: 500, canShow: false })
-    expect(h.frame.openRightbar).not.toHaveBeenCalled()
-    await act(async () => { slide.finish(); await slide.animation.finished })
-    expect(h.frame.openRightbar).toHaveBeenCalledExactlyOnceWith(false, true)
-  })
-
-  it('does not delay normal presentation behind its slide', async () => {
-    const h = await mountSeat()
-    const slide = transition()
-    const animations = vi.spyOn(element(h.view.container, '[data-sidebar-right-panel]'), 'getAnimations')
-      .mockReturnValue([slide.animation])
-    h.open()
-    expect(h.frame.openRightbar).toHaveBeenCalledExactlyOnceWith(true, false)
-    expect(animations).not.toHaveBeenCalled()
-    slide.finish()
+    fireEvent.click(element(h.view.container, '[data-sidebar-right-toggle]'))
+    expect(panel.hasAttribute('data-sidebar-right-open')).toBe(false)
+    expect(h.frame.closeRightbar).toHaveBeenCalledTimes(1)
   })
 })
 

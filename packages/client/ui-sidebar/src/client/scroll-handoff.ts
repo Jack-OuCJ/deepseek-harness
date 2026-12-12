@@ -129,8 +129,8 @@ export function createScrollHandoff(): ScrollHandoff {
     lastSplit = event.timeStamp
     scrollSplit(viewport, scroller, delta)
   }
-  // The pointer of the latest dragover and the frame loop that scrolls toward it.
-  let drag: { y: number; at: number } | undefined
+  // Content before the section scroller (such as Pinned) uses the outer edges.
+  let drag: { y: number; at: number; insideScroller: boolean } | undefined
   let frame: number | undefined
   let lastFrame = 0
   const stopDrag = (): void => {
@@ -144,7 +144,7 @@ export function createScrollHandoff(): ScrollHandoff {
       drag = undefined
       return
     }
-    const velocity = dragVelocity(viewport, scroller, drag.y)
+    const velocity = dragVelocity(viewport, drag.insideScroller ? scroller : null, drag.y)
     if (velocity === 0) return
     // A frame timestamp can precede the performance.now() of the dragover that requested it.
     scrollSplit(viewport, scroller, velocity * Math.min(Math.max(now - lastFrame, 0), DRAG_MAX_STEP_MS))
@@ -152,8 +152,9 @@ export function createScrollHandoff(): ScrollHandoff {
     frame = requestAnimationFrame((time) => { step(viewport, time) })
   }
   const dragOver = (viewport: HTMLElement, event: DragEvent): void => {
-    drag = { y: event.clientY, at: performance.now() }
-    if (frame !== undefined || dragVelocity(viewport, scroller, event.clientY) === 0) return
+    const insideScroller = scroller?.contains(event.target as Node | null) === true
+    drag = { y: event.clientY, at: performance.now(), insideScroller }
+    if (frame !== undefined || dragVelocity(viewport, insideScroller ? scroller : null, event.clientY) === 0) return
     lastFrame = drag.at
     frame = requestAnimationFrame((time) => { step(viewport, time) })
   }

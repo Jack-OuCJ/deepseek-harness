@@ -282,19 +282,39 @@ describe('AppFrame', () => {
     expect(frame.querySelector('[data-shell-leading-band]')).toBeNull()
   })
 
-  it('mounts the shell.leading seat only while the darwin collapse hides the column', () => {
+  it('retains the darwin sidebar presentation until the column transition ends', () => {
     document.documentElement.dataset.platform = 'darwin'
-    const { frame, instance, sidebarOwner, queryByTestId } = mountFrame()
+    const { frame, instance, sidebarOwner, queryByTestId, getByTestId } = mountFrame()
     // The frame declares no window drag of its own: every chrome row owns its
     // run (ui-sidebar, ui-dockkit, ui-conversation, ui-plugin-manager).
     expect(frame.querySelector('[data-shell-leading-band]')).toBeNull()
     expect(queryByTestId('shell.leading-content')).toBeNull()
+    const before = sidebarOwner()
     act(() => { instance.actions.toggleSidebar() })
     expect(tracks(frame)).toEqual([0, 0])
-    expect(sidebarOwner()).toEqual({ collapsed: true, width: 0, drawer: false, animating: true })
+    expect(sidebarOwner()).toBe(before)
+    expect(frame.hasAttribute('data-sidebar-collapsed')).toBe(false)
+    expect(getByTestId('sidebar-content').closest('[inert]')).toBeNull()
+    expect(queryByTestId('shell.leading-content')).toBeNull()
+    act(() => { frame.dispatchEvent(Object.assign(new Event('transitionend'), { propertyName: 'grid-template-columns' })) })
+    expect(sidebarOwner()).toEqual({ collapsed: true, width: 0, drawer: false, animating: false })
+    expect(getByTestId('sidebar-content').closest('[inert]')).not.toBeNull()
     expect(frame.querySelector('[data-shell-leading]')).not.toBeNull()
     expect(queryByTestId('shell.leading-content')).toBeTruthy()
     act(() => { instance.actions.toggleSidebar() })
+    expect(queryByTestId('shell.leading-content')).toBeNull()
+    expect(getByTestId('sidebar-content').closest('[inert]')).toBeNull()
+  })
+
+  it('does not enter a hidden macOS presentation when reopening interrupts collapse', () => {
+    document.documentElement.dataset.platform = 'darwin'
+    const { frame, instance, sidebarOwner, queryByTestId } = mountFrame()
+    act(() => { instance.actions.toggleSidebar() })
+    expect(sidebarOwner().collapsed).toBe(false)
+    act(() => { instance.actions.toggleSidebar() })
+    act(() => { frame.dispatchEvent(Object.assign(new Event('transitionend'), { propertyName: 'grid-template-columns' })) })
+    expect(tracks(frame)).toEqual([280, 0])
+    expect(sidebarOwner().collapsed).toBe(false)
     expect(queryByTestId('shell.leading-content')).toBeNull()
   })
 
@@ -390,6 +410,7 @@ describe('AppFrame normal width concessions', () => {
     expect(rightOwner()).toEqual({ width: 344, viewportWidth: 800, canShow: true })
     act(() => { instance.actions.openRightbar(true, false) })
     expect(tracks(frame)).toEqual([56, 360])
+    expect(frame.dataset.animating).toBeUndefined()
     expect(instance.getSnapshot().layoutInfo).toMatchObject({ narrowExpanded: false, rightbar: 360 })
     expect(rightOwner().canShow).toBe(true)
   })
@@ -532,11 +553,23 @@ describe('AppFrame right panel presentation', () => {
     expect(frame.dataset.sidebarInstant).toBeUndefined()
   })
 
-  it('animates the rightbar track flip and settles by timeout without a transition end', () => {
+  it('opens and closes the right track instantly even during left track motion', () => {
+    const { frame, instance } = mountFrame()
+    act(() => { instance.actions.toggleSidebar() })
+    expect(frame.dataset.animating).toBe('true')
+    act(() => { instance.actions.openRightbar(true, false) })
+    expect(tracks(frame)).toEqual([56, 864])
+    expect(frame.dataset.animating).toBeUndefined()
+    act(() => { instance.actions.closeRightbar() })
+    expect(tracks(frame)).toEqual([56, 0])
+    expect(frame.dataset.animating).toBeUndefined()
+  })
+
+  it('settles left track motion by timeout without a transition end', () => {
     vi.useFakeTimers()
     try {
       const { frame, instance } = mountFrame()
-      act(() => { instance.actions.openRightbar(true, false) })
+      act(() => { instance.actions.toggleSidebar() })
       expect(frame.dataset.animating).toBe('true')
       // Covered or reduced-motion frames fire no transitionend; the timeout settles.
       act(() => { vi.advanceTimersByTime(600) })
