@@ -1,9 +1,10 @@
-- text: Workspaces
-- button "Search sessions"
+- button "Search sessions": Search
 - textbox "Search session names"
+- button "Projects" [expanded]
 - button "View options"
 - button "Add workspace"
-- tree "Sessions":
-  - treeitem "Ungrouped" [expanded]
-  - treeitem "T4 source (1) now"
-  - treeitem "T4 source 1min" [selected]
+- tree "Recent":
+  - treeitem "Recent" [expanded]
+  - group "Sessions":
+    - treeitem "T4 source (1)"
+    - treeitem "T4 source" [selected]

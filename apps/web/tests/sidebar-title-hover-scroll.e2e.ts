@@ -1,9 +1,9 @@
 // Web e2e scenario: hovering a sidebar session row marquees a title wider than
 // its cell. The jsdom lane pins only the distance and time the handler hands
 // the stylesheet; the assembled browser is where the title really clips,
-// really travels toward its own hovered extent (the trailing relative-time
-// cell yields to the row menu while the pointer rests on the row, so the
-// hovered cell is wider than the resting one) without a frame script, really
+// really travels toward its own hovered extent (the row actions take the
+// trailing end while the pointer rests on the row, so the hovered cell is
+// narrower than the resting one) without a frame script, really
 // fades its cut edges, and really returns to its start when the pointer leaves.
 //
 // Zero model calls: seeding one renamed session and hovering its row touches no
@@ -95,8 +95,8 @@ describe('web e2e: hovering a clipped session title marquees it to its far edge'
     const speed = (await travelled() - before) / ((Date.now() - started) / 1_000)
     expect(speed).toBeGreaterThan(24)
     expect(speed).toBeLessThan(36)
-    // The travel still reaches the far edge of the hovered cell (the wider
-    // one — the relative-time label yields to the row menu) and rests there,
+    // The travel still reaches the far edge of the hovered cell (the row
+    // actions take its trailing end) and rests there,
     // lifting the end fade so the final character reads at full strength.
     await expect.poll(async () => await travelled() >= await range() - 1, { timeout: 20_000 }).toBe(true)
     await expect.poll(

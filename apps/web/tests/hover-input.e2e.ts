@@ -4,7 +4,7 @@ import { chromium, type Locator } from 'playwright'
 import { expect, it, onTestFailed, onTestFinished } from 'vitest'
 import { launchWebScaffold, seedSession, watchConsole } from './scaffold.ts'
 import { createChatScrollFixture } from './chat-scroll-fixture.ts'
-import { connectFreshWorkspace, saveFailureShot } from './support.ts'
+import { connectFreshWorkspace, saveFailureShot, revealSidebarProjects } from './support.ts'
 
 it.each([false, true])('shows the new-session shortcut on keyboard focus with touch=%s', async (hasTouch) => {
   const scaffold = await launchWebScaffold()
@@ -70,7 +70,7 @@ it.each([false, true])('keeps workspace and archived search actions reachable wi
   await page.goto(scaffold.authenticatedUrl)
   await connectFreshWorkspace(page, scaffold.workspaceCwd)
   await openFixture()
-  await activate(page.getByRole('button', { name: 'View options', exact: true }))
+  await activate((await revealSidebarProjects(page)).getByRole('button', { name: 'View options', exact: true }))
   await activate(page.getByRole('menuitem', { name: 'WorkSpace', exact: true }))
   const menu = page.getByRole('button', { name: 'Workspace actions for workspace', exact: true, includeHidden: true })
   const project = page.locator('[data-row-key^="workspace:"]').filter({ has: menu })
@@ -129,7 +129,7 @@ it.each([false, true])('keeps workspace and archived search actions reachable wi
   }
   await activate(archive)
   await row.waitFor({ state: 'detached' })
-  await activate(page.getByRole('button', { name: 'View options', exact: true }))
+  await activate((await revealSidebarProjects(page)).getByRole('button', { name: 'View options', exact: true }))
   await activate(page.getByRole('menuitem', { name: 'All conversations (show archived)', exact: true }))
   await activate(page.getByRole('button', { name: 'Search sessions', exact: true }))
   await page.getByRole('textbox', { name: 'Search session names', exact: true }).fill(fixture.markers.user(1))

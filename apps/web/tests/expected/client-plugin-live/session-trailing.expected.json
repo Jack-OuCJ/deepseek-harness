@@ -5,7 +5,6 @@
       "Fixture badge",
       "Fixture section"
     ],
-    "time": true,
     "pinned": false,
     "actions": false
   },
@@ -15,14 +14,12 @@
       "Fixture badge",
       "Fixture section"
     ],
-    "time": true,
     "pinned": false,
     "actions": false
   },
   {
     "stage": "hover",
     "icons": [],
-    "time": false,
     "pinned": false,
     "actions": true
   },
@@ -32,7 +29,6 @@
       "Fixture badge",
       "Fixture section"
     ],
-    "time": true,
     "pinned": false,
     "actions": false
   },
@@ -42,21 +38,18 @@
       "Fixture badge",
       "Fixture section"
     ],
-    "time": true,
     "pinned": false,
     "actions": false
   },
   {
     "stage": "focus",
     "icons": [],
-    "time": false,
     "pinned": false,
     "actions": true
   },
   {
     "stage": "menu-open",
     "icons": [],
-    "time": false,
     "pinned": false,
     "actions": true
   },
@@ -66,7 +59,6 @@
       "Fixture badge",
       "Fixture section"
     ],
-    "time": true,
     "pinned": false,
     "actions": false
   },
@@ -76,7 +68,6 @@
       "Fixture badge",
       "Fixture section"
     ],
-    "time": true,
     "pinned": false,
     "actions": false
   },
@@ -86,7 +77,6 @@
       "Fixture badge",
       "Fixture section"
     ],
-    "time": false,
     "pinned": false,
     "actions": true
   },
@@ -96,7 +86,6 @@
       "Fixture badge",
       "Fixture section"
     ],
-    "time": false,
     "pinned": false,
     "actions": true
   },
@@ -106,7 +95,6 @@
       "Fixture badge",
       "Fixture section"
     ],
-    "time": false,
     "pinned": false,
     "actions": true
   },
@@ -116,7 +104,6 @@
       "Fixture badge",
       "Fixture section"
     ],
-    "time": false,
     "pinned": false,
     "actions": true
   },
@@ -126,7 +113,6 @@
       "Fixture badge",
       "Fixture section"
     ],
-    "time": true,
     "pinned": false,
     "actions": false
   },
@@ -136,7 +122,6 @@
       "Fixture badge",
       "Fixture section"
     ],
-    "time": false,
     "pinned": false,
     "actions": true
   }

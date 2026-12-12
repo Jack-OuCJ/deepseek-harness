@@ -6,6 +6,7 @@ import { chromium, webkit, type Locator } from 'playwright'
 import sharp from 'sharp'
 import { expect, it, onTestFinished } from 'vitest'
 import { captureStableAria, compareOrRefreshGolden, launchWebScaffold, seedSession, webSnapshotMode } from './scaffold.ts'
+import { revealSidebarProjects } from './support.ts'
 
 const expected = fileURLToPath(new URL('./expected/menu-material', import.meta.url))
 const seed = new URL('../../../snapshots/web/seeded-history/session.v3.jsonl', import.meta.url)
@@ -17,7 +18,7 @@ it('keeps the view options menu anchored and dismissible through WebKit window r
   onTestFinished(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, locale: 'en-US' })
   await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
-  const anchor = page.getByRole('button', { name: 'View options', exact: true })
+  const anchor = (await revealSidebarProjects(page)).getByRole('button', { name: 'View options', exact: true })
   await anchor.click()
   const menu = page.getByRole('menu').filter({ has: page.getByRole('menuitem', { name: 'Workspace Tree', exact: true }) })
   await menu.waitFor()
@@ -39,10 +40,12 @@ it('keeps the view options menu anchored and dismissible through WebKit window r
   }
   await page.keyboard.press('Escape')
   await menu.waitFor({ state: 'hidden' })
+  await revealSidebarProjects(page)
   await anchor.click()
   await menu.waitFor()
   await page.mouse.click(800, 500)
   await menu.waitFor({ state: 'hidden' })
+  await revealSidebarProjects(page)
   await anchor.click()
   await page.getByRole('menuitem', { name: 'In one list', exact: true }).click()
   await menu.waitFor({ state: 'hidden' })
@@ -134,12 +137,13 @@ it('shares menu transparency and blur across palettes and follows native menu bo
   await compareOrRefreshGolden(join(expected, 'materials.expected.json'), JSON.stringify(results, null, 2), webSnapshotMode())
   await compareOrRefreshGolden(join(expected, 'modal-masks.expected.json'), JSON.stringify(masks, null, 2), webSnapshotMode())
 
-  const ungrouped = page.getByText('Ungrouped', { exact: true })
-  const group = ungrouped.locator('xpath=ancestor::*[@aria-expanded][1]')
+  const recent = page.locator('[data-sidebar-section="recent"]')
+  const group = recent.getByRole('treeitem', { name: 'Recent', exact: true })
   await group.waitFor()
-  if (await group.getAttribute('aria-expanded') !== 'true') await ungrouped.click()
-  const action = page.locator('button[aria-label^="Session actions for "]').first()
-  await action.locator('xpath=ancestor::*[@role="treeitem"][1]').hover()
+  if (await group.getAttribute('aria-expanded') !== 'true') await group.click()
+  const row = recent.locator('[data-row-key="session:menu-material-session"]')
+  const action = row.getByRole('button', { name: /^Session actions for / })
+  await row.hover()
   await action.click()
   const sessionMenu = page.getByRole('menu').filter({ has: page.getByRole('menuitem', { name: 'Rename', exact: true }) })
   await sessionMenu.waitFor()
@@ -149,7 +153,7 @@ it('shares menu transparency and blur across palettes and follows native menu bo
   await page.keyboard.press('Escape')
   await expect.poll(() => page.locator('[data-menu-backing]').count()).toBe(0)
 
-  await action.locator('xpath=ancestor::*[@role="treeitem"][1]').click({ button: 'right' })
+  await row.click({ button: 'right' })
   await sessionMenu.waitFor()
   const popup = page.locator('[data-context-menu]')
   const stripes = await page.evaluateHandle(() => {

@@ -13,7 +13,7 @@ import {
   compareOrRefreshGolden, launchWebScaffold, seedSession, watchConsole,
   webSnapshotMode, type WebScaffold,
 } from './scaffold.ts'
-import { newEnglishPage, saveFailureShot } from './support.ts'
+import { newEnglishPage, saveFailureShot, revealSidebarProjects } from './support.ts'
 
 const SEED = fileURLToPath(new URL('../../../snapshots/web/seeded-history/session.v3.jsonl', import.meta.url))
 const GEOMETRY_EXPECTED = fileURLToPath(new URL('./expected/sidebar-alignment/geometry.expected.md', import.meta.url))
@@ -24,8 +24,6 @@ const ACTION_CENTER_SPACING = 28
 const ACTION_TRAILING_INSET = 7
 const SEARCH_HEIGHT = 32
 const SEARCH_TRANSITION_MS = 180
-const HEADER_LABEL_OFFSET = 7
-const HEADER_ACTION_RIGHT_OFFSETS = { search: -61, view: -29, add: 3 }
 
 /**
  * Measure painted glyphs and pointer targets independently of the row's layout cells.
@@ -145,8 +143,9 @@ describe('web e2e: sidebar search alignment and row action targets', () => {
 
   it('aligns the 32px expanded search with both edges of New session', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-sidebar-search-alignment'))
-    const searchButton = page.getByRole('button', { name: 'Search sessions', exact: true })
-    const input = page.getByPlaceholder('Search session names', { exact: true })
+    const searchRow = page.locator('[data-sidebar-search-row]')
+    const searchButton = searchRow.getByRole('button', { name: 'Search sessions', exact: true })
+    const input = searchRow.getByPlaceholder('Search session names', { exact: true })
     const search = input.locator('..')
     const newSession = page.locator('button[class*="newSession"]')
     const measure = async () => {
@@ -161,17 +160,28 @@ describe('web e2e: sidebar search alignment and row action targets', () => {
     }
     for (const dark of [false, true]) {
       await page.evaluate(dark => document.body.toggleAttribute('data-ds-dark-theme', dark), dark)
-      await expect.poll(async () => {
-        const reference = await newSession.boundingBox()
-        if (reference === null) throw new Error('New session has no layout box')
-        const controls = [searchButton, page.getByRole('button', { name: 'View options', exact: true }), page.getByRole('button', { name: 'Add workspace', exact: true })]
-        const boxes = await Promise.all(controls.map(control => control.boundingBox()))
-        return boxes.map(box => box === null ? null : box.x + box.width - reference.x - reference.width)
-      }).toEqual(Object.values(HEADER_ACTION_RIGHT_OFFSETS))
-      const labelBox = await page.locator('[class*="sectionHeader"] [class*="sectionLabel"]').boundingBox()
-      const referenceBox = await newSession.boundingBox()
-      if (labelBox === null || referenceBox === null) throw new Error('Sidebar heading has no layout box')
-      expect(labelBox.x - referenceBox.x).toBe(HEADER_LABEL_OFFSET)
+      const projects = page.locator('[data-sidebar-list-area] [data-sidebar-workspace-header]')
+      await page.mouse.move(1000, 400)
+      const controls = ['View options', 'Add workspace'].map(name => projects.getByRole('button', { name, exact: true }))
+      await expect.poll(() => Promise.all(controls.map(control => control.evaluate((element) => {
+        // The actions stay in the tab order while their cluster is transparent.
+        for (let node: Element | null = element; node && !node.hasAttribute('data-sidebar-workspace-header'); node = node.parentElement) {
+          if (getComputedStyle(node).opacity === '0') return false
+        }
+        return true
+      })))).toEqual([false, false])
+      await revealSidebarProjects(page)
+      const [headerBox, labelBox, searchRowBox, viewBox, addBox] = await Promise.all([
+        projects.boundingBox(), projects.getByText('Projects', { exact: true }).boundingBox(), searchRow.boundingBox(),
+        ...controls.map(control => control.boundingBox()),
+      ])
+      if (!headerBox || !labelBox || !searchRowBox || !viewBox || !addBox) throw new Error('Sidebar toolbar has no layout box')
+      expect(searchRowBox.y + searchRowBox.height).toBeLessThanOrEqual(headerBox.y)
+      expect(labelBox.x).toBeGreaterThanOrEqual(headerBox.x)
+      expect(labelBox.x + labelBox.width).toBeLessThanOrEqual(viewBox.x)
+      expect(viewBox.x + viewBox.width).toBeLessThanOrEqual(addBox.x)
+      expect(addBox.x + addBox.width).toBeLessThanOrEqual(headerBox.x + headerBox.width)
+      expect(viewBox.y).toBe(addBox.y)
       await searchButton.click()
       await expect.poll(() => searchButton.getAttribute('aria-expanded')).toBe('true')
       await expect.poll(measure, { timeout: 10_000 }).toEqual({ height: SEARCH_HEIGHT, leftOffset: 0, rightOffset: 0 })
@@ -185,7 +195,8 @@ describe('web e2e: sidebar search alignment and row action targets', () => {
 
   it.each(['Search sessions', 'View options', 'Add workspace'])('keeps the %s tooltip visible across its full bounds', async (name) => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-sidebar-toolbar-tooltip'))
-    const trigger = page.getByRole('button', { name, exact: true })
+    const surface = name === 'Search sessions' ? page.locator('[data-sidebar-search-row]') : await revealSidebarProjects(page)
+    const trigger = surface.getByRole('button', { name, exact: true })
     await trigger.hover()
     const tooltip = page.getByRole('tooltip')
     await tooltip.waitFor({ state: 'visible', timeout: 10_000 })
@@ -221,15 +232,15 @@ describe('web e2e: sidebar search alignment and row action targets', () => {
     expect(tripwire.pageErrors).toEqual([])
   })
 
-  it('interpolates header spacing with the search expansion and collapse', async () => {
+  it('interpolates the search field width during expansion and collapse', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-sidebar-search-transition'))
-    const header = page.locator('[class*="sectionHeader"]').filter({ has: page.getByRole('button', { name: 'Search sessions', exact: true }) })
+    const searchRow = page.locator('[data-sidebar-search-row]')
     for (const expand of [true, false]) {
-      const samples = await header.evaluate(async (element, { expand, duration }) => {
+      const samples = await searchRow.evaluate(async (element, { expand, duration }) => {
         const button = element.querySelector<HTMLButtonElement>('button[aria-label="Search sessions"]')
         const input = element.querySelector<HTMLInputElement>('input')
-        if (button === null || input === null) throw new Error('Search controls are missing')
-        // Pause transitions at their first frame, before scheduler delays can consume their duration.
+        const field = input?.parentElement
+        if (button === null || input === null || !field) throw new Error('Search controls are missing')
         const pause = (event: Event): void => {
           if (event.target instanceof Element) {
             for (const animation of event.target.getAnimations()) animation.pause()
@@ -243,47 +254,22 @@ describe('web e2e: sidebar search alignment and row action targets', () => {
             else input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
           })
           const animations = element.getAnimations({ subtree: true })
-          const headerTransitions = element.getAnimations().map(animation => ({
-            property: animation instanceof CSSTransition ? animation.transitionProperty : '',
-            duration: animation.effect?.getTiming().duration,
-          }))
-          const frames = [0, 0.25, 0.5, 0.75, 1].map((progress) => {
+            .filter(animation => animation instanceof CSSTransition)
+          const durations = animations.map(animation => animation.effect?.getTiming().duration)
+          const widths = [0, 0.25, 0.5, 0.75, 1].map((progress) => {
             for (const animation of animations) { animation.pause(); animation.currentTime = duration * progress }
-            const style = getComputedStyle(element)
-            return {
-              marginRight: Number.parseFloat(style.marginRight),
-              paddingLeft: Number.parseFloat(style.paddingLeft),
-              paddingRight: Number.parseFloat(style.paddingRight),
-              gap: Number.parseFloat(style.columnGap),
-              width: element.getBoundingClientRect().width,
-            }
+            return field.getBoundingClientRect().width
           })
           for (const animation of animations) animation.finish()
-          return { headerTransitions, frames }
+          return { durations, widths }
         } finally {
           element.removeEventListener('transitionrun', pause, true)
         }
       }, { expand, duration: SEARCH_TRANSITION_MS })
-      for (const property of ['margin-right', 'padding-left', 'padding-right', 'column-gap']) {
-        expect(samples.headerTransitions).toContainEqual({ property, duration: SEARCH_TRANSITION_MS })
-      }
-      const first = samples.frames[0]!
-      const last = samples.frames.at(-1)!
-      expect(first).toMatchObject(expand
-        ? { marginRight: -4, paddingLeft: 12, paddingRight: 1, gap: 4 }
-        : { marginRight: 0, paddingLeft: 4, paddingRight: 4, gap: 0 })
-      expect(last).toMatchObject(expand
-        ? { marginRight: 0, paddingLeft: 4, paddingRight: 4, gap: 0 }
-        : { marginRight: -4, paddingLeft: 12, paddingRight: 1, gap: 4 })
-      for (const frame of samples.frames.slice(1, -1)) {
-        for (const key of ['marginRight', 'paddingLeft', 'paddingRight', 'gap', 'width'] as const) {
-          expect(frame[key]).toBeGreaterThan(Math.min(first[key], last[key]))
-          expect(frame[key]).toBeLessThan(Math.max(first[key], last[key]))
-        }
-        const progress = (frame.marginRight - first.marginRight) / (last.marginRight - first.marginRight)
-        for (const key of ['paddingLeft', 'paddingRight', 'gap'] as const) {
-          expect((frame[key] - first[key]) / (last[key] - first[key])).toBeCloseTo(progress, 2)
-        }
+      expect(samples.durations).toContain(SEARCH_TRANSITION_MS)
+      const ordered = expand ? samples.widths : samples.widths.toReversed()
+      for (const [index, width] of ordered.slice(1).entries()) {
+        expect(width).toBeGreaterThan(ordered[index]!)
       }
     }
   })
@@ -294,7 +280,7 @@ describe('web e2e: sidebar search alignment and row action targets', () => {
     { usedSearch: false, entry: 'search' },
     { usedSearch: true, entry: 'search' },
     { usedSearch: true, entry: 'toggle-with-query' },
-  ] as const)('lands the header at its final rail-to-wide geometry ($entry, prior search: $usedSearch)', async ({ usedSearch, entry }) => {
+  ] as const)('lands the search row at its final rail-to-wide geometry ($entry, prior search: $usedSearch)', async ({ usedSearch, entry }) => {
     onTestFailed(() => saveFailureShot(page, `web-e2e-sidebar-rail-${entry}-${String(usedSearch)}`))
     if (usedSearch) {
       await page.getByRole('button', { name: 'Search sessions', exact: true }).click()
@@ -304,65 +290,60 @@ describe('web e2e: sidebar search alignment and row action targets', () => {
     }
     await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click()
     await expect.poll(() => page.getByRole('button', { name: 'Account menu', exact: true }).getAttribute('data-collapsed')).toBe('true')
-    const add = page.getByRole('button', { name: 'Add workspace', exact: true })
-    const samples = await add.evaluate(async (button, entry) => {
-      const header = button.closest<HTMLElement>('[class*="sectionHeader"]')
-      const root = header?.parentElement
-      if (header === null || root === null || root === undefined) throw new Error('Workspace header is missing')
-      const railClass = root.className
+    const samples = await page.locator('[data-slot="sidebar.workspaces"]').evaluate(async (slot, entry) => {
+      const rowSelector = '[data-sidebar-search-row]'
+      const searchSelector = 'button[aria-label="Search sessions"]'
+      const addSelector = 'button[aria-label="Add workspace"]'
+      const row = slot.querySelector<HTMLElement>(rowSelector)
+      const add = slot.querySelector<HTMLButtonElement>(addSelector)
+      const root = row?.parentElement
+      if (!row || !add || !root) throw new Error('Sidebar rail controls are missing')
       const measure = () => {
         const origin = root.getBoundingClientRect()
-        const bounds = header.getBoundingClientRect()
-        const addBounds = button.getBoundingClientRect()
-        const style = getComputedStyle(header)
+        const bounds = row.getBoundingClientRect()
+        const style = getComputedStyle(row)
         return {
           left: bounds.left - origin.left, right: bounds.right - origin.left,
           top: bounds.top - origin.top, height: bounds.height,
-          // Search hides this cluster with its own animation; only compare the visible add control.
-          add: entry === 'toggle'
-            ? { left: addBounds.left - origin.left, right: addBounds.right - origin.left }
-            : null,
           marginRight: Number.parseFloat(style.marginRight),
           paddingLeft: Number.parseFloat(style.paddingLeft), paddingRight: Number.parseFloat(style.paddingRight),
           gap: Number.parseFloat(style.columnGap),
           transitionDuration: style.transitionDuration,
-          searchExpanded: header.querySelector('button[aria-label="Search sessions"]')?.getAttribute('aria-expanded'),
+          searchExpanded: row.querySelector(searchSelector)?.getAttribute('aria-expanded'),
         }
       }
       const first = await new Promise<ReturnType<typeof measure>>((resolve) => {
-        // Observe the first rendered wide frame after the rail gesture's React updates.
+        // Capture the first frame with the wide search controls mounted.
         const observer = new MutationObserver(() => {
-          if (root.className === railClass) return
+          if (!row.querySelector(searchSelector)) return
           observer.disconnect()
           requestAnimationFrame(() => { resolve(measure()) })
         })
-        observer.observe(root, { attributes: true, attributeFilter: ['class'] })
+        observer.observe(root, { childList: true, subtree: true })
         const trigger = entry === 'search'
-          ? root.querySelector<HTMLButtonElement>('button[aria-label="Search sessions"]')
+          ? slot.querySelector<HTMLButtonElement>(searchSelector)
           : document.querySelector<HTMLButtonElement>('button[aria-label="Open sidebar"]')
         if (trigger === null) { observer.disconnect(); throw new Error('Rail expansion trigger is missing') }
         trigger.click()
       })
-      const headerTransitions = header.getAnimations()
+      const rowTransitions = row.getAnimations()
         .filter(animation => animation instanceof CSSTransition)
         .map(animation => animation.transitionProperty)
       await Promise.all(root.getAnimations({ subtree: true })
         .filter(animation => animation.effect?.getTiming().iterations !== Infinity)
         .map(animation => animation.finished.then(() => undefined, () => undefined)))
       return {
-        first, last: measure(), headerTransitions,
-        sameHeader: root.querySelector('[class*="sectionHeader"]') === header,
-        sameAdd: root.querySelector('button[aria-label="Add workspace"]') === button,
+        first, last: measure(), rowTransitions,
+        sameRow: slot.querySelector(rowSelector) === row,
+        sameAdd: slot.querySelector(addSelector) === add,
       }
     }, entry)
-    expect(samples.headerTransitions).toEqual([])
+    expect(samples.rowTransitions).toEqual([])
     expect(samples.first.transitionDuration).toBe('0s')
     expect(samples.first).toEqual(samples.last)
-    expect(samples.first).toMatchObject(entry !== 'toggle'
-      ? { marginRight: 0, paddingLeft: 4, paddingRight: 4, gap: 0, searchExpanded: 'true' }
-      : { marginRight: -4, paddingLeft: 12, paddingRight: 1, gap: 4, searchExpanded: 'false' })
-    expect(samples.sameHeader).toBe(true)
-    expect(samples.sameAdd).toBe(true)
+    expect(samples.first.searchExpanded).toBe(String(entry !== 'toggle'))
+    expect(samples.sameRow).toBe(true)
+    if (entry === 'toggle') expect(samples.sameAdd).toBe(true)
     if (entry === 'search') {
       await expect.poll(() => page.getByPlaceholder('Search session names', { exact: true })
         .evaluate(element => element === document.activeElement)).toBe(true)
@@ -372,7 +353,7 @@ describe('web e2e: sidebar search alignment and row action targets', () => {
 
   it('keeps a clipped search title clear of the unarchive target', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-sidebar-search-title-clearance'))
-    await page.getByRole('button', { name: 'View options', exact: true }).click()
+    await (await revealSidebarProjects(page)).getByRole('button', { name: 'View options', exact: true }).click()
     await page.getByRole('menuitem', { name: 'All conversations (show archived)', exact: true }).click()
     await expect.poll(() => page.locator('[data-row-key="session:sidebar-search-geometry"]').textContent()).toContain(archivedTitle)
     await page.getByRole('button', { name: 'Search sessions', exact: true }).click()

@@ -42,6 +42,22 @@ it('exposes onboarding size activation to the application document', async () =>
   expect(electron.ipcRenderer.send.mock.calls).toEqual([[DESKTOP_IPC.onboardingActive, true], [DESKTOP_IPC.onboardingActive, false]])
 })
 
+it.each([
+  ['darwin', 'dsh-app://app/', true, true],
+  ['darwin', 'dsh-app://app/', false, false],
+  ['darwin', 'dsh-app://shell/startup.html', true, false],
+  ['win32', 'dsh-app://app/', true, false],
+] as const)('exposes Dock counting only to the macOS product main frame (%s, %s, main=%s)', async (platform, url, isMainFrame, allowed) => {
+  vi.stubGlobal('process', { ...process, platform, isMainFrame })
+  vi.stubGlobal('location', new URL(url))
+  await import('../src/preload-app.ts')
+  const api = electron.contextBridge.exposeInMainWorld.mock.calls.find(([name]) => name === 'dshDesktop')?.[1] as DshDesktopProductApi
+  if (allowed) {
+    api.setDockUnreadCount!(2)
+    expect(electron.ipcRenderer.send).toHaveBeenCalledExactlyOnceWith(DESKTOP_IPC.dockUnreadCount, 2)
+  } else expect(api).not.toHaveProperty('setDockUnreadCount')
+})
+
 it('routes original-file requests through the trusted application bridge', async () => {
   vi.stubGlobal('location', new URL('dsh-app://app/'))
   await import('../src/preload-app.ts')

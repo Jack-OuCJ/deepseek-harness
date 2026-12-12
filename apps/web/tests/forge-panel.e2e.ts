@@ -19,8 +19,8 @@ import {
   webSnapshotMode, type WebScaffold,
 } from './scaffold.ts'
 import {
-  connectFreshWorkspaceZh, dismissSessionPanel, hideSessionPanel, saveFailureShot, sessionPanelToggle, showSessionPanel,
-  writeComposerDraft, ZH_BROWSER_LOCALE,
+  connectFreshWorkspaceZh, dismissSessionPanel, hideSessionPanel, revealSidebarProjects, saveFailureShot,
+  sessionPanelToggle, showSessionPanel, writeComposerDraft, ZH_BROWSER_LOCALE,
 } from './support.ts'
 
 declare global {
@@ -2875,7 +2875,7 @@ it.skipIf(MODE === 'record')('archives a clean UI worktree and restores its reta
   }, { timeout: 20_000 }).toBe(false)
   expect(scaffold.ctx.workspaceRegistry.archivedSessionIds).toContain(sessionId)
   expect(await git(project, 'rev-parse', branch)).toBe(head)
-  await page.getByRole('button', { name: '视图选项', exact: true }).click()
+  await (await revealSidebarProjects(page)).getByRole('button', { name: '视图选项', exact: true }).click()
   await page.getByRole('menuitem', { name: '全部对话（显示已归档）', exact: true }).click()
   await row.hover()
   await row.getByRole('button', { name: '取消归档', exact: true }).click()

@@ -58,13 +58,7 @@ function displayTitle(node: SessionNode, t: RowTranslate): string {
   return node.blank ? t('session.new') : (node.title || t('session.untitled'))
 }
 
-/** Localized compact relative time ("刚刚"/"5分钟" in zh, "now"/"5min" in en). */
-function timeLabel(updatedAt: number, now: number, t: RowTranslate): string {
-  const { unit, n } = relativeTime(updatedAt, now)
-  return unit === 'now' ? t('time.now') : t(`time.${unit}`, { n })
-}
-
-/** Hover-card variant: distances wrap in the ago template; the now bucket stays bare (no "now ago"). */
+/** Localized relative time for the hover card: distances wrap in the ago template; the now bucket stays bare (no "now ago"). */
 function hoverTimeLabel(updatedAt: number, now: number, t: RowTranslate): string {
   const { unit, n } = relativeTime(updatedAt, now)
   return unit === 'now' ? t('time.now') : t('time.ago', { t: t(`time.${unit}`, { n }) })
@@ -136,6 +130,7 @@ type ProjectRowItemProps = {
   group: GroupNode
   newShortcut?: ShortcutCatalogEntry | undefined
   containsCurrentDescendant?: boolean
+  subtreeRunning?: boolean
   onToggle: () => void
   onCreate: (workspaceId: WorkspaceId) => void
   /** Present only for real Workspace rows in the grouped view. */
@@ -161,6 +156,7 @@ interface ProjectRowActions {
  * their access checks; the ungrouped bucket has no Workspace menu.
  * @param props.group - derived group node.
  * @param props.containsCurrentDescendant - highlight an ancestor even when its subtree is collapsed.
+ * @param props.subtreeRunning - running activity among this tree's visible members, including folded descendants.
  * @param props.onToggle - expand/collapse the group.
  * @param props.onCreate - start a frontend Session inside the given Workspace.
  * @param props.drag - optional workspace-row drag wiring.
@@ -192,7 +188,7 @@ function WorkspaceProjectRow({ workspaceId, ...props }: ProjectRowItemProps & { 
 }
 
 function ProjectRow({
-  group, containsCurrentDescendant = false, onToggle, drag: offeredDrag, home, newShortcut, t, actions,
+  group, containsCurrentDescendant = false, subtreeRunning, onToggle, drag: offeredDrag, home, newShortcut, t, actions,
   renderFactorySlot, useContextMenuOpener, useContextMenu,
 }: Omit<ProjectRowItemProps, 'onCreate'> & { actions: ProjectRowActions }) {
   const { getTriggerProps } = useContextMenu()
@@ -213,6 +209,7 @@ function ProjectRow({
     <div
       className={clsx(css.projectRow, menuOpen && css.menuOpen)}
       data-row-key={`workspace:${group.key}`}
+      data-workspace-running={subtreeRunning}
       role="treeitem"
       aria-expanded={row.expanded}
       onClick={onToggle}
@@ -293,7 +290,7 @@ function assertNever(value: never): never {
 interface SessionStatus {
   state: StateDotState
   label: string
-  /** Compact text that replaces the Session row's update time. */
+  /** Compact text shown at the Session row's trailing end. */
   trailingLabel?: string
 }
 
@@ -399,8 +396,7 @@ function SessionHoverContent({ node, cwd, now, renderSlot, t }: {
     <div className={css.hoverContent}>
       <div className={css.hoverTitle}>{displayTitle(node, t)}</div>
       {cwd !== undefined && <div className={css.hoverPath}>{cwd}</div>}
-      {/* Same placeholder rule as the row's trailing cell: no timestamp
-          before the first prompt. */}
+      {/* A blank row has no first prompt, so its card shows no timestamp. */}
       {!node.blank && <div className={css.hoverTime}>{hoverTimeLabel(node.updatedAt, now, t)}</div>}
       {renderSlot('sidebar.session.row.hover', { sessionId: node.id })}
       {statuses.map(status => (
@@ -491,8 +487,8 @@ export function SearchResultItem({
 
 /**
  * One top-level 32px session row: leading 16px cell (status dot, or the
- * leading seat while the row's primary state is idle), title, relative time or
- * compact pending label, and the row actions menu. A row that owns a state dot
+ * leading seat while the row's primary state is idle), title, the compact
+ * pending label when one applies, and the row actions menu. A row that owns a state dot
  * keeps that cell and renders no seat, so an ambient automation mark never
  * appears beside the row's own state dot. An archived row keeps the cell blank:
  * neither marker renders there, and its live status stays on the hover card.
@@ -500,7 +496,7 @@ export function SearchResultItem({
  * handle their own activation without opening the row.
  * @param props.node - derived session node.
  * @param props.currentId - selected session id (row highlight).
- * @param props.now - epoch ms for relative-time formatting.
+ * @param props.now - epoch ms for the hover card's relative time.
  * @param props.onOpen - open a session by id.
  * @param props.onRenameRequest - open the rename dialog from a title double-click (id + current title);
  * called only after a single press on the title since the window last lost focus.
@@ -660,12 +656,9 @@ export function SessionNodeItem({
           actions for existing content are available. */}
       {!row.blank && (
         <span className={css.rowResting}>
-          <span
-            className={clsx(css.time, primaryStatus.trailingLabel === undefined && css.timestamp)}
-            aria-hidden={primaryStatus.trailingLabel === undefined ? undefined : true}
-          >
-            {primaryStatus.trailingLabel ?? timeLabel(row.updatedAt, now, t)}
-          </span>
+          {primaryStatus.trailingLabel !== undefined && (
+            <span className={css.time} aria-hidden>{primaryStatus.trailingLabel}</span>
+          )}
           {renderSlot('sidebar.session.row.trailing', { sessionId: node.id })}
           {row.pinned && !row.archived && <PinnedIndicator t={t} />}
         </span>

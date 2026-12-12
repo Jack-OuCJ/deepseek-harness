@@ -199,6 +199,7 @@ const harness = await vi.hoisted(async () => {
     setAboutPanelOptions: vi.fn<(options: Electron.AboutPanelOptionsOptions) => void>(),
     requestSingleInstanceLock: () => true,
     setAsDefaultProtocolClient: vi.fn(),
+    dock: { setBadge: vi.fn<(label: string) => void>() },
     exit: vi.fn(),
     relaunch: vi.fn(),
     focus: vi.fn(),
@@ -1256,6 +1257,37 @@ describe('desktop main startup', () => {
       expect(window.options).not.toHaveProperty('vibrancy')
     }
     expect(harness.hosts).toHaveLength(0)
+  })
+
+  it('updates the Dock badge only from the ready macOS application frame and clears it on document replacement', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
+    await import('../src/main.ts')
+    await harness.preparing.promise
+    const window = harness.windows[0]!
+    const sender = window.webContents
+    const event = { sender, senderFrame: sender.mainFrame }
+    const listener = harness.ipcOn.mock.calls.find(([channel]) => channel === DESKTOP_IPC.dockUnreadCount)![1]
+    listener(event, 2)
+    expect(harness.app.dock.setBadge).not.toHaveBeenCalled()
+    harness.prepared.resolve()
+    await harness.hostStarted.promise
+    harness.hosts[0]!.ready.resolve()
+    await invoke(DESKTOP_IPC.boot)
+    for (const count of [-1, 1.2, '2', Infinity, Number.MAX_SAFE_INTEGER + 1]) listener(event, count)
+    listener({ ...event, senderFrame: { url: sender.mainFrame.url } }, 42)
+    listener({ ...event, sender: {} }, 42)
+    expect(harness.app.dock.setBadge).not.toHaveBeenCalled()
+    listener(event, 2)
+    listener(event, 1)
+    listener(event, 0)
+    listener(event, 3)
+    window.close()
+    expect(window.hide).toHaveBeenCalledOnce()
+    listener(event, 4)
+    window.webContents.emit('did-navigate')
+    listener(event, 1)
+    window.webContents.emit('render-process-gone', {}, { reason: 'clean-exit' })
+    expect(harness.app.dock.setBadge.mock.calls).toEqual([['2'], ['1'], [''], ['3'], ['4'], [''], ['1'], ['']])
   })
 
   it.each([[false, '#f9fafb'], [true, '#1b1b1c']] as const)('paints the Windows workspace in its startup palette (dark=%s)', async (dark, color) => {

@@ -278,7 +278,7 @@
   display: contents;
 }
 
-/* The search heading has no trailing time cell, so the unarchive action
+/* The search heading has no trailing label, so the unarchive action
    right-aligns itself. */
 .searchResultHeading .rowActions {
   margin-left: auto;
@@ -330,8 +330,6 @@
     display: inline-flex;
   }
 
-  /* Only update timestamps disappear; pending-interaction labels remain visible. */
-  .sessionRow .timestamp,
   .sessionRow:has(.pinnedAction) .pinIndicator,
   .projectRow[aria-expanded='false'] .rowActions {
     display: none;

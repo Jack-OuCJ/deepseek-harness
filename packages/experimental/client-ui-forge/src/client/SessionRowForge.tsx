@@ -1,5 +1,5 @@
 /**
- * Session row icons after the time label: a branch glyph while the Session
+ * Session row icons after the pending-interaction label: a branch glyph while the Session
  * works in the worktree the panel created for it, and the state glyph of its
  * most urgent change request. Glyphs of open change requests stay in the
  * row's subdued color with their checks filling the head branch end; merged and closed ones keep

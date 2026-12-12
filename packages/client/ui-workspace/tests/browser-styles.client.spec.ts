@@ -34,9 +34,8 @@ const declarations = (selector: string): Map<string, string> | undefined => decl
 const rowDeclarations = (selector: string): Map<string, string> | undefined => declarationsFrom(rowsCss, selector)
 
 describe('WorkspaceBrowser.module.css list', () => {
-  it('hides touch timestamps without hiding pending-interaction labels', () => {
+  it('keeps pending-interaction labels visible on touch devices', () => {
     const touch = /@media \(hover: none\) \{([\s\S]*?)\n\}/.exec(rowsCss)?.[1]
-    expect(touch).toContain('.sessionRow .timestamp')
     expect(touch).not.toMatch(/\.sessionRow(?:\.selected)? \.time[\s,{]/)
     expect(rowDeclarations('.sessionRow .pinnedAction')?.get('order')).toBe('-1')
   })
@@ -65,7 +64,7 @@ describe('WorkspaceBrowser.module.css list', () => {
     expect(expandedListArea?.get('padding-right'))
       .toBe('calc(var(--dsh-sidebar-inline-padding) - var(--dsh-scrollbar-width) - 2px)')
     expect(root?.get('padding-right')).toBeUndefined()
-    expect(declarations('.rail .listArea')).toBeUndefined()
+    expect(declarations('.rail .listArea')?.get('flex')).toBe('none')
     expect(declarations('.list::-webkit-scrollbar')).toBeUndefined()
   })
 
@@ -178,7 +177,7 @@ describe('WorkspaceBrowser.module.css list', () => {
     expect(declarations('.searchExpanded')?.get('width')).toBe('100%')
     expect(declarations('.searchExpanded')?.get('margin-inline')).toBe('0')
     expect(declarations('.searchExpanded .searchButton')?.get('height')).toBe('32px')
-    expect(declarations('.sectionHeader .wide.sectionLabelHidden')?.get('margin-right')).toBe('0')
+    expect(declarations('.rail [data-sidebar-search-row]')?.get('display')).toBe('none')
     expect(declarations('.list')?.get('overflow')).toBe('visible')
     expect(declarations('.listArea')?.get('min-height')).toBe('0')
   })

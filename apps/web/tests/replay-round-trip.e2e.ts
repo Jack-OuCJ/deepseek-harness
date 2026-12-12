@@ -171,8 +171,9 @@ describe('web e2e: fresh round trip through the real assembly', () => {
       const disconnected = remoteSocket
       if (disconnected === undefined) throw new Error('the Web Remote socket never connected')
       const warningStart = tripwire.warnings.length
-      // Only this list response carries the 2d timestamp. Its rendered label
-      // confirms the refresh reached the row, without altering blank/running.
+      // Only this list response carries the 2d timestamp. The row's hover card
+      // shows it, which confirms the refresh reached the row without altering
+      // blank/running.
       const listUrl = new URL('/api/session/list', scaffold.baseUrl).href
       const markListResponse = async (route: Route): Promise<void> => {
         const response = await route.fetch()
@@ -202,7 +203,9 @@ describe('web e2e: fresh round trip through the real assembly', () => {
         if (!baseline.result.ok) throw new Error('the reconnect list request failed')
         const hostSummary = baseline.result.value.items.find(item => item.sessionId === sessionId)
         expect(hostSummary).toMatchObject({ blank: true, running: false })
-        await row.getByText('2d', { exact: true }).waitFor()
+        await row.hover()
+        await page.getByText('2d ago', { exact: true }).waitFor()
+        await page.mouse.move(0, 0)
         expect(await row.getAttribute('draggable')).toBe('true')
         expect(await row.getByText('New Session', { exact: true }).count()).toBe(0)
         expect(sessionEvents.some(event => event.type === 'turn/start')).toBe(false)
