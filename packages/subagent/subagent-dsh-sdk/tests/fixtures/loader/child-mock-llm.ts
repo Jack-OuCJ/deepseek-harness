@@ -12,6 +12,8 @@ import { LlmAdapter } from '@deepseek-ai/dsh-llm'
  * text before a fixed provider error so the parent can assert safe diagnostics.
  */
 class RouteEchoAdapter extends LlmAdapter {
+  private readonly supportsSpeed = process.env.DSH_TEST_CHILD_SPEEDS === '1'
+
   override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
     return Promise.resolve({
       provider,
@@ -20,6 +22,7 @@ class RouteEchoAdapter extends LlmAdapter {
       reasoning: {
         efforts: [{ id: brandString<ReasoningEffortId>('max'), name: 'Maximum' }],
       },
+      ...this.supportsSpeed ? { speeds: ['standard', 'fast'] as const } : {},
     })
   }
 
@@ -30,6 +33,7 @@ class RouteEchoAdapter extends LlmAdapter {
       && options.model === 'mock-routed'
       && (options.reasoningEffort === 'max' || options.reasoningEffort === undefined)
       && options.maxTokens === 777
+      && options.speed === (this.supportsSpeed ? 'fast' : undefined)
     const diagnosticRoute = failure
       && options.provider === 'mock'
       && options.model === 'mock-echo'
@@ -39,6 +43,7 @@ class RouteEchoAdapter extends LlmAdapter {
         model: options.model,
         reasoningEffort: options.reasoningEffort,
         maxTokens: options.maxTokens,
+        speed: options.speed,
       })}`)
     }
     const ready = process.env.FAKE_INIT_READY

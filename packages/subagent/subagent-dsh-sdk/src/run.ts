@@ -20,7 +20,7 @@ import {
   TransportClosedError,
   validatedSessionEvent,
 } from '@deepseek-ai/dsh-sdk-client'
-import type { ContentBlock, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, ModelSpeed, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { SessionId, TurnEndReason } from '@deepseek-ai/dsh-session'
 import type { SubagentResult, SubagentRun, SubagentStartRequest, SubagentStopReason } from '@deepseek-ai/dsh-subagent'
 import { AssistantOutputFold, settleRunResult, subprocessRunHandle } from '@deepseek-ai/dsh-subagent'
@@ -46,6 +46,8 @@ export interface SdkRunSpec {
   model: string
   /** Optional adapter-owned reasoning effort sent in the child runtime's initialize handshake. */
   reasoningEffort?: ReasoningEffortId
+  /** Saved parent speed preference bound to this child Session. */
+  speed?: ModelSpeed
   /** Optional per-request output-token cap sent in the child runtime's initialize handshake. */
   maxTokens?: number
   /**
@@ -224,15 +226,16 @@ function sdkStartupFailure(spec: SdkRunSpec, error: unknown): Error {
  * shuts the runtime down and reaps it.
  * @param request - the start request; its signal is the cancellation channel.
  * @param spec - the resolved spawn spec: profile/patches/home/cwd, the child's
- * provider/model/reasoning route, output cap, env, timeouts, and the optional
+ * provider/model/reasoning route, speed preference, output cap, env, timeouts, and the optional
  * error sink.
  * @returns the ready run handle for the child subprocess.
  */
 export async function startSdkRun(request: SubagentStartRequest, spec: SdkRunSpec): Promise<SubagentRun> {
   if (request.signal.aborted) throw new Error('subagent request was aborted before the SDK child started')
   // The run id lives in the parent namespace; the child runtime's session id
-  // (minted below, private to the wire) exists only inside the child process.
+  // is private to the wire and exists only inside the child process.
   const id = brandString<SessionId>(randomUUID())
+  const childSessionId = `session-${randomUUID().replaceAll('-', '')}`
 
   const harness = internals.createHarness({
     ...spec.dshBin === undefined ? {} : { dshBin: spec.dshBin },
@@ -248,6 +251,7 @@ export async function startSdkRun(request: SubagentStartRequest, spec: SdkRunSpe
     provider: spec.provider,
     model: spec.model,
     ...spec.reasoningEffort === undefined ? {} : { reasoningEffort: spec.reasoningEffort },
+    ...spec.speed === undefined ? {} : { initialSessionSpeed: { sessionId: childSessionId, speed: spec.speed } },
     ...spec.maxTokens === undefined ? {} : { maxTokens: spec.maxTokens },
   })
 
@@ -293,7 +297,6 @@ export async function startSdkRun(request: SubagentStartRequest, spec: SdkRunSpe
     throw new Error('subagent request was aborted before the SDK child started')
   }
 
-  const childSessionId = `session-${randomUUID().replaceAll('-', '')}`
   // The child's final answer under the seam's canonical selection rule
   // (`AssistantOutputFold`); a partial answer survives cancel and error paths.
   const fold = new AssistantOutputFold()

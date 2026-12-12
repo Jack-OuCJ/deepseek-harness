@@ -26,12 +26,13 @@ export class DeepSeekHarness implements AsyncDisposable {
   private readonly provider: string
   private readonly model: string
   private readonly reasoningEffort: DeepSeekHarnessOptions['reasoningEffort']
+  private readonly initialSessionSpeed: DeepSeekHarnessOptions['initialSessionSpeed']
   private readonly maxTokens: number | undefined
   private readonly approvalRequests: boolean | undefined
   private initialized: Promise<void> | undefined
   private closed = false
 
-  /** @param options - dsh launch configuration plus the session route, effort, and output cap. */
+  /** @param options - dsh launch configuration plus the session route, effort, speed preference, and output cap. */
   constructor(options?: DeepSeekHarnessOptions)
   constructor(options: DeepSeekHarnessOptions = {}, clientFactory?: () => HarnessClient) {
     this.createClient = clientFactory ?? (() => new HarnessClient(options))
@@ -43,6 +44,7 @@ export class DeepSeekHarness implements AsyncDisposable {
     this.provider = options.provider ?? 'deepseek-official'
     this.model = options.model ?? 'deepseek-v4-flash'
     this.reasoningEffort = options.reasoningEffort
+    this.initialSessionSpeed = options.initialSessionSpeed === undefined ? undefined : { ...options.initialSessionSpeed }
     this.maxTokens = options.maxTokens
     this.approvalRequests = options.approvalRequests
   }
@@ -77,6 +79,7 @@ export class DeepSeekHarness implements AsyncDisposable {
           provider: this.provider,
           model: this.model,
           ...this.reasoningEffort === undefined ? {} : { reasoningEffort: this.reasoningEffort },
+          ...this.initialSessionSpeed === undefined ? {} : { initialSessionSpeed: this.initialSessionSpeed },
           ...this.maxTokens === undefined ? {} : { maxTokens: this.maxTokens },
           ...this.approvalRequests === undefined ? {} : { approvalRequests: this.approvalRequests },
         })

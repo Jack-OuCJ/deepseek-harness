@@ -41,6 +41,14 @@
         "provider": "deepseek-official",
         "model": "resumed-smoke-model"
       }
+    },
+    {
+      "type": "model/selection",
+      "data": {
+        "provider": "deepseek-official",
+        "model": "resumed-smoke-model",
+        "speed": "ultrafast"
+      }
     }
   ]
 }

@@ -66,6 +66,7 @@ import {
 } from '@deepseek-ai/dsh-sdk-client'
 import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import { deriveReplayScript, parseSessionLog } from '@deepseek-ai/dsh-llm-replay'
+import type { ModelSpeed } from '@deepseek-ai/dsh-llm/types'
 import { startHttpMcpFixture } from '../../packages/mcp/mcp-client/tests/http-fixture.ts'
 
 const corpusRoot = fileURLToPath(new URL('../', import.meta.url))
@@ -125,6 +126,8 @@ interface SdkAssertions {
   expectedFinalResponse?: string
   /** Environment overrides passed to the runtime subprocess. */
   environment?: Readonly<Record<string, string>>
+  /** Initial saved speed for newly created SDK Sessions. */
+  speed?: ModelSpeed
   /** A separate DSH SDK child whose persisted session joins the evidence. */
   dshSdkChild?: {
     /** Profile patch materialized for the child runtime. */
@@ -312,7 +315,8 @@ const SDK_ASSERTIONS: Readonly<Record<string, SdkAssertions>> = {
     },
   },
   'subagent-dsh-sdk-dynamic-route': {
-    environment: { DSH_TEST_PARENT_PROVIDER: 'deepseek-official' },
+    environment: { DSH_TEST_PARENT_PROVIDER: 'deepseek-official', DSH_TEST_CHILD_SPEEDS: '1' },
+    speed: 'fast',
     dshSdkChild: {
       config: dshSdkChildConfig,
       agentConfig: {
@@ -320,6 +324,7 @@ const SDK_ASSERTIONS: Readonly<Record<string, SdkAssertions>> = {
         model: 'mock-routed',
         reasoningEffort: 'max',
         maxTokens: 777,
+        speed: 'fast',
       },
     },
   },
@@ -942,6 +947,7 @@ async function runScenario(scenario: CorpusScenario): Promise<{
       return { answers: [{ id: question.id, selected: [choice === 'approve' ? 'Approve' : 'Keep planning'],
         ...choice === 'keep' ? { custom: 'Add rollback.' } : {} }] }
     }
+  const sessionId = 'fixture-root-session'
   const createHarness = (model = route.model): DeepSeekHarness => new DeepSeekHarness({
     profile: scenario.manifest.profile,
     ...(assertions.approvalOutcomes === undefined ? {} : { approvalRequests: true }),
@@ -954,6 +960,7 @@ async function runScenario(scenario: CorpusScenario): Promise<{
     cwd,
     provider: route.provider,
     model,
+    ...assertions.speed === undefined ? {} : { initialSessionSpeed: { sessionId, speed: assertions.speed } },
     ...onUserQuestion === undefined ? {} : { onUserQuestion },
   })
   let harness = createHarness()
@@ -961,7 +968,6 @@ async function runScenario(scenario: CorpusScenario): Promise<{
     const notifications: HarnessNotification[] = []
     const observedMethods = new Set<string>()
     const results: RunResult[] = []
-    const sessionId = 'fixture-root-session'
     const liveSessions: (string | undefined)[] = [sessionId]
     if (assertions.approvalOutcomes !== undefined) {
       const outcomes = [...assertions.approvalOutcomes]
@@ -1042,6 +1048,10 @@ async function runScenario(scenario: CorpusScenario): Promise<{
           await expect(harness.resumeSession('missing-session')).rejects.toThrow()
           session = await harness.resumeSession(sessionId, permissionMode === undefined ? {} : { permissionMode })
           expect(session.id).toBe(sessionId)
+          if (!recording) {
+            await waitForRootEvent(subscription, sessionId, event =>
+              event.type === 'model/selection' && (event.data as JsonObject).speed === 'ultrafast', observe)
+          }
         }
         let result: RunResult | undefined
         if (assertions.replayStandaloneCommands === true) {
@@ -1066,6 +1076,10 @@ async function runScenario(scenario: CorpusScenario): Promise<{
             },
           })
           result = outcome
+        }
+        if (scenario.name === 'session-resume' && results.length > 0 && !recording) {
+          expect(result.events.filter(event => event.type === 'request/header'))
+            .toMatchObject([{ data: { header: { config: { model: 'deepseek-v4-pro', speed: 'ultrafast' } } } }])
         }
         results.push(result)
         if (titleSubscription !== undefined) {

@@ -146,6 +146,7 @@ export class HarnessSdkJsonRpcServer {
   private provider = 'deepseek-official'
   private model = 'deepseek-official'
   private reasoningEffort: ReasoningEffortId | undefined
+  private initialSessionSpeed: InitializeParams['initialSessionSpeed']
   private maxTokens: number | undefined
   private llmFiber: { dispose(): Promise<void> } | undefined
   private authFiber: { dispose(): Promise<void> } | undefined
@@ -293,6 +294,12 @@ export class HarnessSdkJsonRpcServer {
       && (typeof params.reasoningEffort !== 'string' || params.reasoningEffort.length === 0)) {
       throw new TypeError('initialize reasoningEffort must be a non-empty string')
     }
+    const { initialSessionSpeed } = params
+    if (initialSessionSpeed !== undefined && (typeof initialSessionSpeed?.sessionId !== 'string'
+      || initialSessionSpeed.sessionId.length === 0
+      || (initialSessionSpeed.speed !== 'standard' && initialSessionSpeed.speed !== 'fast' && initialSessionSpeed.speed !== 'ultrafast'))) {
+      throw new TypeError('initialize initialSessionSpeed requires a sessionId and a speed of standard, fast, or ultrafast')
+    }
     if (params.maxTokens !== undefined
       && (!Number.isSafeInteger(params.maxTokens) || params.maxTokens <= 0)) {
       throw new TypeError('initialize maxTokens must be a positive safe integer')
@@ -330,6 +337,7 @@ export class HarnessSdkJsonRpcServer {
     this.provider = provider
     this.model = model
     this.reasoningEffort = reasoningEffort
+    this.initialSessionSpeed = initialSessionSpeed === undefined ? undefined : { ...initialSessionSpeed }
     this.maxTokens = params.maxTokens
     this.approvalRequests = params.approvalRequests === true
     this.userQuestions.enabled = params.capabilities?.userQuestions === true
@@ -742,6 +750,7 @@ export class HarnessSdkJsonRpcServer {
       ...this.reasoningEffort === undefined ? {} : { reasoningEffort: this.reasoningEffort },
       ...this.maxTokens === undefined ? {} : { maxTokens: this.maxTokens },
     }
+    const speed = this.initialSessionSpeed?.sessionId === sessionId ? this.initialSessionSpeed.speed : undefined
     // The header records the canonical spelling of the configured directory; see SessionHeader.cwd.
     const fs = this.ctx.get('fs')
     const cwd = fs === undefined ? this.cwd : fs.processPath(await fs.resolve(this.cwd))
@@ -769,7 +778,10 @@ export class HarnessSdkJsonRpcServer {
       sessionId: brandString<SessionId>(sessionId),
       meta,
       agentOptions,
-      setup: async (agentCtx) => { await presets?.mount(agentCtx, createdPreset) },
+      setup: async (agentCtx, agent) => {
+        await presets?.mount(agentCtx, createdPreset)
+        if (speed !== undefined) agent.model.select({ ...agentOptions, speed })
+      },
     }))
     const rec: SessionRecord = { handle, failure: undefined, disposal: undefined }
     this.sessions.set(sessionId, rec)
