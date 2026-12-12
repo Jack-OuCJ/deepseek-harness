@@ -126,6 +126,23 @@ describe('models catalog', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
+  it('advertises speed tiers from the resolved model without changing the profile default', async () => {
+    const { ctx, models } = await boot()
+    const provider = 'openai-codex'
+    ctx.llm.registerAdapter([provider], new class extends CatalogAdapter {
+      override async resolveModel(route: string, model: string): Promise<LlmResolvedModelInfo> {
+        return { ...await super.resolveModel(route, model), speeds: ['standard', 'fast', 'ultrafast'] }
+      }
+    }('OpenAI Codex', [{ provider, id: 'speed-model', name: 'Speed model' }], REASONING))
+    try {
+      const catalog = await models.catalog()
+      expect(catalog.groups).toMatchObject([{ id: provider, models: [{
+        id: 'speed-model', reasoning: REASONING, speeds: ['standard', 'fast', 'ultrafast'],
+      }] }])
+      expect(catalog.default).toEqual({ provider: 'deepseek-official', model: 'deepseek-chat' })
+    } finally { await ctx.fiber.dispose() }
+  })
+
   it('preserves optional catalog metadata and string provider failures', async () => {
     const { ctx, models } = await boot()
     ctx.llm.registerAdapter(['plain'], new CatalogAdapter('Plain', [

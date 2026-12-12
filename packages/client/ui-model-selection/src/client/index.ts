@@ -26,6 +26,9 @@ import { modelSelectable, type ModelDirectoryState } from './directory.ts'
 import { ModelDirectoryResolver } from './service.ts'
 import type { ModelSelectInjected } from './slots.ts'
 import { ModelSelect } from './ModelSelect.tsx'
+import {
+  ModelSpeedIndicator, ModelSpeedOption, ModelSpeedPane, SPEED_PANE, type SpeedDirectoryInjected, type SpeedPaneInjected,
+} from './ModelSpeed.tsx'
 import { en, ja, es, fr, de, ru, pt, zh, type ModelKey } from './locales.ts'
 import { orderModelProviders } from './provider-order.ts'
 
@@ -195,5 +198,30 @@ export function apply(ctx: ClientContext): void {
         }
       },
     }, ModelSelect))
+    const speedDirectory = (sessionId: SessionId): SpeedDirectoryInjected => ({
+      hooks: { modelSpeedDirectory: models.directoryFor(sessionId).store },
+      speedSelectable: modelSelectable(sessions.subagentAddress(sessionId)),
+    })
+    scope.slots.inject('conversation.input.model.options', () => scope.slots.register({
+      name: 'conversation.input.model.options',
+      id: SPEED_PANE,
+      locale: NS,
+      inject: speedDirectory,
+    }, ModelSpeedOption))
+    scope.slots.inject('conversation.input.model.pane', () => scope.slots.register({
+      name: 'conversation.input.model.pane',
+      key: SPEED_PANE,
+      locale: NS,
+      inject: (sessionId): SpeedPaneInjected => ({
+        ...speedDirectory(sessionId),
+        select: selection => models.directoryFor(sessionId).select(selection),
+      }),
+    }, ModelSpeedPane))
+    scope.slots.inject('conversation.input.right', () => scope.slots.register({
+      name: 'conversation.input.right',
+      id: SPEED_PANE,
+      locale: NS,
+      inject: speedDirectory,
+    }, ModelSpeedIndicator))
   })
 }

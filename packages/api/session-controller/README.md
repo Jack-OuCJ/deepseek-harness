@@ -100,6 +100,8 @@ GUI model selection requires the exact provider/model pair in the available cata
 
 A successful `selectModel` response acknowledges the recorded Session selection without waiting for the default profile setting to save. The loop registers its projection; a change applies to the next step while a prepared step retains its captured choice. Default saves run in the background in submission order; a failure logs a warning and leaves the Session selection intact. A Session with no recorded selection or request reads the last successfully saved default through live `AgentOptions` accessors. An explicit choice is recorded even when it equals that default. Omitting reasoning effort clears the explicit effort and lets each request use the adapter default.
 
+A `selectModel` request with `speed` changes only the current Session model’s speed. The Host rejects a stale model or unsupported tier and leaves the selected reasoning effort and profile default intact.
+
 -----
 
 <a id="configuration"></a>
