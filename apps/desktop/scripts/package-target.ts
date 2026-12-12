@@ -26,6 +26,7 @@ import { desktopBuildCommitEnvironment, readDesktopBuildCommit, resolveDesktopBu
 import { requireDesktopToolchain } from './desktop-toolchain-preflight.ts'
 import { nativeBuildEnvironment } from './native-package-builds.mjs'
 import { withMacOSNotarizationProxy } from './macos-notarization-proxy.ts'
+import { stageMacOSLocalBuild } from './macos-local-build.ts'
 
 const APP_ROOT = resolve(import.meta.dirname, '..')
 const REPOSITORY_ROOT = resolve(APP_ROOT, '..', '..')
@@ -203,6 +204,7 @@ interface DesktopPackageInvocation {
   readonly directory: boolean
   readonly prepareOnly: boolean
   readonly unsigned: boolean
+  readonly stageLocal: boolean
   readonly skipNotarization: boolean
   readonly check: boolean
   /** Build identifier to publish under, when this build does not publish the product version. */
@@ -220,7 +222,7 @@ function hostTargetName(platform: NodeJS.Platform, arch: string): DesktopBuildTa
  * @param argv - Arguments after the script entry point.
  * @param hostPlatform - Build-host Node.js platform.
  * @param hostArch - Build-host Node.js architecture.
- * @returns The validated target and whether to emit an unpacked directory.
+ * @returns The validated target, output mode, and local staging selection.
  */
 export function parseDesktopPackageInvocation(
   argv: readonly string[],
@@ -236,6 +238,7 @@ export function parseDesktopPackageInvocation(
       dir: { type: 'boolean', default: false },
       'prepare-only': { type: 'boolean', default: false },
       unsigned: { type: 'boolean', default: false },
+      'stage-local': { type: 'boolean', default: false },
       'skip-notarization': { type: 'boolean', default: false },
       check: { type: 'boolean', default: false },
       'build-version': { type: 'string' },
@@ -247,6 +250,9 @@ export function parseDesktopPackageInvocation(
   if (values['skip-notarization'] && (!name.startsWith('mac-') || values.unsigned || values['prepare-only'])) {
     throw new Error('desktop package: --skip-notarization requires a signed macOS build, without --prepare-only')
   }
+  if (values['stage-local'] && (!name.startsWith('mac-') || !values.unsigned || !values.dir)) {
+    throw new Error('desktop package: --stage-local requires an unsigned macOS directory build')
+  }
   const requestedBuildVersion = values['build-version']?.trim()
   if (values['build-version'] !== undefined && (requestedBuildVersion === undefined || requestedBuildVersion === '')) {
     throw new Error('desktop package: --build-version requires a value')
@@ -256,10 +262,21 @@ export function parseDesktopPackageInvocation(
     directory: values.dir,
     prepareOnly: values['prepare-only'],
     unsigned: values.unsigned,
+    stageLocal: values['stage-local'],
     skipNotarization: values['skip-notarization'],
     check: values.check,
     requestedBuildVersion,
   }
+}
+
+/**
+ * Locate the application directory electron-builder produces for macOS.
+ * @param artifacts - Output directory selected for the packaging mode.
+ * @param arch - macOS build architecture.
+ * @returns Path of the assembled bundle, not its DMG.
+ */
+export function macOSPackagedApp(artifacts: string, arch: DesktopPackageTarget['arch']): string {
+  return join(artifacts, arch === 'arm64' ? 'mac-arm64' : 'mac', 'DeepSeek Harness.app')
 }
 
 /**
@@ -344,8 +361,7 @@ async function resolveRequestedBuildVersion(
   })
 }
 
-async function main(): Promise<void> {
-  const invocation = parseDesktopPackageInvocation(process.argv.slice(2))
+async function buildDesktop(invocation: DesktopPackageInvocation): Promise<string | undefined> {
   const { target } = invocation
   if (invocation.skipNotarization) {
     process.stdout.write('desktop package: skipping notarization and stapling; internal debugging only, not qualified for distribution or update publishing\n')
@@ -381,6 +397,7 @@ async function main(): Promise<void> {
   const previousDirectory = process.env.DSH_DESKTOP_PACKAGING_RUN_DIR
   process.env.DSH_DESKTOP_PACKAGING_RUN_DIR = run.directory
   let success = false
+  let localApp: string | undefined
   try {
     await packagingStep(run.directory, 'configuration', async () => { validateDesktopPackageEnvironment(environment, target, invocation) }, secrets)
     await packagingStep(run.directory, 'toolchain', () => requireDesktopToolchain(target.platform, environment), secrets)
@@ -389,9 +406,12 @@ async function main(): Promise<void> {
       recordPackagingEvent(run.directory, { type: 'macos-settings', packConcurrency: settings.packConcurrency, zipCompressionLevel: settings.zipCompressionLevel,
         downloadProxyConfigured: settings.downloadProxy !== undefined,
         notarizationProxyConfigured: settings.notarizationProxy !== undefined })
-      await packagingStep(run.directory, 'macos-package', () => invocation.unsigned
-        ? packageTarget(invocation, environment, run)
-        : withMacOSSigningKeychain(environment, signingEnvironment => packageTarget(invocation, signingEnvironment, run)), secrets)
+      await packagingStep(run.directory, 'macos-package', async () => {
+        if (invocation.unsigned) localApp = await packageTarget(invocation, environment, run)
+        else await withMacOSSigningKeychain(environment, async (signingEnvironment) => {
+          await packageTarget(invocation, signingEnvironment, run)
+        })
+      }, secrets)
     } else {
       await packagingStep(run.directory, target.platform === 'linux' ? 'linux-package' : 'windows-package', () => packageTarget(invocation, environment, run), secrets)
     }
@@ -405,11 +425,27 @@ async function main(): Promise<void> {
     else process.env.DSH_DESKTOP_PACKAGING_RUN_DIR = previousDirectory
     run.finish(success)
   }
-  if (success && target.platform === 'darwin' && !invocation.directory && !invocation.prepareOnly) {
+  if (!success) return
+  if (target.platform === 'darwin' && !invocation.directory && !invocation.prepareOnly) {
     const paths = desktopTargetBuildPaths(target.name, environment)
     const output = desktopArtifactOutput(paths, invocation)
     const filename = `deepseek-harness-${buildVersion}-mac-${target.arch}${output.suffix}.dmg`
     console.log(`DMG: ${join(output.directory, filename)}`)
+  }
+  return localApp
+}
+
+async function main(): Promise<void> {
+  const invocation = parseDesktopPackageInvocation(process.argv.slice(2))
+  if (!invocation.stageLocal || invocation.check) {
+    await buildDesktop(invocation)
+    return
+  }
+  const { root } = desktopTargetBuildPaths(invocation.target.name)
+  const staged = await stageMacOSLocalBuild(root, () => buildDesktop(invocation))
+  if (staged !== undefined) {
+    console.log(`READY APP: ${staged}`)
+    console.log('Quit DeepSeek Harness Local Dev (⌘Q), then run: pnpm run install:desktop:mac:local')
   }
 }
 
@@ -418,13 +454,13 @@ async function main(): Promise<void> {
  * @param invocation Validated host, target and packaging mode.
  * @param environment File-owned release configuration.
  * @param run Persistent stage supervisor; required for signed Windows packaging and enabled for all release commands.
- * @returns Resolves after preparation or complete packaging; any failed stage prevents a release record.
+ * @returns Path of the verified app if local staging was requested; otherwise undefined.
  */
 export async function packageTarget(
   invocation: DesktopPackageInvocation,
   environment: NodeJS.ProcessEnv,
   run: ReturnType<typeof createPackagingRun> | undefined,
-): Promise<void> {
+): Promise<string | undefined> {
   const { target } = invocation
   const execute = (args: readonly string[], env: NodeJS.ProcessEnv, cwd: string = APP_ROOT) => runPnpm(args, env, cwd, run)
   const journal = target.platform === 'darwin' ? process.env.DSH_DESKTOP_PACKAGING_RUN_DIR : undefined
@@ -574,13 +610,13 @@ export async function packageTarget(
   } else if (target.platform === 'darwin' && !invocation.unsigned && !invocation.skipNotarization) {
     await execute([...desktopElectronBuilderArguments(target, true), '--config.mac.notarize=false'], electronBuilderEnv)
     await execute(['exec', 'tsx', 'scripts/smoke-packaged-runtime.ts'], targetEnv)
-    const appPath = join(buildPaths.artifacts, target.arch === 'arm64' ? 'mac-arm64' : 'mac', 'DeepSeek Harness.app')
+    const appPath = macOSPackagedApp(buildPaths.artifacts, target.arch)
     await withMacOSNotarizationProxy(mac?.notarizationProxy,
       () => notarizeMacOS({ appPath, ...resolveMacOSNotarizationEnvironment(environment) }), undefined, undefined, proxyEvent)
   } else {
     if (target.platform === 'darwin' && invocation.skipNotarization && !invocation.directory) {
       await execute(desktopElectronBuilderArguments(target, true), electronBuilderEnv)
-      const appPath = join(artifactsRoot, target.arch === 'arm64' ? 'mac-arm64' : 'mac', 'DeepSeek Harness.app')
+      const appPath = macOSPackagedApp(artifactsRoot, target.arch)
       for (const format of ['dmg', 'zip'] as const) {
         await buildMacArtifact({ format, appPath, output: artifactsRoot })
       }
@@ -594,6 +630,7 @@ export async function packageTarget(
     writeReleaseRecord(target, electronBuilderEnv, buildPaths.artifacts)
   }
   if (journal) recordPackagingEvent(journal, { type: 'artifacts', directory: artifactsRoot })
+  return invocation.stageLocal ? macOSPackagedApp(artifactsRoot, target.arch) : undefined
 }
 
 if (process.argv[1] !== undefined && import.meta.filename === resolve(process.argv[1])) await main()

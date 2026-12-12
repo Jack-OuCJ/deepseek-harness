@@ -322,7 +322,7 @@ it.each([
   ['mac-arm64', false], ['mac-arm64', true], ['mac-x64', false], ['mac-x64', true],
 ] as const)('builds unsigned %s with directory=%s without Apple credentials, notarization, or a release record', async (target, directory) => {
   const { run, stages } = supervisor()
-  await packageTarget(parseDesktopPackageInvocation([target, '--unsigned', ...(directory ? ['--dir'] : [])], 'darwin', 'arm64'), {
+  const localApp = await packageTarget(parseDesktopPackageInvocation([target, '--unsigned', ...(directory ? ['--dir'] : [])], 'darwin', 'arm64'), {
     ...environment, CSC_LINK: 'unused.p12', CSC_KEY_PASSWORD: 'unused-secret', APPLE_API_KEY: 'unused.p8',
     DSH_DESKTOP_MACOS_SIGNING_IDENTITY: 'Unused identity', DSH_DESKTOP_MACOS_TEAM_ID: 'TEAMID1234',
   }, run)
@@ -337,15 +337,26 @@ it.each([
   expect(withMacOSNotarizationProxy).not.toHaveBeenCalled()
   expect(packageMacOSArtifacts).not.toHaveBeenCalled()
   expect(writeFileSync).not.toHaveBeenCalled()
+  expect(localApp).toBeUndefined()
 })
 
-it('fails unsigned macOS packaging when the assembled runtime cannot run', async () => {
-  const { run, stages } = supervisor('exec tsx scripts/smoke-packaged-runtime.ts --unsigned')
-  await expect(packageTarget(parseDesktopPackageInvocation(['mac-arm64', '--unsigned'], 'darwin', 'arm64'), environment, run))
-    .rejects.toThrow('stage refused')
+it.each([['mac-arm64', 'mac-arm64'], ['mac-x64', 'mac']] as const)('selects the verified %s bundle for local installation', async (target, folder) => {
+  const { run, stages } = supervisor()
+  const invocation = parseDesktopPackageInvocation([target, '--unsigned', '--dir', '--stage-local'], 'darwin', 'arm64')
+  await expect(packageTarget(invocation, environment, run)).resolves.toBe(resolve(import.meta.dirname, '..', '.desktop-build', 'targets',
+    target, 'unsigned-artifacts', folder, 'DeepSeek Harness.app'))
   expect(stages.at(-1)).toBe('exec tsx scripts/smoke-packaged-runtime.ts --unsigned')
-  expect(writeFileSync).not.toHaveBeenCalled()
 })
+
+it.each(['run build --profile local', 'exec tsx scripts/smoke-packaged-runtime.ts --unsigned'])(
+  'does not provide an app for local installation when %s fails', async (failure) => {
+    const { run, stages } = supervisor(failure)
+    const invocation = parseDesktopPackageInvocation(['mac-arm64', '--unsigned', '--dir', '--stage-local'], 'darwin', 'arm64')
+    await expect(packageTarget(invocation, environment, run)).rejects.toThrow('stage refused')
+    expect(stages.at(-1)).toBe(failure)
+    expect(writeFileSync).not.toHaveBeenCalled()
+  },
+)
 
 it.each([false, true])('refuses macOS notarization and release records after an assembled-runtime failure (directory=%s)', async (directory) => {
   const { run } = supervisor('exec tsx scripts/smoke-packaged-runtime.ts')
