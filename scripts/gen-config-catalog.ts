@@ -190,8 +190,9 @@ function resolveTypeName(
 /** Collect type names that are free in the pasted declaration. */
 function collectTypeNames(node: ts.Node, out: Set<string>): void {
   const visit = (n: ts.Node, bound: ReadonlySet<string>): void => {
-    const parameters = ts.isMappedTypeNode(n) ? [n.typeParameter]
-      : ts.isTypeAliasDeclaration(n) || ts.isInterfaceDeclaration(n) ? n.typeParameters : undefined
+    let parameters: readonly ts.TypeParameterDeclaration[] | undefined
+    if (ts.isMappedTypeNode(n)) parameters = [n.typeParameter]
+    else if (ts.isTypeAliasDeclaration(n) || ts.isInterfaceDeclaration(n)) parameters = n.typeParameters
     const scope = parameters === undefined ? bound : new Set([...bound, ...parameters.map(parameter => parameter.name.text)])
     if (ts.isTypeReferenceNode(n)) {
       let head: ts.EntityName = n.typeName
