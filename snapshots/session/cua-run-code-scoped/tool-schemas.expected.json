@@ -378,6 +378,10 @@
           "prompt": {
             "type": "string",
             "description": "The complete, self-contained task for the subagent. It does not share this conversation's context, so include everything it needs."
+          },
+          "cwd": {
+            "type": "string",
+            "description": "The child’s initial working directory. Use an existing directory, absolute or relative to the current working directory. Omit to inherit the current working directory. Without Full access, select the current directory or one inside it."
           }
         },
         "required": [
