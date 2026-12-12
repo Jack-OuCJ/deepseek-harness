@@ -72,7 +72,6 @@
   align-items: center;
   justify-content: flex-end;
   gap: 4px;
-  height: var(--workspace-toolbar-height);
   padding-left: var(--dsh-sidebar-row-padding);
   margin-bottom: var(--workspace-toolbar-gap);
   box-sizing: border-box;
@@ -131,6 +130,7 @@
 
 .section > .sectionHeader {
   position: relative;
+  height: var(--workspace-toolbar-height);
 }
 
 /* Keep the gaps around the two action buttons part of the disclosure target. */
@@ -239,7 +239,9 @@
   overflow-clip-margin: 0;
 }
 
+/* A theme can move search into navigation. Only an in-flow slot reserves a row. */
 .searchSlot {
+  height: var(--workspace-toolbar-height);
   flex: 1;
   max-width: 65%;
   min-width: 0;
