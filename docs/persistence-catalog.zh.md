@@ -3586,7 +3586,7 @@ SHA-256: `c748fb42c80a120038a8c587af80ec39924803c401364db11c8974d5bf6d0262`
 
 SHA-256: `ad1818f7a69a5d6ecb92adbd1b87942889e38b7533a2072721209ed422cd87bc`
 
-来源：[`packages/subagent/subagent/src/descriptor.ts:77`](../packages/subagent/subagent/src/descriptor.ts)
+来源：[`packages/subagent/subagent/src/descriptor.ts:80`](../packages/subagent/subagent/src/descriptor.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -4657,7 +4657,7 @@ SHA-256: `8e8e91646a5cae3fc78f7532a0013ff2088ae47077642c2edd507a508209b8af`
 
 SHA-256: `5f758f3de5f00c18968a7c6d347083aac5c9ae13f6a79c78f6611b23c4973564`
 
-来源：[`packages/subagent/subagent/src/descriptor.ts:63`](../packages/subagent/subagent/src/descriptor.ts)
+来源：[`packages/subagent/subagent/src/descriptor.ts:66`](../packages/subagent/subagent/src/descriptor.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -5158,7 +5158,7 @@ SHA-256: `058fc9a6b4fbd5d43437c3a64170002070dfc98e18d87de294b564ae446ca8ae`
 
 SHA-256: `56ff4a45215558ddf2705bc87d4a95ecd221b936a161d5f6b48a3570c678842f`
 
-来源：[`packages/subagent/subagent/src/descriptor.ts:96`](../packages/subagent/subagent/src/descriptor.ts)
+来源：[`packages/subagent/subagent/src/descriptor.ts:99`](../packages/subagent/subagent/src/descriptor.ts)
 
 以下类型之一：
 
@@ -5175,7 +5175,7 @@ SHA-256: `56ff4a45215558ddf2705bc87d4a95ecd221b936a161d5f6b48a3570c678842f`
 
 SHA-256: `1009b48b192cd9f101ad8e7ea932596f17992d219bb748d84ac61a2a90adf5b3`
 
-来源：[`packages/subagent/subagent/src/types.ts:151`](../packages/subagent/subagent/src/types.ts)
+来源：[`packages/subagent/subagent/src/types.ts:159`](../packages/subagent/subagent/src/types.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|

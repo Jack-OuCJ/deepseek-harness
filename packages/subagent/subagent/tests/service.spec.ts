@@ -575,7 +575,7 @@ describe('subagent descriptors', () => {
     expect(snapshotSubagentDescriptor({
       mode: 'continuable', provider: 'spawn', label: 'child',
     })).toEqual({ version: SUBAGENT_DESCRIPTOR_VERSION, mode: 'continuable', provider: 'spawn', label: 'child' })
-    expect(foldSubagentDescriptor([event({ version: 5, provider: 'spawn' })]))
+    expect(foldSubagentDescriptor([event({ version: 999, provider: 'spawn' })]))
       .toBeUndefined()
   })
 
@@ -587,6 +587,16 @@ describe('subagent descriptors', () => {
     role.instructions = 'Changed after admission.'
     expect(snapshotted).toEqual({ ...base, version: 4, role: { instructions: 'Review {{literal}}.', permission: 'read-only' } })
     expect(foldSubagentDescriptor([event(snapshotted), event(snapshotSubagentDescriptor(base))])).toEqual(snapshotted)
+  })
+
+  it('uses v5 for a bound directory with or without a role', () => {
+    const role = { instructions: 'Inspect the selected project.', permission: 'read-only' as const }
+    for (const identity of [base, { ...base, role }]) {
+      const descriptor = snapshotSubagentDescriptor(identity, true)
+      expect(descriptor).toEqual({ ...identity, version: 5 })
+      expect(foldSubagentDescriptor([event(descriptor)])).toEqual(descriptor)
+      expect(() => foldSubagentDescriptor([event({ ...descriptor, mode: 'one-shot' })])).toThrow('bound directory must be continuable')
+    }
   })
 
   it.each([
@@ -621,7 +631,7 @@ describe('subagent descriptors', () => {
     expect(foldSubagentDescriptor([event(current), event(historical)])).toEqual(current)
     expect(foldSubagentDescriptor([event({ ...historical, toolFilter: { deny: ['bash'] } })]))
       .toMatchObject({ toolFilter: { deny: ['bash'] } })
-    expect(foldSubagentDescriptor([event({ ...current, version: 5 }), event(historical)]))
+    expect(foldSubagentDescriptor([event({ ...current, version: 999 }), event(historical)]))
       .toBeUndefined()
   })
 

@@ -258,6 +258,13 @@ export function apply(ctx: Context, config: Config): void {
           required: true,
           description: wording.promptDescription,
         },
+        ...subagentProvider.capabilities.cwd === true && subagentProvider.prepareContinuable !== undefined
+          && !subagentProvider.inheritsParentContext ? {
+            cwd: {
+              type: 'string' as const,
+              description: 'The child’s initial working directory. Use an existing directory, absolute or relative to the current working directory. Omit to inherit the current working directory. Without Full access, select the current directory or one inside it.',
+            },
+          } : {},
         ...presets.choices === undefined ? {} : {
           agent_preset: {
             type: 'string' as const,
@@ -318,6 +325,7 @@ export function apply(ctx: Context, config: Config): void {
             provider: config.provider,
             label: args.description,
             ...args.name === undefined ? {} : { name: args.name },
+            ...args.cwd === undefined ? {} : { modelCwd: args.cwd },
             prompt: [{ type: 'text', text: args.prompt }] as ContentBlock[],
             parent,
             ...preset === undefined ? {} : { agentPreset: preset },

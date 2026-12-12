@@ -8,7 +8,9 @@ The unified activation API manages local conversations and external executions. 
 
 Every backend uses startActivation. Capability flags validate request options; prepareContinuable selects local Agent creation, while start selects one external execution. The model-facing tool uses parent delivery. Workflow and code mode consumers can await caller results without injecting another parent message. Historical children with unavailable descriptors remain discoverable as `mode: 'unknown'` without granting continuation capabilities; the [package README](../../packages/subagent/subagent/README.md) defines catalog persistence.
 
-Optional Host-chosen `cwd` selects the child's initial directory; a relative path resolves against the parent's current directory. Omitting it captures that directory at admission. The model-facing delegation tools pass no directory. Local child Sessions retain the parent's original project, and cold resume retains their logged directory state.
+Trusted Host `cwd` selects the child's initial directory without changing its original project. Relative paths resolve against the parent's current directory. With neither `cwd` nor `modelCwd`, the child starts in the directory the parent had at admission.
+
+For fresh local spawn, the tool's `cwd` becomes `modelCwd` and selects the child's original project. The target must resolve to an existing directory. The [directory selection rules](../../packages/subagent/subagent/README.md#use-this-package) define which paths the parent may choose.
 
 ```ts type-equiv
 /** Current concurrency capacity of one subagent tree; observing it reserves no slots. */
@@ -24,8 +26,8 @@ interface SubagentCapacity {
 /**
  * Start-time options supported by a registered backend. The manager checks
  * every requested option before preparing a local child or starting an external
- * execution. depthLimit controls maxDepth; the remaining flag names match
- * SubagentStartRequest fields.
+ * execution. `depthLimit` controls `maxDepth`; `cwd` controls `modelCwd` on
+ * {@link SubagentActivationSpec}.
  */
 interface SubagentCapabilities {
   readonly agentOptions: boolean
@@ -33,6 +35,8 @@ interface SubagentCapabilities {
   readonly agentPreset: boolean
   readonly outputSchema: boolean
   readonly depthLimit: boolean
+  /** Fresh local children may start in a model-selected directory without inheriting parent history. */
+  readonly cwd?: true
   /** Fresh local children may receive a trusted role overlay; no parent history is accepted. */
   readonly role?: true
 }
@@ -53,6 +57,12 @@ interface SubagentActivationSpec extends Omit<SubagentStartRequest, 'label' | 's
   readonly name?: string
   /** Optional reserved identity for a local child; external backends allocate their own ids. */
   readonly childId?: SessionId
+  /**
+   * Directory requested by the model for a fresh local child. Unlike trusted Host `cwd`, this
+   * selects the child's original project and is confined to the parent's active directory unless
+   * the parent has Full access. Mutually exclusive with `cwd`; omit to use ordinary startup.
+   */
+  readonly modelCwd?: string
   /** Cancellation before publication; callers own later cancellation through dispose. */
   readonly signal: AbortSignal
   /** Parent delivery notifies the model; caller delivery only returns the result. Local children always enter the parent catalog. */
@@ -88,7 +98,7 @@ interface SubagentActivation {
  * shares these task options and defines its own label and cancellation policy.
  */
 interface SubagentStartRequest {
-  /** Initial child directory; relative paths resolve against the parent's current directory. Omitted inherits that directory at start. */
+  /** Trusted Host selection; relative paths resolve against the parent's current directory. Omission inherits that directory at start. */
   readonly cwd?: string
   /**
    * Independent preset id; omission joins the parent's current generation.
@@ -152,6 +162,10 @@ interface ResolvedSubagentStartRequest extends SubagentStartRequest {
 Spawn alone supports an independent `agentPreset`; omission and fork inherit the parent's active composition. The [child preset rules](../../packages/subagent/subagent/README.md#restoring-child-composition) define explicit selection, event ordering, and historical restoration.
 
 Local child models use the Agent's `modelSelection` projection. Creation records a complete initial choice after inherited history and before publication; later model changes never rewrite the descriptor. The descriptor records identity and any [role resolved at dispatch](../../packages/subagent/subagent/README.md#restoring-child-composition); historical composition fields remain readable. See the [child model rules](../../packages/subagent/subagent/README.md#child-model-choices).
+
+A `modelCwd` selection pins the local child's `workspace-write` root. In-process children that omit both directory options inherit an existing pin, including forked children. Changing the active working directory does not move the pinned root.
+
+The manager writes `subagent/descriptor` version 5 for each pinned child. On cold resume it reads the root from the child's Session header. It rejects activation if the root or active working directory is missing or resolves elsewhere.
 
 A local child has a durable Session and at most one live activation. The manager reserves identity and capacity, prepares the child through its backend, and owns input admission, cold resume, and child-first disposal. The activation result settles after resource release and completion notification. Disposal reports cleanup failure separately without replacing a captured result. Structured capture closes input for that activation; a later cold resume does not inherit the output schema.
 

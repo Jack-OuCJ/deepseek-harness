@@ -52,7 +52,7 @@ async function scratch(): Promise<{ base: string; repo: string }> {
   return { base, repo }
 }
 
-async function mounted(base: string, defaultDirectory?: string) {
+async function mounted(base: string, defaultDirectory?: string, additionalWritableRoots: string[] = []) {
   const ctx = new Context()
   cleanups.push(() => ctx.fiber.dispose())
   await ctx.plugin(SessionStore)
@@ -60,7 +60,7 @@ async function mounted(base: string, defaultDirectory?: string) {
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(LocalFileSystem, { cwd: base })
   await ctx.plugin(WorkingDirectoryService, defaultDirectory === undefined ? {} : { defaultDirectory })
-  await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: base })
+  await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: base, additionalWritableRoots })
   return { ctx }
 }
 
@@ -101,6 +101,32 @@ describe('workspace root as the write boundary', () => {
 
     await ctx.workingDirectory.set(agent, repo)
     expect(ctx.sandboxPolicy.resolve({ session })).toEqual({ mode: 'workspace-write', workspaceRoot: repo, sessionId: session.id })
+  })
+
+  it('keeps the authorized root and deployment extras without inheriting live Session grants', async () => {
+    const { base, repo } = await scratch()
+    const deployed = join(base, 'deployed')
+    const moved = join(base, 'moved')
+    await mkdir(moved)
+    const { ctx } = await mounted(base, undefined, [deployed])
+    const session = ctx.sessions.create(brandString<SessionId>('pinned'), { meta: { cwd: repo } })
+    const other = ctx.sessions.create(brandString<SessionId>('unpinned'), { meta: { cwd: repo } })
+    ctx.sandboxPolicy.registerWritableRoot(session, join(base, 'before-pin'))
+    expect(() => { ctx.sandboxPolicy.pinWorkspaceRoot(session, 'relative') }).toThrow('expected an authorized absolute path')
+    ctx.sandboxPolicy.pinWorkspaceRoot(session, repo)
+    ctx.sandboxPolicy.pinWorkspaceRoot(session, repo)
+    expect(() => { ctx.sandboxPolicy.pinWorkspaceRoot(session, moved) }).toThrow('already pinned')
+    ctx.sandboxPolicy.registerWritableRoot(session, join(base, 'after-pin'))
+    ctx.sandboxPolicy.registerWritableRoot(other, moved)
+    await ctx.workingDirectory.set(agentFor(ctx, session), moved)
+    expect(ctx.workingDirectory.get(session)).toBe(moved)
+    expect(ctx.sandboxPolicy.resolve({ session })).toEqual({
+      mode: 'workspace-write', workspaceRoot: repo, pinnedWorkspaceRoot: repo,
+      additionalWritableRoots: [deployed], sessionId: session.id,
+    })
+    expect(ctx.sandboxPolicy.resolve({ session: other })).toEqual({
+      mode: 'workspace-write', workspaceRoot: repo, additionalWritableRoots: [deployed, moved], sessionId: other.id,
+    })
   })
 
   it('bounds a Session without a recorded directory by the directory service\'s default directory', async () => {

@@ -1086,8 +1086,8 @@
   en: 2c5b78bb5b9e8453
   zh: 2d787d9a1b69821a
 /session-persistence-event-catalog/resolved-persistence-types/continuablesubagentdescriptordata:
-  en: c6f7badaf6afe640
-  zh: 18ff4638e254096a
+  en: 10d1ab0d00664819
+  zh: b601443e153a6146
 /session-persistence-event-catalog/resolved-persistence-types/deepseeksearchllmrequest:
   en: 7f4af1565a4a4e11
   zh: 61263643277b1938
@@ -1236,8 +1236,8 @@
   en: c1eb536fc54d2f9a
   zh: 50f6b4ce47c8482a
 /session-persistence-event-catalog/resolved-persistence-types/oneshotsubagentdescriptordata:
-  en: 73cc1a087346d716
-  zh: 60d3519253b4785b
+  en: 803d1b7a7847568f
+  zh: 0cf65b9d259ef0f0
 /session-persistence-event-catalog/resolved-persistence-types/optionalsessionseq:
   en: de52bf6cdd66ad70
   zh: 62ffb390b6a988e3
@@ -1317,11 +1317,11 @@
   en: 370a12229973a5d1
   zh: 57998567cfccc209
 /session-persistence-event-catalog/resolved-persistence-types/subagentdescriptordata:
-  en: 667de78df7dbe565
-  zh: 4ec6b6f1680fd8e4
+  en: 504bc242a4fc130a
+  zh: b3dad5985495f4d4
 /session-persistence-event-catalog/resolved-persistence-types/subagentroleoverlay:
-  en: 1c55ebcb3418c02e
-  zh: 388f3f3c694d6381
+  en: f8f68ac2a5d659ac
+  zh: b6af7c5e13a342ca
 /session-persistence-event-catalog/resolved-persistence-types/subagentsettledmessagesource:
   en: e6d9113dc09f4098
   zh: 3426e4f2f3cc5612

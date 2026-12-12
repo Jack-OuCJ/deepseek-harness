@@ -3584,7 +3584,7 @@ Array of [`ContextSnapshotSection`](#persistence-type-sha256-86e1e384495ee09ac2d
 
 SHA-256: `ad1818f7a69a5d6ecb92adbd1b87942889e38b7533a2072721209ed422cd87bc`
 
-Sources: [`packages/subagent/subagent/src/descriptor.ts:77`](../packages/subagent/subagent/src/descriptor.ts)
+Sources: [`packages/subagent/subagent/src/descriptor.ts:80`](../packages/subagent/subagent/src/descriptor.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -4655,7 +4655,7 @@ Sources: [`packages/schedule/schedule/src/types.ts:213`](../packages/schedule/sc
 
 SHA-256: `5f758f3de5f00c18968a7c6d347083aac5c9ae13f6a79c78f6611b23c4973564`
 
-Sources: [`packages/subagent/subagent/src/descriptor.ts:63`](../packages/subagent/subagent/src/descriptor.ts)
+Sources: [`packages/subagent/subagent/src/descriptor.ts:66`](../packages/subagent/subagent/src/descriptor.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -5156,7 +5156,7 @@ One of:
 
 SHA-256: `56ff4a45215558ddf2705bc87d4a95ecd221b936a161d5f6b48a3570c678842f`
 
-Sources: [`packages/subagent/subagent/src/descriptor.ts:96`](../packages/subagent/subagent/src/descriptor.ts)
+Sources: [`packages/subagent/subagent/src/descriptor.ts:99`](../packages/subagent/subagent/src/descriptor.ts)
 
 One of:
 
@@ -5173,7 +5173,7 @@ One of:
 
 SHA-256: `1009b48b192cd9f101ad8e7ea932596f17992d219bb748d84ac61a2a90adf5b3`
 
-Sources: [`packages/subagent/subagent/src/types.ts:151`](../packages/subagent/subagent/src/types.ts)
+Sources: [`packages/subagent/subagent/src/types.ts:159`](../packages/subagent/subagent/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|

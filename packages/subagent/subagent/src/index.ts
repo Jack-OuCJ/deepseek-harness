@@ -284,6 +284,7 @@ export class SubagentRuntime extends TypertRemoteService {
    * @returns identities, execution result, and exact-activation disposal. A reserved
    * childId requires a local backend and guarantees an accepted messageId.
    * @throws PROVIDER_CHANGED if the selected provider is removed or replaced before dispatch.
+   * @throws INVALID_CWD or CWD_OUTSIDE_WORKSPACE if a model-selected directory cannot be used.
    */
   async startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation> {
     const provider = this.expectProvider(spec.provider)
@@ -292,6 +293,15 @@ export class SubagentRuntime extends TypertRemoteService {
     }
     assertSubagentMaxDepth(spec.maxDepth)
     this.assertCapabilities(provider, spec)
+    if (spec.modelCwd !== undefined) {
+      if (provider.capabilities.cwd !== true || provider.prepareContinuable === undefined || provider.inheritsParentContext) {
+        throw new SubagentError(
+          `subagent provider "${provider.name}" does not support directory selection for a fresh local child`,
+          'UNSUPPORTED_CAPABILITY',
+        )
+      }
+      if (spec.cwd !== undefined) throw new SubagentError('use either the Host or the model directory, not both', 'INVALID_CWD')
+    }
     const manager = this.requireManager()
     if (this.ctx.get('agents')?.get(spec.parent.id) !== spec.parent) {
       throw new SubagentError('subagent creation requires the exact live parent agent', 'UNAUTHORIZED')

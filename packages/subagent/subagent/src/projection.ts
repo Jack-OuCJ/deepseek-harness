@@ -178,6 +178,6 @@ export const subagentIdentityProjectionDefinition = {
     return identity === undefined ? {} : { identity }
   },
   wire: { viewSchema: identitySchema, view: state => state.identity ?? null },
-  // Readers that do not support role descriptors can checkpoint them as absent.
-  stateVersion: 3,
+  // Older readers can checkpoint bound-directory descriptors as absent.
+  stateVersion: 4,
 } satisfies ProjectionDefinition<'subagent', IdentityState>

@@ -47,6 +47,12 @@ export interface SubagentActivationSpec extends Omit<SubagentStartRequest, 'labe
   readonly name?: string
   /** Optional reserved identity for a local child; external backends allocate their own ids. */
   readonly childId?: SessionId
+  /**
+   * Directory requested by the model for a fresh local child. Unlike trusted Host `cwd`, this
+   * selects the child's original project and is confined to the parent's active directory unless
+   * the parent has Full access. Mutually exclusive with `cwd`; omit to use ordinary startup.
+   */
+  readonly modelCwd?: string
   /** Cancellation before publication; callers own later cancellation through dispose. */
   readonly signal: AbortSignal
   /** Parent delivery notifies the model; caller delivery only returns the result. Local children always enter the parent catalog. */
@@ -134,8 +140,8 @@ export interface SubagentRunEndInfo extends SubagentRunInfo {
 /**
  * Start-time options supported by a registered backend. The manager checks
  * every requested option before preparing a local child or starting an external
- * execution. depthLimit controls maxDepth; the remaining flag names match
- * SubagentStartRequest fields.
+ * execution. `depthLimit` controls `maxDepth`; `cwd` controls `modelCwd` on
+ * {@link SubagentActivationSpec}.
  */
 export interface SubagentCapabilities {
   readonly agentOptions: boolean
@@ -143,6 +149,8 @@ export interface SubagentCapabilities {
   readonly agentPreset: boolean
   readonly outputSchema: boolean
   readonly depthLimit: boolean
+  /** Fresh local children may start in a model-selected directory without inheriting parent history. */
+  readonly cwd?: true
   /** Fresh local children may receive a trusted role overlay; no parent history is accepted. */
   readonly role?: true
 }
@@ -160,7 +168,7 @@ export interface SubagentRoleOverlay {
  * shares these task options and defines its own label and cancellation policy.
  */
 export interface SubagentStartRequest {
-  /** Initial child directory; relative paths resolve against the parent's current directory. Omitted inherits that directory at start. */
+  /** Trusted Host selection; relative paths resolve against the parent's current directory. Omission inherits that directory at start. */
   readonly cwd?: string
   /**
    * Independent preset id; omission joins the parent's current generation.

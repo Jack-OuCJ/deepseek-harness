@@ -25,7 +25,9 @@ Use this package to give an agent a named tool that delegates work to a configur
 <a id="use-this-package"></a>
 ## Use this package
 
-The child starts in the caller's workspace directory; the tool takes no directory argument. Existing children retain their own directories when the caller's directory changes.
+The `subagent` tool backed by in-process spawn accepts an optional `cwd`. Use an existing absolute directory or a path relative to the caller's current directory. Without Full access, the caller can select only its current directory or a descendant; symbolic links are checked at their resolved targets. Fork and external tools do not accept `cwd`.
+
+Omitting `cwd` starts the child in the caller's current directory. Existing children retain their own directories when the caller changes directory. See [directory selection](../subagent/README.md#use-this-package) for startup failures and persistence.
 
 Mount one instance per delegation target, each with a distinct `toolName`. The tool exists exactly while its provider does, so sibling load order and provider reloads never strand it.
 
@@ -154,7 +156,7 @@ The generated default [`subagent` schema](../../../docs/tool-catalog.md#deepseek
 
 #### Token effect
 
-Fixed schema cost per parent request, including the optional `name` field; `modelSelection` adds three optional route fields, while preset selection adds one enum parameter and default guidance. Each tool instance adds one schema; the delegation tools share one short system-prompt section.
+Fixed schema cost per parent request, including optional `name` and a `cwd` field for spawn. `modelSelection` adds three optional route fields; preset selection adds one enum parameter and default guidance. Each tool instance adds one schema; the delegation tools share a system-prompt section.
 
 #### KV Cache effect
 

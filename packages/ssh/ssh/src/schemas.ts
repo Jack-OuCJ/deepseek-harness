@@ -25,6 +25,7 @@ export const pathInfoSchema = infoSchema.extend({ type: z.enum(['file', 'directo
 export const policySchema = z.object({
   mode: z.enum(['read-only', 'workspace-write', 'danger-full-access']),
   workspaceRoot: remotePath,
+  pinnedWorkspaceRoot: remotePath.optional(),
   additionalWritableRoots: z.array(remotePath).optional(),
   sessionId: z.string().optional(),
 }).strict()
