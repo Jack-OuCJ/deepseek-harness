@@ -1021,6 +1021,55 @@ describe('LlmRuntime', () => {
     expect(second.lastOptions).toBeUndefined()
   })
 
+  it('omits speed from the model catalog and dispatched requests when only Standard is declared', async ({ onTestFinished }) => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await ctx.plugin(LlmRuntime)
+    const route = { provider: 'route', model: 'model' }
+    const info = { provider: route.provider, id: route.model, name: 'Standard-only model', speeds: ['standard'] } as const
+    const adapter = new class extends RecordingAdapter {
+      override listModels(): Promise<readonly LlmModelInfo[]> {
+        return Promise.resolve([info])
+      }
+
+      override resolveModel(): Promise<LlmResolvedModelInfo> {
+        return Promise.resolve(info)
+      }
+    }(SCRIPT)
+    ctx.effect(() => ctx.llm.registerAdapter([route.provider], adapter))
+
+    const prepared = await ctx.llm.prepareCall({ ...route, speed: 'ultrafast' })
+    await collect(prepared.stream({ ...prepared.config, messages: [] }))
+    expect(adapter.lastOptions).toBeDefined()
+    expect(adapter.lastOptions).not.toHaveProperty('speed')
+    expect(await ctx.llm.listModels(route.provider)).toEqual([
+      { provider: route.provider, id: route.model, name: 'Standard-only model' },
+    ])
+  })
+
+  it('records the effective speed after middleware routing without changing a saved preference', async ({ onTestFinished }) => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await ctx.plugin(LlmRuntime)
+    const adapter = new class extends RecordingAdapter {
+      override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+        return Promise.resolve<LlmResolvedModelInfo>({ provider, id: model, name: model, speeds: ['standard', 'fast'] })
+      }
+    }(SCRIPT)
+    ctx.effect(() => ctx.llm.registerAdapter(['routed'], adapter))
+    ctx.on('llm/stream', (options, next) => {
+      options.provider = 'routed'
+      return next()
+    })
+    const request: GenerateOptions = { provider: 'initial', model: 'model', speed: 'ultrafast', messages: [] }
+    const stream = ctx.llm.streamWithDispatch(request)
+    expect(stream.dispatched).toBeUndefined()
+    await collect(stream.chunks)
+    expect(stream.dispatched).toEqual({ provider: 'routed', model: 'model', speed: 'standard' })
+    expect(adapter.lastOptions?.speed).toBe('standard')
+    expect(request.speed).toBe('ultrafast')
+  })
+
   it('prepares a one-shot registration-bound call and rejects config drift', async () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)

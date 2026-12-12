@@ -365,6 +365,9 @@ export interface LlmModelBadge {
   tone: LlmModelBadgeTone
 }
 
+/** Conversation speed tier supported by an exact model route. */
+export type ModelSpeed = 'standard' | 'fast' | 'ultrafast'
+
 /** One adapter-discovered model; catalog membership is advisory, not request validation. */
 export interface LlmModelInfo {
   /** Provider route that owns this model entry. */
@@ -377,6 +380,8 @@ export interface LlmModelInfo {
   description?: string
   /** Accepted request modalities; absent means unknown, while an explicit omission is negative capability. */
   inputModalities?: readonly ModelModality[]
+  /** Selectable speed tiers, including Standard, in display order. Absent on routes without accelerated speeds. */
+  speeds?: readonly ModelSpeed[]
   /**
    * Selector label advertised by catalog discovery; exact-route resolution
    * omits it, and no model request or Session event carries it.
@@ -567,6 +572,8 @@ export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {
   model: string
   /** Adapter-owned reasoning effort selected for this exact model. */
   reasoningEffort?: ReasoningEffortId
+  /** Speed preference for an unprepared call, or effective tier for a prepared call. */
+  speed?: ModelSpeed
   /**
    * Ordered conversation messages, exactly as the provider sees them. A
    * loop-built request passes the derived history (dsh-agent-loop), whose

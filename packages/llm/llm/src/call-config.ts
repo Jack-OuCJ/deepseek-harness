@@ -1,19 +1,21 @@
 /**
  * Conversation call configuration and freeze utilities. Provider routing,
- * model, reasoning effort, and sampling values are request-header state that
+ * model, reasoning effort, speed, and sampling values are request-header state that
  * can affect cache reuse; request waterfalls replace them and the loop logs
  * changed snapshots instead of allowing silent per-call drift.
  * @module dsh-llm/call-config
  */
 
-import type { GenerateOptions, LlmResolvedModelInfo, ReasoningEffortId } from './types.ts'
+import type { GenerateOptions, LlmResolvedModelInfo, ModelSpeed, ReasoningEffortId } from './types.ts'
 
 /** Process-local identities of request objects assembled by dsh-agent-loop. */
 const AGENT_LOOP_REQUESTS = new WeakSet<GenerateOptions>()
 
-/** Concrete generation settings; omitted controls use the selected route's defaults. */
+/** Generation settings for the selected route. */
 export interface LlmCallControls {
   reasoningEffort?: ReasoningEffortId
+  /** Saved preference before preparation. Omission selects Standard on accelerated routes; other routes omit the field. */
+  speed?: ModelSpeed
   temperature?: number
   maxTokens?: number
   stop?: string[]
@@ -22,7 +24,7 @@ export interface LlmCallControls {
 // TODO(call-config-shape): Revisit which fields are epoch-level for cache reuse
 // and where provider-specific request options belong.
 /**
- * Provider, model, reasoning effort, and sampling scalars of one conversation's
+ * Provider, model, reasoning effort, speed, and sampling scalars of one conversation's
  * requests. Every field maps 1:1 onto the same-named `GenerateOptions` field;
  * the loop builds requests from the logged header rather than accepting these
  * per call.
@@ -68,6 +70,7 @@ export function callConfigEquals(a: LlmCallConfig, b: LlmCallConfig): boolean {
     a.provider !== b.provider
     || a.model !== b.model
     || a.reasoningEffort !== b.reasoningEffort
+    || a.speed !== b.speed
     || a.temperature !== b.temperature
     || a.maxTokens !== b.maxTokens
   ) return false

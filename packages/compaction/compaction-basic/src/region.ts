@@ -491,9 +491,16 @@ function commitCompactionBody(
     usage,
     checkpointMessage,
   } = summarized
-  const callRecord = summarized.llmStreamCall === true
-    ? { rawOutput: summarized.rawOutput, llmStreamCall: true as const }
-    : summarized.rawOutput === undefined ? {} : { rawOutput: summarized.rawOutput }
+  const callRecord = (() => {
+    if (summarized.llmStreamCall !== true) {
+      return summarized.rawOutput === undefined ? {} : { rawOutput: summarized.rawOutput }
+    }
+    return {
+      rawOutput: summarized.rawOutput,
+      llmStreamCall: true as const,
+      ...summarized.speed === undefined ? {} : { speed: summarized.speed },
+    }
+  })()
   const summaryEvent = session.append('compaction/summary', {
     compactionId: startEvent.data.compactionId,
     ...startEvent.data.sourceCommandId === undefined

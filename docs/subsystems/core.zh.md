@@ -224,8 +224,8 @@ interface AgentOptions {
 /** Agent-owned access to the model choice for future steps. */
 interface Model {
   /**
-   * Resolve the choice for the next step to begin preparation. Recorded choices
-   * take precedence over the last request and then the Agent's live options.
+   * Resolve the choice for the next step, including the saved speed preference.
+   * Recorded choices take precedence over the last request and the Agent's live options.
    * This read neither starts a step nor changes an already-prepared step.
    * @returns a detached choice, or undefined when no source names both provider and model.
    */
@@ -234,18 +234,18 @@ interface Model {
   /**
    * Replace the next step's complete selection. Omitted effort follows adapter
    * defaults without inheriting a previous effort or resolving defaults here.
+   * Omitting speed preserves the Session preference.
    * An equal recorded choice is a no-op; an options-only fallback is
    * always recorded. Callers own model availability and capability validation.
    * The append uses the Session's existing persistence and failure guarantees.
-   * @param selection - complete provider, model, and optional explicit effort.
+   * @param selection - complete provider, model, optional effort, and an optional speed change.
    */
   select(selection: Readonly<ModelSelection>): void
-
 }
 ```
 
 ```ts type-equiv
-/** Complete provider, model, and optional reasoning effort chosen for one Session's model steps. */
+/** Provider, model, optional reasoning effort, and saved speed for one Session. */
 interface ModelSelection {
   /** Registered provider route. */
   provider: string
@@ -253,6 +253,8 @@ interface ModelSelection {
   model: string
   /** Adapter-owned reasoning effort, or provider/default behavior when absent. */
   reasoningEffort?: ReasoningEffortId
+  /** Saved Session speed preference. Omitting it in a selection preserves the saved speed. */
+  speed?: ModelSpeed
 }
 ```
 
@@ -267,6 +269,8 @@ interface ModelSelectionProjectionState {
   readonly lastUsed: ModelSelection | null
   /** Later recorded selection not yet used by a matching model request. */
   readonly pending: ModelSelection | null
+  /** Saved speed preference independent of the model and the effective request speed. */
+  readonly speed?: ModelSpeed
 }
 ```
 
@@ -277,6 +281,8 @@ interface ModelSelectionProjection {
   readonly lastUsed: ModelSelection | null
   /** Selection the next model step uses; null while the Agent's initial options supply the route. */
   readonly next: ModelSelection | null
+  /** Saved preference, including a tier the current model cannot use. */
+  readonly speed?: ModelSpeed
 }
 ```
 

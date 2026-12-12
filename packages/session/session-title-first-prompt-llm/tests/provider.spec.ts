@@ -1,9 +1,9 @@
-import AgentRegistry from '@deepseek-ai/dsh-agent'
+import AgentRegistry, { AgentModel, modelSelectionProjectionDefinition, type Agent } from '@deepseek-ai/dsh-agent'
 import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import LlmRuntime, { createUserMessage, LlmAdapter, type ReasoningEffortId, type ToolCallId } from '@deepseek-ai/dsh-llm'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { GenerateOptions, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, LlmResolvedModelInfo, ModelSpeed, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { type SessionId } from '@deepseek-ai/dsh-session'
 import type { Session as SessionInterface } from '@deepseek-ai/dsh-session'
 import { createLiveSession, createUnpublishedSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
@@ -19,6 +19,7 @@ class RecordingAdapter extends LlmAdapter {
   constructor(
     private readonly script: readonly StreamChunk[] = FIRST_TITLE_SCRIPT,
     private readonly reasoningEfforts?: readonly string[],
+    private readonly speeds?: readonly ModelSpeed[],
   ) {
     super()
   }
@@ -30,6 +31,7 @@ class RecordingAdapter extends LlmAdapter {
       provider,
       id: model,
       name: model,
+      ...this.speeds === undefined ? {} : { speeds: this.speeds },
       ...efforts === undefined || floor === undefined
         ? {}
         : { reasoning: { efforts: efforts.map(id => ({ id: brandString<ReasoningEffortId>(id), name: id })) } },
@@ -75,6 +77,7 @@ interface Harness {
 async function harness(
   script: readonly StreamChunk[] = FIRST_TITLE_SCRIPT,
   reasoningEfforts?: readonly string[],
+  speeds?: readonly ModelSpeed[],
 ): Promise<Harness> {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
@@ -84,7 +87,7 @@ async function harness(
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(SessionTitleService, TITLE_CONFIG)
-  const adapter = new RecordingAdapter(script, reasoningEfforts)
+  const adapter = new RecordingAdapter(script, reasoningEfforts, speeds)
   ctx.llm.registerAdapter(['title-route'], adapter)
   await ctx.plugin(providerPlugin, LLM_CONFIG)
   return { ctx, adapter }
@@ -108,6 +111,38 @@ function textOf(options: GenerateOptions | undefined): string {
 }
 
 describe('first-prompt LLM title provider', () => {
+  it.each<{ speeds?: readonly ModelSpeed[]; effective?: ModelSpeed }>([
+    { speeds: ['standard', 'fast', 'ultrafast'], effective: 'ultrafast' },
+    { speeds: ['standard', 'fast'], effective: 'standard' },
+    {},
+  ])('resolves the saved speed for the automatic title model with capabilities $speeds', async ({ speeds, effective }) => {
+    const { ctx, adapter } = await harness(FIRST_TITLE_SCRIPT, ['low', 'high'], speeds)
+    const session = await createLiveSession(ctx, { id: brandString<SessionId>('first-title-speed') })
+    const selection = await ctx.sessionProjections.register(modelSelectionProjectionDefinition)
+    const route = { provider: 'main', model: 'main-model', reasoningEffort: brandString<ReasoningEffortId>('high') }
+    const model = new AgentModel(() => selection.stateOf(session), session, route)
+    const agent: Pick<Agent, 'id' | 'session' | 'model'> = { id: session.id, session, model }
+    onTestFinished(ctx.agents.enter(agent as Agent))
+    model.select({ ...route, speed: 'ultrafast' })
+    session.append('turn/start', { turn: 1 })
+    appendHumanPrompt(session, 'title this conversation')
+    session.append('request/header', { header: { config: { ...route, speed: 'standard' } }, reason: 'initial' })
+    await settle()
+
+    expect(adapter.requests[0]).toMatchObject({
+      provider: 'title-route',
+      model: 'title-model',
+      reasoningEffort: 'low',
+    })
+    const recorded = session.snapshotEvents().findLast(event => event.type === 'session/title-llm-request')?.data
+    expect(recorded).toBeDefined()
+    for (const request of [adapter.requests[0], recorded]) {
+      if (effective === undefined) expect(request).not.toHaveProperty('speed')
+      else expect(request).toHaveProperty('speed', effective)
+    }
+    expect(model.current()?.speed).toBe('ultrafast')
+  })
+
   it('registers itself and always selects only the first eligible human message, including refresh', async () => {
     const { ctx, adapter } = await harness()
     const session = await createLiveSession(ctx, { id: brandString<SessionId>('first-plugin') })

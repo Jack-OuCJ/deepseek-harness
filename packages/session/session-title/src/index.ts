@@ -10,7 +10,7 @@ import type { ZodType } from 'zod'
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
 import { isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, ModelSpeed } from '@deepseek-ai/dsh-llm'
 import { assertNever, deepFreeze } from '@deepseek-ai/dsh-util-values'
 import type {
   Session,
@@ -100,6 +100,8 @@ export interface SessionTitleProviderRequest {
   readonly messages: readonly SessionTitleUserMessage[]
   /** Exact current logged main-request route, when one has been recorded. */
   readonly route?: SessionTitleModelIdentity
+  /** Owning conversation's saved speed for automatic generation, resolved against the title model. */
+  readonly speed?: ModelSpeed
   /**
    * Latest accepted title captured at invocation, including an accepted
    * fallback whose event may follow the last eligible message. Absent before
@@ -128,7 +130,7 @@ export interface SessionTitleProvider {
   readonly automatic: SessionTitleAutomaticMode
   /**
    * Produce one title revision.
-   * @param request - message snapshot, current title, current route, session, and cancellation.
+   * @param request - message snapshot, current title, route, optional speed preference, session, and cancellation.
    * @returns proposed title plus exact input seqs and the optional provider/model route used to generate it.
    */
   generate(request: SessionTitleProviderRequest): Promise<SessionTitleProviderResult>
@@ -515,7 +517,7 @@ export class SessionTitleService extends Service {
     }, state, signal)
     const config = session.requestHeader()?.config
     const route = config === undefined ? undefined : { provider: config.provider, model: config.model }
-    return this.startProvider(session, work, route)
+    return this.startProvider(session, work, 'refresh', route)
   }
 
   /**
@@ -627,7 +629,7 @@ export class SessionTitleService extends Service {
         || state.revision !== pending.revision) return
       const work = this.activate(pending, state)
       try {
-        await this.startProvider(session, work, route)
+        await this.startProvider(session, work, 'automatic', route)
       } catch (error: unknown) {
         if (work.signal.aborted || !this.serviceActive()) return
         this.ctx.logger.warn(`session "${session.id}": automatic title generation failed: ${String(error)}`)
@@ -639,9 +641,10 @@ export class SessionTitleService extends Service {
   private startProvider(
     session: Session,
     work: ActiveProviderWork,
+    trigger: 'automatic' | 'refresh',
     route?: SessionTitleModelIdentity,
   ): Promise<SessionTitleSnapshot | undefined> {
-    const run = Promise.resolve().then(() => this.runProvider(session, work, route))
+    const run = Promise.resolve().then(() => this.runProvider(session, work, trigger, route))
     return this.track(run, work.registration)
   }
 
@@ -649,6 +652,7 @@ export class SessionTitleService extends Service {
   private async runProvider(
     session: Session,
     work: ActiveProviderWork,
+    trigger: 'automatic' | 'refresh',
     route?: SessionTitleModelIdentity,
   ): Promise<SessionTitleSnapshot | undefined> {
     try {
@@ -661,10 +665,13 @@ export class SessionTitleService extends Service {
       const events = session.snapshotEvents()
       const messages = collectSessionTitleMessages(events, work.throughSeq)
       const currentTitle = foldSessionTitle(events)
+      const owner = trigger === 'automatic' ? this.ctx.agents.get(session.id) : undefined
+      const speed = owner?.session === session ? owner.model.current()?.speed : undefined
       const result = await work.registration.provider.generate({
         session,
         messages,
         ...route === undefined ? {} : { route },
+        ...speed === undefined ? {} : { speed },
         ...currentTitle === undefined ? {} : { currentTitle },
         signal: work.signal,
       })

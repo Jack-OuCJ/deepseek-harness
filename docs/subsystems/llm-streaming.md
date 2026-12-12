@@ -568,6 +568,8 @@ interface LlmModelInfo {
   description?: string
   /** Accepted request modalities; absent means unknown, while an explicit omission is negative capability. */
   inputModalities?: readonly ModelModality[]
+  /** Selectable speed tiers, including Standard, in display order. Absent on routes without accelerated speeds. */
+  speeds?: readonly ModelSpeed[]
   /**
    * Selector label advertised by catalog discovery; exact-route resolution
    * omits it, and no model request or Session event carries it.
@@ -672,6 +674,8 @@ interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {
   model: string
   /** Adapter-owned reasoning effort selected for this exact model. */
   reasoningEffort?: ReasoningEffortId
+  /** Speed preference for an unprepared call, or effective tier for a prepared call. */
+  speed?: ModelSpeed
   /**
    * Ordered conversation messages, exactly as the provider sees them. A
    * loop-built request passes the derived history (dsh-agent-loop), whose
@@ -817,9 +821,11 @@ Adapters own separators in provider requests. The DeepSeek and pi-ai adapters tr
 FIXME(call-config-shape): revisit which remaining fields are genuinely epoch-level for cache purposes (`model` and the model-owned reasoning effort are explicit; the sampling scalars sit here out of caution).
 
 ```ts type-equiv
-/** Concrete generation settings; omitted controls use the selected route's defaults. */
+/** Generation settings for the selected route. */
 interface LlmCallControls {
   reasoningEffort?: ReasoningEffortId
+  /** Saved preference before preparation. Omission selects Standard on accelerated routes; other routes omit the field. */
+  speed?: ModelSpeed
   temperature?: number
   maxTokens?: number
   stop?: string[]
@@ -828,7 +834,7 @@ interface LlmCallControls {
 
 ```ts type-equiv
 /**
- * Provider, model, reasoning effort, and sampling scalars of one conversation's
+ * Provider, model, reasoning effort, speed, and sampling scalars of one conversation's
  * requests. Every field maps 1:1 onto the same-named `GenerateOptions` field;
  * the loop builds requests from the logged header rather than accepting these
  * per call.
@@ -837,6 +843,11 @@ interface LlmCallConfig extends LlmCallControls {
   provider: string
   model: string
 }
+```
+
+```ts type-equiv
+/** Resolved route and speed captured at adapter dispatch for a one-shot stream. */
+type LlmDispatchedRoute = Readonly<Pick<LlmCallConfig, 'provider' | 'model' | 'speed'>>
 ```
 
 ```ts type-equiv
@@ -1193,12 +1204,13 @@ async resolveModelInfo( provider: string, model: string, signal?: AbortSignal, )
 /**
  * Validate a conversation call config against its exact model capability and
  * materialize adapter-configured defaults. Unsupported explicit efforts
- * reject before provider I/O; no clamping or aliasing is performed. This
- * standalone query does not bind a later dispatch; use {@link prepareCall}
+ * reject before provider I/O. Missing or unsupported speeds resolve to
+ * Standard on models with accelerated tiers and are omitted on other models.
+ * This standalone query does not bind a later dispatch; use {@link prepareCall}
  * when logging and streaming must share one adapter registration.
  * @param config - provider/model route and optional request controls.
  * @param signal - optional cancellation for adapter-owned capability lookup.
- * @returns a detached config only when a default must be materialized.
+ * @returns the original config when unchanged, otherwise a copy with resolved controls.
  */
 async resolveCallConfig(config: LlmCallConfig, signal?: AbortSignal): Promise<LlmCallConfig>
 
@@ -1228,6 +1240,15 @@ async prepareCall( config: LlmCallConfig, signal?: AbortSignal, configure?: Conf
  * @returns the chunk stream, possibly wrapped by `llm/stream` listeners.
  */
 stream(options: GenerateOptions): AsyncIterable<StreamChunk>
+
+/**
+ * Stream a one-shot request and expose the route and speed selected for its
+ * adapter. Middleware can route the call before dispatch or supply chunks
+ * itself. In the latter case the dispatch record stays absent.
+ * @param options - request with route and speed preference before middleware.
+ * @returns the chunk stream and its dispatch record, available after adapter dispatch.
+ */
+streamWithDispatch( options: GenerateOptions, ): { readonly chunks: AsyncIterable<StreamChunk>; readonly dispatched: LlmDispatchedRoute | undefined }
 ```
 
 Types: [FileAttachmentRef](attachment.md) · [ImageAttachmentRef](attachment.md) · [ImageRequestTarget](attachment.md)
