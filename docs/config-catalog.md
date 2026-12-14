@@ -3128,11 +3128,9 @@ export type PiAiModelOverride = Omit<PiAiModelProfile, 'id'>
  * per model (winning over the route, field by field).
  *
  * pi-ai decides each of these from the provider id and baseURL when no layer
- * sets it, and a private gateway's URL says nothing: for an endpoint it does
- * not recognize the detection answers as though it were OpenAI itself, which
- * is wrong for most OpenAI-compatible gateways. So every field here is one a
- * deployment must be able to state because nothing can infer it, while the
- * other fields pi-ai's catalog sets for a named vendor stay withheld.
+ * sets it. Its inferred defaults may differ from what a private gateway
+ * supports. Profiles can override the fields listed here; other vendor
+ * settings remain under the control of the installed catalog.
  *
  * A field belongs to the protocols whose upstream compat type declares it: a
  * model-level switch its protocol does not take fails resolution, and a
@@ -3317,7 +3315,7 @@ export type PiAiChatTemplateVar = Extract<ChatTemplateKwargValue, object>['$var'
 ## `@deepseek-ai/dsh-llm-replay`
 
 - `inject`: `llm`
-- `refs`: [`LlmModelBadge`](../packages/llm/llm/src/index.ts) · [`ModelModality`](../packages/llm/llm/src/index.ts) · [`RetryPolicyConfig`](../packages/llm/llm/src/index.ts) · [`SystemPromptUpdate`](../packages/llm/llm/src/index.ts) · [`ToolUpdate`](../packages/llm/llm/src/index.ts)
+- `refs`: [`LlmModelBadge`](../packages/llm/llm/src/index.ts) · [`ModelModality`](../packages/llm/llm/src/index.ts) · [`ModelSpeed`](../packages/llm/llm/src/index.ts) · [`RetryPolicyConfig`](../packages/llm/llm/src/index.ts) · [`SystemPromptUpdate`](../packages/llm/llm/src/index.ts) · [`ToolUpdate`](../packages/llm/llm/src/index.ts)
 - `source`: [`packages/test-support/llm-replay/src/index.ts`](../packages/test-support/llm-replay/src/index.ts)
 
 ```ts config-catalog
@@ -3384,6 +3382,8 @@ export interface ReplayModelConfig {
    * {@link reasoningEfforts} or call resolution rejects the route.
    */
   defaultReasoningEffort?: string
+  /** Optional speed tiers advertised by this replay route. */
+  speeds?: readonly ModelSpeed[]
   /** Optional in-history system prompt replacement for a keyless replay route. */
   systemPromptUpdate?: SystemPromptUpdate
   /** Optional mid-conversation tool declaration mode for a keyless replay route. */
