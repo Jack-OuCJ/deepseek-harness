@@ -30,4 +30,6 @@ description: 在 DeepSeek Harness 仓库验证功能改动时，用开发 Web �
    2. 运行 `pnpm run install:desktop:mac:local`。它不重新构建，只安装暂存包。必须同时看到退出码 `0` 和 `APP:` 才能继续。失败时保留旧版和暂存包，排除原因后可重试安装。
    3. 运行 `open "$HOME/Applications/DeepSeek Harness Local Dev.app"`，按路径打开新版。只在终端确认该路径的 App 已启动后报告成功；当前聊天可能断开，以独立终端的输出为准。
 
+**复用 macOS Computer Use Helper**：本地重打包时保留独立的官方签名 Helper。`desktop` 配置中，`dsh-local-cua-helper-config` 必须在 `@deepseek-ai/dsh-cua-bundle` 之后加载，`cua-macos.helperPath` 使用 `~/Library/Application Support/DeepSeek Harness/Local Helpers/current/DSH Computer Use.app/Contents/MacOS/dsh-cua-native` 展开后的绝对路径。升级 DSH 时，将 `current` 软链接指向匹配版本的 Helper 目录。
+
 启动选项见 [开发指南](../../../docs/development.zh.md#应用命令)；本地打包条件和异常见 [macOS 打包指南](../../../apps/desktop/packaging/README.zh.md#local-macos-dmg-without-release-signing)。
