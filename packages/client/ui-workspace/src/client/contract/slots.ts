@@ -338,6 +338,8 @@ export type WorkspaceBrowserInjected = {
   startSession: (workspaceId?: WorkspaceId, options?: StartSessionOptions) => void
   /** Open a real Session. */
   open: (sessionId: SessionId) => void
+  /** Start a hover delay and return the disposer for its timer and passive reference. */
+  preload: (sessionId: SessionId) => () => void
   /**
    * Search current visible conversation messages. The Host fixes the result
    * bound; `hasMore` means the query needs narrowing.

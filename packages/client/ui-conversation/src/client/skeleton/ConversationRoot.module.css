@@ -1,3 +1,7 @@
+.viewHost {
+  display: contents;
+}
+
 .root {
   position: relative; /* positioning context for slot-owned absolute chrome */
   display: flex;

@@ -132,6 +132,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
 declare module '@deepseek-ai/dsh-api-session-controller/client' {
   interface SessionReferenceSourceMap {
     workspaceOperation: unknown
+    /** One passive sidebar history window without conversation rendering. */
+    sessionPreload: unknown
     /** Recently viewed Sessions kept receiving history after leaving the main view. */
     recentViews: unknown
   }
@@ -401,6 +403,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     // the current Session Workspace before the recent-Workspace fallback.
     startSession: (workspaceId, options) => { uiWorkspace.startSession(workspaceId, options) },
     open: openSession,
+    preload: sessionId => uiWorkspace.preload(sessionId),
     searchSessions,
     searchResultLimit: sessions.searchResultLimit,
     requestSessionRename,

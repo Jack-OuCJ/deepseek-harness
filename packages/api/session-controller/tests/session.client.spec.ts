@@ -92,6 +92,25 @@ describe('Session open', () => {
     expect(mock.log.requests(PAGE)).toEqual([])
   })
 
+  it('reports a rejected activation call with its cause and keeps the passive window open', async ({ mock, start }) => {
+    mock.stream(FOLLOW, followScript(history([])))
+    const { ctx: { remote } } = await start()
+    const cause = new Error('no active Connection')
+    const session = new Session(SID, {
+      $stream: remote.$stream.bind(remote), commands: remote.commands, subagents: remote.subagents,
+      session: { ...remote.session, follow: remote.session.follow, activate: () => Promise.reject(cause) },
+    })
+    onTestFinished(() => session.dispose())
+    await session.open(false)
+    using log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await session.open()
+    await vi.waitFor(() => { expect(log).toHaveBeenCalledWith(
+      expect.stringMatching(/activation.*unknown.*check/i),
+      expect.objectContaining({ sessionId: SID, outcome: 'unknown', error: expect.objectContaining({ code: 'gateway/internal', cause }) }),
+    ) })
+    expect(session.getSnapshot().openState).toBe('open')
+  })
+
   it('lands an error result in openState=error with the Remote failure kept', async ({ mock, start }) => {
     const session = await sessionBench(mock, start, SID)
     mock.stream(FOLLOW, followScript(err(new RemoteError('session/not-found', 'gone', { sessionId: SID }))))

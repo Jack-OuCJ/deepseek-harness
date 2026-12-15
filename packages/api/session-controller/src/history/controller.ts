@@ -17,6 +17,9 @@ import type {
   SessionAddress, SessionProjectionBaseline, SessionProjectionValues, SessionProjectionsValue, SessionWaitOutput, SessionHistoryRecord,
 } from '../types.ts'
 
+type ObservationRequest =
+  | { readonly sessionId: SessionId; readonly projection: boolean }
+  | { readonly address: SessionAddress; readonly projection: boolean }
 
 /** Session snapshots do not share lifetime with passive subscriptions. */
 export class HistoryController {
@@ -37,15 +40,8 @@ export class HistoryController {
    */
   async events(request: SessionPageRequest, signal: AbortSignal): Promise<SessionEventsPage> {
     const spec = resolveHistoryRequest(request)
-    try {
-      return await this.usingObservation({ sessionId: addressId(request.address), projection: request.address.kind === 'subagent' }, signal, (observation) => {
-        validateObservationAddress(request.address, observation)
-        return history(observation, spec)
-      })
-    } catch (error: unknown) {
-      if (remoteErrorOf(error)?.code === 'session/not-found') rejectNotFound(request.address)
-      throw error
-    }
+    using observation = await this.usingObservation({ address: request.address, projection: false }, signal)
+    return history(observation, spec)
   }
 
   /**
@@ -147,36 +143,39 @@ export class HistoryController {
 
   /**
    * Acquire a read without activating a Session; projections are opt-in.
-   * @param request - Session identity and whether to compute projections.
+   * @param request - Session id or address to validate, and whether to include projections. Subagent addresses always require projections.
    * @param signal - read cancellation.
    * @param callback - omitted to transfer lease ownership to the caller.
    * @returns a lease the caller must dispose.
    */
   usingObservation(
-    request: { readonly sessionId: SessionId; readonly projection: boolean }, signal: AbortSignal, callback?: undefined,
+    request: ObservationRequest, signal: AbortSignal, callback?: undefined,
   ): Promise<SessionObservation>
   /**
    * Keep the borrowed lease alive until the callback settles, then dispose it.
-   * @param request - Session identity and whether to compute projections.
+   * @param request - Session id or address to validate, and whether to include projections. Subagent addresses always require projections.
    * @param signal - read cancellation.
    * @param callback - synchronous or asynchronous computation; retain a separate lease if it must escape.
    * @returns the callback result; read and callback failures propagate.
    */
   usingObservation<T>(
-    request: { readonly sessionId: SessionId; readonly projection: boolean }, signal: AbortSignal,
+    request: ObservationRequest, signal: AbortSignal,
     callback: (observation: SessionObservation) => T,
   ): Promise<Awaited<T>>
   async usingObservation<T>(
-    { sessionId, projection }: { readonly sessionId: SessionId; readonly projection: boolean }, signal: AbortSignal,
+    request: ObservationRequest, signal: AbortSignal,
     callback?: (observation: SessionObservation) => T,
   ): Promise<SessionObservation | Awaited<T>> {
+    const sessionId = 'address' in request ? addressId(request.address) : request.sessionId
+    const projection = request.projection || ('address' in request && request.address.kind === 'subagent')
     let observation: SessionObservation
     try {
       observation = await this.ctx.sessionQuery.observeSession(sessionId, { signal, projectionMode: projection ? 'all' : 'none' })
     } catch (error: unknown) {
       const code = (error as { readonly code?: unknown } | null | undefined)?.code
       if (code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
-        throw new RemoteError('session/not-found', `session "${sessionId}" not found`, { sessionId })
+        if ('address' in request) rejectNotFound(request.address)
+        rejectNotFound({ kind: 'session', sessionId })
       }
       if (code === 'SESSION_QUERY_ABORTED') {
         // Keep the query's own message: cancellation detail was visible before this mapping.
@@ -187,6 +186,7 @@ export class HistoryController {
     }
     try {
       signal.throwIfAborted()
+      if ('address' in request) validateObservationAddress(request.address, observation)
     } catch (error: unknown) {
       observation[Symbol.dispose]()
       throw error
@@ -202,7 +202,7 @@ export class HistoryController {
  * @param address - caller-supplied Session address.
  * @param observation - borrowed read; subagent addresses require projections.
  */
-export function validateObservationAddress(address: SessionAddress, observation: SessionObservation): void {
+function validateObservationAddress(address: SessionAddress, observation: SessionObservation): void {
   if (observation.header.cwd === undefined) rejectNotFound(address)
   validateAddress(address, observation.header, observation.inheritedEventCount, observation.projections)
 }

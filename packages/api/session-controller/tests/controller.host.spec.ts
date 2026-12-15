@@ -95,6 +95,23 @@ describe('SessionController facade', () => {
       .resolves.toMatchObject({ reason: 'idle' })
   })
 
+  it('reports a missing child with both Session ids on follow and activation', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await mountAgentLoopTestDependencies(ctx)
+    await mountAgentLoopTestHarness(ctx)
+    const controller = await createSessionTestController(ctx, defaults)
+    const parentSessionId = brandString<SessionId>('parent')
+    await createLiveSession(ctx, { id: parentSessionId, meta: { cwd: '/workspace' } })
+    const childSessionId = brandString<SessionId>('missing-child')
+    const address = { kind: 'subagent', parentSessionId, childSessionId, mode: 'continuable' } as const
+    const missing = { code: 'subagent/not-found', details: { parentSessionId, childSessionId } }
+    const signal = new AbortController().signal
+    const stream = controller.follow({ address }, signal)[Symbol.asyncIterator]()
+    await expect(stream.next()).rejects.toMatchObject(missing)
+    await expect(controller.activate({ address }, signal)).rejects.toMatchObject(missing)
+  })
+
   it('owns Host service methods and publishes Agent lifecycle projections', async () => {
     const ctx = new Context()
     onTestFinished(() => ctx.fiber.dispose())
@@ -192,10 +209,11 @@ describe('SessionController facade', () => {
     await expect(iterator.next()).resolves.toEqual({ done: true, value: undefined })
   })
 
-  it.each(['success', 'domain-error', 'throw'] as const)(
+  it.each(['success', 'domain-error', 'throw', 'passive takeover'] as const)(
     'promotes a prepared follow observation in the background: %s',
     async (outcome) => {
       const ctx = new Context()
+      onTestFinished(() => ctx.fiber.dispose())
       await ctx.plugin(SessionStore)
       await ctx.plugin(PersistedSessionDataService)
       await ctx.plugin(SessionProjectionRegistry)
@@ -219,7 +237,7 @@ describe('SessionController facade', () => {
       const logError = vi.spyOn(ctx.logger, 'error').mockImplementation(() => {})
       const live = { id: sessionId, session: { id: sessionId }, ctx, status: 'idle' } as unknown as Agent
       const resolve = vi.spyOn(agents, 'resolveObservedAgent')
-      if (outcome === 'success') resolve.mockResolvedValue({ agent: live })
+      if (outcome === 'success' || outcome === 'passive takeover') resolve.mockResolvedValue({ agent: live })
       else if (outcome === 'domain-error') {
         resolve.mockResolvedValue({
           error: new RemoteError('gateway/internal', 'activation unavailable', {}),
@@ -228,12 +246,14 @@ describe('SessionController facade', () => {
         resolve.mockRejectedValue(new Error('activation crashed'))
       }
       const abort = new AbortController()
-      const iterator = controller.follow({
-        address: { kind: 'session', sessionId },
-        activate: true,
-      }, abort.signal)[Symbol.asyncIterator]()
+      const address = { kind: 'session' as const, sessionId }
+      const iterator = controller.follow({ address, activate: outcome !== 'passive takeover' }, abort.signal)[Symbol.asyncIterator]()
 
       await expect(iterator.next()).resolves.toMatchObject({ value: { type: 'snapshot' } })
+      if (outcome === 'passive takeover') {
+        expect(resolve).not.toHaveBeenCalled()
+        await controller.activate({ address }, abort.signal)
+      }
       const waiting = iterator.next()
       await vi.waitFor(() => { expect(resolve).toHaveBeenCalledOnce() })
       if (outcome === 'domain-error') {

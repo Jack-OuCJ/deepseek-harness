@@ -501,6 +501,7 @@ export function SearchResultItem({
  * @param props.currentId - selected session id (row highlight).
  * @param props.now - epoch ms for the hover card's relative time.
  * @param props.onOpen - open a session by id.
+ * @param props.preload - begin a cancellable passive read after a mouse hover delay.
  * @param props.onRenameRequest - open the rename dialog from a title double-click (id + current title);
  * called only after a single press on the title since the window last lost focus.
  * @param props.renderSlot - child-seat renderer for the row's action lists
@@ -516,7 +517,7 @@ export function SearchResultItem({
  * @returns the session row.
  */
 export function SessionNodeItem({
-  node, currentId, now, onOpen, onRenameRequest, renderSlot, renderFactorySlot, useContextMenuOpener,
+  node, currentId, now, onOpen, preload, onRenameRequest, renderSlot, renderFactorySlot, useContextMenuOpener,
   useContextMenu, onReveal, drag, home, useSessionAccess, t,
 }: {
   useContextMenu: WorkspaceBrowserProps['useContextMenu']
@@ -535,7 +536,7 @@ export function SessionNodeItem({
   /** Host account home; POSIX home-rooted hover paths display as `~`. */
   home?: string | undefined
   t: RowTranslate
-} & Pick<WorkspaceBrowserProps, 'useSessionAccess'> & PropsRenderSlots<
+} & Pick<WorkspaceBrowserProps, 'useSessionAccess' | 'preload'> & PropsRenderSlots<
   | 'sidebar.workspaces.session.row.action'
   | 'sidebar.session.row.trailing'
   | 'sidebar.session.row.leading'
@@ -568,6 +569,15 @@ export function SessionNodeItem({
   const renameArmed = useRef(false)
   const disarmRename = useRef(() => { renameArmed.current = false }).current
   const marquee = useHoverMarquee(titleRef, { hold: menuOpen })
+  const canFollow = useSessionAccess(node.id, 'session/follow')
+  const canActivate = useSessionAccess(node.id, 'session/activate')
+  const canPreload = canFollow && canActivate && !selected && !row.blank && !row.archived && !drag?.active && !menuOpen
+  const hover = useRef<(() => void) | undefined>(undefined)
+  const stopPreload = useCallback(() => {
+    hover.current?.()
+    hover.current = undefined
+  }, [])
+  useEffect(() => stopPreload, [node.id, canPreload, stopPreload])
   useEffect(() => {
     if (onReveal === undefined) return
     rowRef.current?.scrollIntoView({ block: 'nearest' })
@@ -606,8 +616,17 @@ export function SessionNodeItem({
         event.preventDefault()
         onOpen(node.id)
       } }, menuOpener)}
-      onPointerEnter={marquee.onPointerEnter}
-      onPointerLeave={marquee.onPointerLeave}
+      onPointerEnter={(event) => {
+        marquee.onPointerEnter(event)
+        if (canPreload && event.pointerType === 'mouse' && !event.buttons && window.matchMedia('(hover: hover)').matches) {
+          hover.current ??= preload(node.id)
+        }
+      }}
+      onPointerLeave={() => {
+        marquee.onPointerLeave()
+        stopPreload()
+      }}
+      onPointerCancel={stopPreload}
       draggable={draggable}
       onDragStart={!draggable
         ? undefined

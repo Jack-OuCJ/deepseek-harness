@@ -101,6 +101,8 @@ export interface SessionControlStreamOptions {
 
 /** Domain sinks used by one addressed Session event journal. */
 export interface SessionEventStreamOptions {
+  /** Read on every physical opening. Omission requests activation, including on reconnect. */
+  readonly activation?: { readonly requested: boolean }
   /** Apply one complete event-window change. */
   readonly publish: (change: SessionJournalChange) => void
   /** Observe a retryable carrier loss before reconnection. */
@@ -185,8 +187,10 @@ export class SessionEventStream extends RemoteJournalStream<
       failed: options.failed,
     })
     this.buffered = buffered
+    this.activation = options.activation
   }
 
+  private readonly activation: SessionEventStreamOptions['activation']
   private readonly buffered: BufferedRecords
 
   /**
@@ -212,7 +216,7 @@ export class SessionEventStream extends RemoteJournalStream<
     let assistantRevision: number | undefined
     for await (const frame of this.remote.session.follow({
       address: this.address,
-      activate: true,
+      activate: this.activation?.requested ?? true,
       assistantStream: true,
       ...this.repairRequest(request),
     }, signal)) {

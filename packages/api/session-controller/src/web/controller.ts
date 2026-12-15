@@ -1,12 +1,11 @@
 /** Web opening aggregation over one observation and a shared transforming buffer. */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
 import type { HistoryController } from '../history/controller.ts'
-import { addressId, rejectNotFound } from '../history.ts'
+import { addressId } from '../history.ts'
 import { EventListener, ListenerBuffer } from '../history/listener.ts'
-import { history, projections, resolveHistoryRequest, validateObservationAddress } from '../history/controller.ts'
+import { history, projections, resolveHistoryRequest } from '../history/controller.ts'
 import type { SessionFollowFrame, SessionFollowRequest } from '../types.ts'
 
 /** Combines opening data and consumes transformed listener output from one queue. */
@@ -38,12 +37,7 @@ export class WebController {
     using assistantListener = request.assistantStream === true
       ? streams.bind(sessionId, signal, queue)
       : undefined
-    using observation = await this.historyController.usingObservation({ sessionId, projection: true }, signal)
-      .catch((error: unknown) => {
-        if (remoteErrorOf(error)?.code === 'session/not-found') rejectNotFound(request.address)
-        throw error
-      })
-    validateObservationAddress(request.address, observation)
+    using observation = await this.historyController.usingObservation({ address: request.address, projection: true }, signal)
     let opening: SessionFollowFrame = {
       type: 'snapshot',
       header: { ...observation.header },
@@ -59,8 +53,19 @@ export class WebController {
     // Increments come from the queue, so the opening ends this lease in every branch;
     // activation continues on its own retained lease. Promotion starts before the opening is
     // delivered, so a consumer that stops after the snapshot still gets the activation it asked for.
-    if (request.activate === true && !signal.aborted
-      && observation.header.origin !== 'subagent' && observation.source === 'prepared') {
+    if (request.activate === true) this.activate(observation, signal)
+    else observation[Symbol.dispose]()
+    yield opening
+    yield* queue.items()
+  }
+
+  /**
+   * Release a validated observation, handing a separate lease to background activation only for a prepared ordinary Session.
+   * @param observation - owned observation of the addressed Session.
+   * @param signal - cancellation before promotion begins.
+   */
+  activate(observation: SessionObservation, signal: AbortSignal): void {
+    if (!signal.aborted && observation.header.origin !== 'subagent' && observation.source === 'prepared') {
       const promotion = observation.retain()
       observation[Symbol.dispose]()
       try {
@@ -72,7 +77,5 @@ export class WebController {
     } else {
       observation[Symbol.dispose]()
     }
-    yield opening
-    yield* queue.items()
   }
 }

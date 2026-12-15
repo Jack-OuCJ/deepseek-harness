@@ -110,6 +110,11 @@ export class Session implements SessionFace {
   private openState: OpenState = 'cold'
   private openError: RemoteFailure | null = null
   private openPromise: Promise<void> | null = null
+  /** A passive opening must not populate the catalog's long-lived projection store. */
+  private readonly activation = { requested: false }
+  /** A new connection can open while the last one's cancelled activation is still settling. */
+  private readonly activationRequests = new Set<Promise<void>>()
+  private passiveBaseline: ProjectionsBaseline | undefined
   /** Bumped by stream replacement to invalidate an in-flight doOpen. Stale
    *  passes drop all writes once the generation moves on. */
   private openGeneration = 0
@@ -415,8 +420,24 @@ export class Session implements SessionFace {
     return { ok: true, value: { matched: result.value !== undefined } }
   }
 
-  /** First open: pull the tail page (idempotent — in-flight/already-open returns the existing promise). */
-  open(): Promise<void> {
+  /**
+   * Open history once per connection. Taking over a passive stream requests Agent activation in the
+   * background; a failure is logged without closing history or rejecting the reader's opening.
+   * @param activate - request Agent activation by default; false allows a passive first opening.
+   * @param signal - cancellation of this reader's pending takeover, not of the shared stream.
+   * @returns the shared opening, reusing any passive window and its live stream.
+   */
+  open(activate = true, signal?: AbortSignal): Promise<void> {
+    if (activate && !this.activation.requested) {
+      const events = this.events
+      // Wait for the passive snapshot before activation so the Host can reuse its prepared read.
+      if (events !== undefined && this.openPromise !== null) {
+        return this.openPromise.then(() => {
+          if (this.events === events && !signal?.aborted) this.openActive(events)
+        })
+      }
+      this.openActive(events)
+    }
     if (this.openState === 'open') return Promise.resolve()
     if (this.openPromise !== null) return this.openPromise
     const promise = this.doOpen(this.openGeneration).finally(() => {
@@ -425,6 +446,47 @@ export class Session implements SessionFace {
     })
     this.openPromise = promise
     return promise
+  }
+
+  private openActive(events: SessionEventStream | undefined): void {
+    if (this.activation.requested) return
+    this.activation.requested = true
+    if (events === undefined) return
+    if (this.passiveBaseline !== undefined) {
+      this.projections.seed(this.passiveBaseline)
+      this.passiveBaseline = undefined
+    }
+    if (this.events !== events) return
+    const request = this.activateAgent(events).finally(() => { this.activationRequests.delete(request) })
+    this.activationRequests.add(request)
+  }
+
+  private async closeEvents(events: SessionEventStream | undefined): Promise<void> {
+    const requests = [...this.activationRequests]
+    try {
+      await events?.dispose()
+    } finally {
+      await Promise.all(requests)
+    }
+  }
+
+  private async activateAgent(events: SessionEventStream): Promise<void> {
+    try {
+      const result = await this.remote.session.activate({ address: this.sessionAddress() }, events.signal)
+      if (!result.ok) throw result.error
+    } catch (cause) {
+      if (this.events !== events) return
+      let error: RemoteFailure
+      if (isRemoteFailure(cause)) error = cause
+      else error = new RemoteError('gateway/internal', 'Session activation request failed', {}, { cause })
+      this.handleAgentError(error.message)
+      const uncertain = error.code === 'gateway/internal' || error.code === 'gateway/cancelled'
+      const outcome = uncertain ? 'unknown' : 'refused'
+      const action = uncertain ? 'Check the connection and Agent status' : 'Check Session availability and access'
+      console.error(`[session-controller] Agent activation ${outcome}. History remains available. ${action} before continuing.`, {
+        sessionId: this.sessionId, outcome, error,
+      })
+    }
   }
 
   /** @inheritdoc */
@@ -587,7 +649,7 @@ export class Session implements SessionFace {
     this.clearOlderHistory()
     const events = this.events
     this.events = undefined
-    await events?.dispose()
+    await this.closeEvents(events)
     // A disconnect during teardown ends this rebuild; the Session stays cold.
     if (generation !== this.openGeneration) return
     this.openPromise = null
@@ -595,7 +657,7 @@ export class Session implements SessionFace {
     this.openError = null
     this.baseSeq = SessionLogOffset(0)
     this.notifier.markDirty()
-    await this.open()
+    await this.open(this.activation.requested)
   }
 
   // ---- Subscription API (useSyncExternalStore direct wiring) ----
@@ -710,7 +772,7 @@ export class Session implements SessionFace {
   /**
    * Close the event connection and drop the window while keeping the Session object, including pending
    * submission echoes; the next `open()` connects as the first open did.
-   * @returns when the Remote iterator has completed teardown.
+   * @returns when the Remote iterator and outstanding activation requests have settled.
    */
   async disconnect(): Promise<void> {
     if (this.openState === 'cold') return
@@ -723,14 +785,16 @@ export class Session implements SessionFace {
     this.openError = null
     this.baseSeq = SessionLogOffset(0)
     this.hasMore = false
+    this.activation.requested = false
+    this.passiveBaseline = undefined
     this.eventSource.replace([], false)
     this.notifier.markDirty()
-    await events?.dispose()
+    await this.closeEvents(events)
   }
 
   /**
    * Stop the Session's live Remote source.
-   * @returns when the Remote iterator has completed teardown.
+   * @returns when the Remote iterator and outstanding activation requests have settled.
    */
   async dispose(): Promise<void> {
     this.stopObservingInbox()
@@ -744,7 +808,7 @@ export class Session implements SessionFace {
     this.clearOlderHistory()
     const events = this.events
     this.events = undefined
-    await events?.dispose()
+    await this.closeEvents(events)
   }
 
   // ---- Private ----
@@ -754,7 +818,9 @@ export class Session implements SessionFace {
     this.openState = 'loading'
     this.openError = null
     this.notifier.markDirty()
+    this.passiveBaseline = undefined
     const events = new SessionEventStream(this.remote, this.sessionAddress(), {
+      activation: this.activation,
       publish: (change) => {
         if (generation !== this.openGeneration || this.events !== events) return
         this.acceptEventChange(change)
@@ -827,7 +893,10 @@ export class Session implements SessionFace {
       this.pendingHistory.pages.length = 0
     }
     if (visible.some(entry => entry.event.type === 'turn/start')) this.firstPromptPendingTurn = false
-    if (projections !== undefined) this.projections.seed(projections)
+    if (projections !== undefined) {
+      if (this.activation.requested) this.projections.seed(projections)
+      else this.passiveBaseline = projections
+    }
     this.eventSource.replace(visible, hasMore)
     // A new follow baseline replaces confirmed optimistic inputs with Host-owned rows.
     // Receipt-backed inputs are accepted, not failed, even if their history is outside this window.

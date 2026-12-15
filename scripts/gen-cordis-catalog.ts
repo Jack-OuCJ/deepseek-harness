@@ -654,6 +654,7 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   SessionReferenceCandidate: 'session-reference.md',
   SessionReferenceMentionCandidate: 'session-reference.md',
   SessionReferenceInput: 'session-reference.md',
+  SessionAddress: 'session.md',
   SessionAttachmentRequest: 'session.md',
   SessionAttachmentValue: 'session.md',
   SessionCancelRequest: 'session.md',

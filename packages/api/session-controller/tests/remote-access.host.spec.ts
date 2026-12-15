@@ -183,6 +183,21 @@ describe('Session Controller access', () => {
     }
   })
 
+  it('requires a separate grant to activate the addressed Session after a passive follow', async () => {
+    const { ctx } = await harness()
+    await ctx.plugin(TypertGatewayService)
+    const resource = { kind: 'session', id: SHARED } as const
+    const grants = guestPolicy(ctx, {
+      role: { name: 'test:observer', resource: 'session', actions: ['session/follow'] }, resource,
+    })
+    const activate = (sessionId: SessionId) => guestCall(ctx, 'activate', { request: { address: { kind: 'session', sessionId } } })
+    const denied = { code: 'remote-access/denied', details: { reason: 'no-allow' } }
+    await expect(activate(SHARED)).rejects.toMatchObject(denied)
+    grants.push({ role: { name: 'test:opener', resource: 'session', actions: ['session/activate'] }, resource })
+    await expect(activate(SHARED)).resolves.toBeUndefined()
+    await expect(activate(PRIVATE)).rejects.toMatchObject(denied)
+  })
+
   it('lets a global role call session/list and lists only the Sessions a Session role admits', async () => {
     const { ctx, as } = await harness()
     await ctx.plugin(TypertGatewayService)

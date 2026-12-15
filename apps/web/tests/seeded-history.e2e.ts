@@ -234,6 +234,8 @@ describe('web e2e: seeded history renders through cold resume', () => {
   let tripwire: ReturnType<typeof watchConsole>
   let seededThroughSeq = -1
   let openingWindow: unknown
+  let historyOpens = 0
+  let receivedHistory = false
   let hostClock: ReturnType<typeof pinHostClock> | undefined
 
   beforeAll(async () => {
@@ -279,22 +281,37 @@ describe('web e2e: seeded history renders through cold resume', () => {
     tripwire = watchConsole(page)
     if (MODE !== 'record') {
       // A one-message tail makes this short recording exercise the real Load earlier path.
-      let pagedOpening = false
+      let historyStream: string | undefined
       await page.routeWebSocket('**/api/remote.mux', (socket) => {
         const server = socket.connectToServer()
         socket.onMessage((message) => {
           const frame = JSON.parse(String(message)) as {
             type: string
             endpoint?: string
+            streamId: string
             payload: { args: { request: { maxMessages: number; turnWindow?: { minMessages: number; minTurns: number } } } }
           }
-          if (!pagedOpening && frame.type === 'open' && frame.endpoint === 'session/follow') {
-            pagedOpening = true
+          if (frame.type !== 'open' || frame.endpoint !== 'session/follow') {
+            server.send(message)
+            return
+          }
+          historyOpens++
+          if (historyStream === undefined) {
+            historyStream = frame.streamId
             openingWindow = { ...frame.payload.args.request }
             frame.payload.args.request.maxMessages = 1
             delete frame.payload.args.request.turnWindow
             server.send(JSON.stringify(frame))
           } else server.send(message)
+        })
+        server.onMessage((message) => {
+          if (!receivedHistory && typeof message === 'string') {
+            const frame = JSON.parse(message) as { type: string; streamId: string; value?: { type?: string } }
+            if (frame.type === 'item' && frame.streamId === historyStream && frame.value?.type === 'snapshot') {
+              receivedHistory = true
+            }
+          }
+          socket.send(message)
         })
       })
     }
@@ -363,10 +380,21 @@ describe('web e2e: seeded history renders through cold resume', () => {
     await groupRow.click()
     const sessionRow = page.locator('[role="treeitem"]').nth(1)
     await sessionRow.waitFor({ timeout: 10_000 })
+    const unread = sessionRow.getByText('Unread', { exact: true })
+    await scaffold.ctx.sessionStatus.mark(brandString<SessionId>(SEED_ID), { type: 'unread' })
+    await unread.waitFor({ state: 'attached' })
+    await sessionRow.hover()
+    await expect.poll(() => receivedHistory, { timeout: 10_000 }).toBe(true)
+    expect(await unread.count()).toBe(1)
+    expect(await sessionRow.getAttribute('aria-selected')).not.toBe('true')
+    expect(await page.getByText('DONE', { exact: true }).count()).toBe(0)
+    expect(scaffold.ctx.agents.get(brandString<SessionId>(SEED_ID))).toBeUndefined()
     await sessionRow.click()
     // Settled barrier for history: the recorded final assistant text renders.
     await expect.poll(() => page.getByText('DONE', { exact: true }).count(), { timeout: 15_000 }).toBe(1)
-    expect(openingWindow).toMatchObject({ maxMessages: 500, turnWindow: { minMessages: 50, minTurns: 2 } })
+    await expect.poll(() => unread.count()).toBe(0)
+    expect(historyOpens).toBe(1)
+    expect(openingWindow).toMatchObject({ activate: false, maxMessages: 500, turnWindow: { minMessages: 50, minTurns: 2 } })
     expect(await page.getByText(PROMPT, { exact: true }).count()).toBe(0)
     const [paging] = await Promise.all([
       page.waitForRequest('**/api/session/page'),

@@ -146,6 +146,7 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
     actions: store.actions,
     startSession: vi.fn(),
     open: vi.fn(),
+    preload: vi.fn(() => () => {}),
     searchSessions: vi.fn(async () => ({ items: [], hasMore: false })),
     searchResultLimit: 20,
     useSectionScroller: () => SECTION_SCROLLER,
@@ -709,6 +710,48 @@ describe('WorkspaceBrowser', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it.each(['workspace', 'flat'] as const)('preloads a %s row only once per mouse hover without selecting or scrolling', (mode) => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(hover: hover)' }))
+    try {
+      const preferences = createWorkspaceViewStore().create()
+      preferences.actions.setGroupBy(mode)
+      preferences.actions.setGroupExpanded('alpha', true)
+      localStorage.setItem('dsh.workspace.view.v5', JSON.stringify(preferences.getSnapshot()))
+      const release = vi.fn()
+      const preload = vi.fn(() => release)
+      const { view, props } = mount({
+        useSessions: hook(sessionState([summary('active', 2), summary('unread', 1), summary('viewer', 3)], { main: sid('active') })),
+        useWorkspaces: hook(workspaceState([workspace('alpha', ['active', 'unread', 'viewer'])])),
+        useSessionAccess: (id, action) => id !== 'viewer' || action !== 'session/activate',
+        preload,
+      })
+      const row = screen.getByText('unread').closest('[role="treeitem"]')!
+      const enter = (element: Element, pointerType: string) => {
+        const event = createEvent.pointerOver(element)
+        Object.defineProperty(event, 'pointerType', { value: pointerType })
+        fireEvent(element, event)
+      }
+      enter(screen.getByText('active'), 'mouse')
+      enter(screen.getByText('viewer'), 'mouse')
+      enter(row, 'touch')
+      expect(preload).not.toHaveBeenCalled()
+      enter(row, 'mouse')
+      enter(row, 'mouse')
+      expect(preload.mock.calls).toEqual([['unread']])
+      expect(row.getAttribute('aria-selected')).toBe('false')
+      expect(props.open).not.toHaveBeenCalled()
+      expect(scrollIntoView).not.toHaveBeenCalled()
+      fireEvent.pointerLeave(row)
+      expect(release).toHaveBeenCalledOnce()
+      enter(row, 'mouse')
+      fireEvent.pointerCancel(row)
+      expect(release).toHaveBeenCalledTimes(2)
+      enter(row, 'mouse')
+      view.unmount()
+      expect(release).toHaveBeenCalledTimes(3)
+    } finally { vi.unstubAllGlobals() }
   })
 
   it('prunes deleted Workspace view state only after the Workspace baseline is ready', async () => {

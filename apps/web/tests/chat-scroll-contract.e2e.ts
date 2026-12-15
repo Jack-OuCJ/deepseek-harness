@@ -1864,15 +1864,25 @@ describe('web e2e: long Chat scroll contract', () => {
       await nextPaint(world.page)
       await expectSameFlowTop(world.page, sessionAnchor, RESPONSIVE_REFLOW_TOLERANCE)
 
-      await openSeed(
-        world.page,
-        RESTORE_FIXTURE_B,
-        RESTORE_FIXTURE_B.markers.assistant(RESTORE_FIXTURE_B.turns),
-      )
-      await openSeed(
-        world.page,
-        RESTORE_FIXTURE_A,
-      )
+      const reading = await visibleFlowAnchor(world.page)
+      const row = await world.page.evaluateHandle((key) => {
+        const anchors = document.querySelectorAll('[data-chat-anchor-key]')
+        return [...anchors].find(node => node.getAttribute('data-chat-anchor-key') === key)
+      }, reading.key)
+      try {
+        await openSeed(
+          world.page,
+          RESTORE_FIXTURE_B,
+          RESTORE_FIXTURE_B.markers.assistant(RESTORE_FIXTURE_B.turns),
+        )
+        expect(await row.evaluate(node => node?.isConnected)).toBe(false)
+        expect(await world.page.locator('[data-composer-input]').count()).toBe(1)
+        await openSeed(world.page, RESTORE_FIXTURE_A)
+        expect(await row.evaluate(node => node?.isConnected)).toBe(true)
+        await expectSameFlowTop(world.page, reading)
+      } finally {
+        await row.dispose()
+      }
 
       const backToBottom = world.page.getByRole('button', { name: 'Back to bottom', exact: true })
       await backToBottom.waitFor({ timeout: 15_000 })

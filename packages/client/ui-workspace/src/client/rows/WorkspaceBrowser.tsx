@@ -261,7 +261,7 @@ function workspaceGroupHalf(e: { clientY: number; currentTarget: HTMLElement }):
 
 type SessionTreeProps = Pick<
   WorkspaceBrowserProps,
-  'startSession' | 'open' | 'renderFactorySlot' | 'useContextMenuOpener' | 'useContextMenu'
+  'startSession' | 'open' | 'preload' | 'renderFactorySlot' | 'useContextMenuOpener' | 'useContextMenu'
   | 'insertWorkspaceBefore' | 't' | 'usePanelInfo'
   | 'useSessionAccess' | 'useWorkspaceAccess'
 > & PropsRenderSlots<
@@ -359,7 +359,7 @@ Omit<ComponentProps<typeof ProjectRowItem>, 'group' | 'onToggle' | 'onCreate'> &
 
 /** One section or day owns a tree, its row drags and its Session watermarks. */
 function SessionTree({
-  list, startSession, open, workspaces, ungroupedSessionIds,
+  list, startSession, open, preload, workspaces, ungroupedSessionIds,
   rowState, onLeaveArchivedOnly, groups, parents, recent, treeLabel, revealGroup,
   workspaceReady, animationResetKey, usePanelInfo, useSessionAccess, useWorkspaceAccess,
   onSessionRenameRequest,
@@ -637,6 +637,7 @@ function SessionTree({
               currentId={current}
               now={now}
               onOpen={open}
+              preload={preload}
               onRenameRequest={onSessionRenameRequest}
               renderSlot={renderSlot}
               renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
@@ -700,13 +701,14 @@ function SessionTree({
 /** A flat browsing section with its own drag targets and the shared flat order. */
 function FlatList({
   list, sessionIds, rowIds, flatKey, pinnedSection = false, hideWhenEmpty, rowState, onLeaveArchivedOnly,
-  useSessionStatus, useSessionAccess, open, onSessionRenameRequest,
+  useSessionStatus, useSessionAccess, open, preload, onSessionRenameRequest,
   usePanelInfo, setSessionOrder, workspaceReady, animationResetKey,
   revealSessionId, onSessionRevealed, renderSlot, renderFactorySlot, useContextMenuOpener, useContextMenu, home, t,
 }: Pick<WorkspaceBrowserProps, 'useSessionStatus'> & Pick<
   SessionTreeProps,
   | 'useSessionAccess'
   | 'open'
+  | 'preload'
   | 'onSessionRenameRequest'
   | 'renderSlot'
   | 'renderFactorySlot' | 'useContextMenuOpener' | 'useContextMenu'
@@ -779,6 +781,7 @@ function FlatList({
               currentId={currentId}
               now={now}
               onOpen={open}
+              preload={preload}
               onRenameRequest={onSessionRenameRequest}
               renderSlot={renderSlot}
               renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
@@ -992,6 +995,7 @@ export function WorkspaceBrowser({
   actions,
   startSession,
   open,
+  preload,
   requestSessionRename,
   notifyArchivedNotOpenable,
   renameWorkspace, useWorkspaceActionRequest, settleWorkspaceAction,
@@ -1283,6 +1287,7 @@ export function WorkspaceBrowser({
       animationResetKey={animationResetKey}
       useSessionStatus={useSessionStatus}
       open={guardedOpen}
+      preload={preload}
       onSessionRenameRequest={requestSessionRename}
       renderSlot={renderSlot}
       renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
@@ -1325,6 +1330,7 @@ export function WorkspaceBrowser({
         onLeaveArchivedOnly={view.leaveArchivedOnly}
         startSession={startSession}
         open={guardedOpen}
+        preload={preload}
         insertWorkspaceBefore={insertWorkspaceBefore}
         revealSessionId={revealPinned ? undefined : revealSessionId}
         onSessionRevealed={acknowledgeSessionReveal}

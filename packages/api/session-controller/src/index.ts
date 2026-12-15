@@ -26,6 +26,7 @@ import { SessionSkillCatalog } from './skill-catalog.ts'
 import { SessionMediaReferences } from './media-references.ts'
 import { ArchivedSessionGate } from './archived-session-gate.ts'
 import type {
+  SessionAddress,
   SessionAttachmentRequest,
   SessionAttachmentValue,
   SessionCancelRequest,
@@ -411,6 +412,19 @@ export class SessionController extends TypertRemoteService {
   @Remote
   wait(request: SessionWaitRequest, signal: AbortSignal): Promise<SessionWaitValue> {
     return this.stateController.wait(request, signal)
+  }
+
+  /**
+   * Request background activation without replacing a passive follower's history.
+   * Live Sessions and subagents need no promotion. Activation failures follow the same reporting path as `follow`.
+   * @param request - durable address validated against the observed Session.
+   * @param signal - cancellation before the background task takes ownership.
+   * @returns once the observation has been checked, without waiting for the Agent to start.
+   */
+  @Remote
+  async activate(request: { readonly address: SessionAddress }, signal: AbortSignal): Promise<void> {
+    using observation = await this.historyController.usingObservation({ address: request.address, projection: true }, signal)
+    this.webController.activate(observation, signal)
   }
 
   /**
