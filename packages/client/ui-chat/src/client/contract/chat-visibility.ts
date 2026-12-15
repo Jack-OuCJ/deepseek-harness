@@ -1,11 +1,15 @@
 /** Chat-only row visibility; durable events and trajectory inspection remain intact. */
+import type { ToolAdditionBlock, ToolRemovalBlock } from '@deepseek-ai/dsh-llm'
 import type { ChatNode } from './chat-nodes.ts'
 
 /**
+ * Distinguish tool registry notices from injected context in Chat.
  * @param content - Logged context blocks.
- * @returns The tool changes when the entire message is a tool registry notice.
+ * @returns The tool changes, or undefined for empty or mixed content.
  */
-export function toolChangeBlocks(content: ChatNode<'context'>['data']['content']) {
+export function toolChangeBlocks(
+  content: ChatNode<'context'>['data']['content'],
+): readonly (ToolAdditionBlock | ToolRemovalBlock)[] | undefined {
   if (content.length > 0 && content.every(block => block.type === 'tool-addition' || block.type === 'tool-removal')) {
     return content
   }
