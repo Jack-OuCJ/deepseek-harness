@@ -5,11 +5,6 @@
     "tooltips": []
   },
   {
-    "stage": "more-hover",
-    "details": true,
-    "tooltips": []
-  },
-  {
     "stage": "archive-before-dwell",
     "details": true,
     "tooltips": []

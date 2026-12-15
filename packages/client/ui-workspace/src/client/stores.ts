@@ -7,11 +7,14 @@
  */
 import { defineStore, type EngineStoreHandle } from '@deepseek-ai/dsh-client-store'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { WorkspaceSection } from './task-days.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { reconcileManualOrder, type ArchivedFilter, type SessionRowState } from './tree.ts'
 
 /** Browser-local order account for the hierarchy-free flat Session list. */
 export const FLAT_SESSION_ORDER_KEY = '__flat_session_order__'
+/** Tasks keep a separate manual order; Pinned still uses the complete global flat account. */
+export const TASK_FLAT_ORDER_KEY = '__task_flat_order__'
 
 /** Session-list grouping mode: sibling Workspace sections, a Workspace tree, or one flat list. */
 export type SessionGroupBy = 'workspace' | 'workspace-tree' | 'flat'
@@ -25,21 +28,26 @@ export const SIDEBAR_SECTIONS = ['pinned', 'projects', 'tasks', 'recent'] as con
 export type SidebarSection = typeof SIDEBAR_SECTIONS[number]
 
 /** Workspace browser viewing state persisted across surface remounts and reloads. */
-type WorkspaceViewState = {
+type SectionView = {
   groupBy: SessionGroupBy
   orderBy: SessionOrderBy
-  /** Explicit group expansion keyed by Workspace identity, including descendants in tree mode. */
-  groupExpansion: Record<string, boolean>
   /** Saved manual order per Workspace group plus the browser-local flat-list account. */
   sessionOrderByAccount: Record<string, string[]>
   /** Archived-row visibility; omitted in pre-filter v5 snapshots and read as 'default'. */
   archivedFilter?: ArchivedFilter
+}
+
+/** Existing v5 preferences belong to Projects. Tasks start with the default grouped view. */
+type WorkspaceViewState = SectionView & {
+  tasks?: SectionView
+  groupExpansion: Record<string, boolean>
   sectionOrder?: SidebarSection[]
   /** Section and calendar keys survive changes to Workspace membership. Recent keeps its loose-group key. */
   sectionExpansion?: Record<string, boolean>
 }
 
 type SessionOrderSource = {
+  taskAccounts?: ReadonlySet<string>
   members: Readonly<Record<string, readonly SessionId[]>>
   summaries: SessionListState['byId']
   rowState: Pick<SessionRowState, 'pinnedSessionIds' | 'archivedSessionIds'>
@@ -48,27 +56,31 @@ type SessionOrderSource = {
 /**
  * Annotation twin of the actions literal below (the export needs a declared
  * return type); drift fails assignability at the defineStore call.
+ * An omitted section targets Projects, including Recent and the shared Pinned order.
  */
 type WorkspaceViewActions = {
-  setGroupBy: (draft: WorkspaceViewState, mode: SessionGroupBy) => void
+  setGroupBy: (draft: WorkspaceViewState, mode: SessionGroupBy, section?: WorkspaceSection) => void
   setSectionExpanded: (draft: WorkspaceViewState, key: string, expanded: boolean) => void
   moveSection: (draft: WorkspaceViewState, source: SidebarSection, target: SidebarSection, side: 'before' | 'after') => void
   setOrderBy: (
     draft: WorkspaceViewState,
     mode: SessionOrderBy,
     initialOrders: Readonly<Record<string, readonly string[]>>,
+    section?: WorkspaceSection,
   ) => void
   setGroupExpanded: (draft: WorkspaceViewState, key: string, expanded: boolean) => void
   retainAccountKeys: (draft: WorkspaceViewState, workspaceKeys: readonly string[]) => void
   syncSessionOrders: (
     draft: WorkspaceViewState,
     orders: Readonly<Record<string, readonly string[]>>,
+    section?: WorkspaceSection,
   ) => void
   setSessionOrder: (
     draft: WorkspaceViewState,
     accountKey: string,
     order: readonly string[],
     initialOrders: Readonly<Record<string, readonly string[]>>,
+    section?: WorkspaceSection,
   ) => void
   pinSessionOrder: (
     draft: WorkspaceViewState,
@@ -83,7 +95,16 @@ type WorkspaceViewActions = {
     accountKeys: readonly string[],
     source: SessionOrderSource,
   ) => void
-  setArchivedFilter: (draft: WorkspaceViewState, filter: ArchivedFilter) => void
+  setArchivedFilter: (draft: WorkspaceViewState, filter: ArchivedFilter, section?: WorkspaceSection) => void
+}
+
+function initialView(): SectionView {
+  return { groupBy: 'workspace', orderBy: 'updated', archivedFilter: 'default', sessionOrderByAccount: {} }
+}
+
+function writableSection(state: WorkspaceViewState, section: WorkspaceSection): SectionView {
+  if (section === 'projects') return state
+  return state.tasks ??= initialView()
 }
 
 /** Copy read-only projections into the persisted mutable store representation. */
@@ -100,15 +121,12 @@ function copySessionOrders(
 export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState, WorkspaceViewActions> {
   return defineStore({
     init: (): WorkspaceViewState => ({
-      groupBy: 'workspace',
-      orderBy: 'updated',
+      ...initialView(),
       groupExpansion: {},
-      sessionOrderByAccount: {},
-      archivedFilter: 'default',
     }),
     persist: 'dsh.workspace.view.v5',
     actions: {
-      setGroupBy: (d, mode: SessionGroupBy) => { d.groupBy = mode },
+      setGroupBy: (d, mode, section = 'projects') => { writableSection(d, section).groupBy = mode },
       setSectionExpanded: (d, key, expanded) => {
         d.sectionExpansion ??= {}
         d.sectionExpansion[key] = expanded
@@ -119,7 +137,8 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
         order.splice(order.indexOf(target) + Number(side === 'after'), 0, source)
         d.sectionOrder = order
       },
-      setOrderBy: (d, mode: SessionOrderBy, initialOrders) => {
+      setOrderBy: (state, mode, initialOrders, section = 'projects') => {
+        const d = writableSection(state, section)
         if (mode === d.orderBy) return
         d.sessionOrderByAccount = mode === 'manual' ? copySessionOrders(initialOrders) : {}
         d.orderBy = mode
@@ -130,16 +149,21 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
         d.groupExpansion = Object.fromEntries(
           Object.entries(d.groupExpansion).filter(([key]) => retained.has(key)),
         )
-        d.sessionOrderByAccount = Object.fromEntries(
-          Object.entries(d.sessionOrderByAccount).filter(([key]) => retained.has(key)),
-        )
+        for (const view of [d, d.tasks]) {
+          if (!view) continue
+          view.sessionOrderByAccount = Object.fromEntries(
+            Object.entries(view.sessionOrderByAccount).filter(([key]) => retained.has(key)),
+          )
+        }
         delete (d as WorkspaceViewState & { sessionUpdatedAtByAccount?: unknown }).sessionUpdatedAtByAccount
       },
-      syncSessionOrders: (d, orders) => {
+      syncSessionOrders: (state, orders, section = 'projects') => {
+        const d = writableSection(state, section)
         if (d.orderBy !== 'manual') return
         Object.assign(d.sessionOrderByAccount, copySessionOrders(orders))
       },
-      setSessionOrder: (d, accountKey, order, initialOrders) => {
+      setSessionOrder: (state, accountKey, order, initialOrders, section = 'projects') => {
+        const d = writableSection(state, section)
         if (d.orderBy === 'updated') d.sessionOrderByAccount = copySessionOrders(initialOrders)
         else Object.assign(d.sessionOrderByAccount, copySessionOrders(initialOrders))
         d.orderBy = 'manual'
@@ -147,16 +171,21 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
       },
       pinSessionOrder: (d, sessionId, accountKeys, source) => {
         const selected = new Set(accountKeys)
-        d.sessionOrderByAccount = Object.fromEntries(Object.entries(source.members).map(([key, members]) => {
-          const order = reconcileManualOrder(members, d.sessionOrderByAccount[key], source.summaries, source.rowState)
-          return [key, selected.has(key) ? [sessionId, ...order.filter(id => id !== sessionId)] : order]
-        }))
+        const orders: Record<WorkspaceSection, Record<string, string[]>> = { projects: {}, tasks: {} }
+        for (const [key, members] of Object.entries(source.members)) {
+          const section = source.taskAccounts?.has(key) ? 'tasks' : 'projects'
+          const saved = writableSection(d, section).sessionOrderByAccount[key]
+          const order = reconcileManualOrder(members, saved, source.summaries, source.rowState)
+          orders[section][key] = selected.has(key) ? [sessionId, ...order.filter(id => id !== sessionId)] : order
+        }
+        d.sessionOrderByAccount = orders.projects
+        if (d.tasks) d.tasks.sessionOrderByAccount = orders.tasks
       },
-      placeForkOrder: (d, childId, sourceId, accountKeys, source) => {
-        if (d.orderBy !== 'manual') return
+      placeForkOrder: (state, childId, sourceId, accountKeys, source) => {
         const selected = new Set(accountKeys)
         for (const [key, members] of Object.entries(source.members)) {
-          if (!selected.has(key) || d.sessionOrderByAccount[key]?.includes(childId)) continue
+          const d = source.taskAccounts?.has(key) ? state.tasks : state
+          if (d?.orderBy !== 'manual' || !selected.has(key) || d.sessionOrderByAccount[key]?.includes(childId)) continue
           const order: string[] = reconcileManualOrder(members, d.sessionOrderByAccount[key], source.summaries, source.rowState)
             .filter(id => id !== childId)
           const at = order.indexOf(sourceId)
@@ -164,7 +193,7 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
           d.sessionOrderByAccount[key] = [...order.slice(0, at), childId, ...order.slice(at)]
         }
       },
-      setArchivedFilter: (d, filter: ArchivedFilter) => { d.archivedFilter = filter },
+      setArchivedFilter: (d, filter, section = 'projects') => { writableSection(d, section).archivedFilter = filter },
     },
   })
 }

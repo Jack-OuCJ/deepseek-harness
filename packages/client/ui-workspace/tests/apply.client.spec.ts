@@ -354,6 +354,41 @@ describe('ui-workspace apply', () => {
     expect(after.slots.entries('shell.overlay')).toHaveLength(3)
   })
 
+  it('records blank positions and prunes removed Workspaces only while the sidebar is registered', async () => {
+    const b = await bench()
+    onTestFinished(() => b.ctx.fiber.dispose())
+    const release = declare(b.slots, 'sidebar.workspaces')
+    await b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ recentViewLimit: 10 })).await()
+    const view = viewInstance(b.slots)
+    view.actions.setSessionOrder('task', ['old', 'missing'], {}, 'tasks')
+    const ticket = { ...workspace('task', ['new', 'old']), title: '[Agent] Ticket' }
+    b.setWorkspaces({ ...workspaceState([ticket]), state: 'loading' })
+    const current = { ...summary('new', 1), blank: true, retainedBy: { mainView: 1 } }
+    b.setSessions(sessionState([summary('old', 2), current]))
+    expect(view.getSnapshot().tasks?.sessionOrderByAccount['task']).toEqual(['new', 'old', 'missing'])
+    release()
+    await settled()
+    b.setWorkspaces(workspaceState([]))
+    expect(view.getSnapshot().tasks?.sessionOrderByAccount['task']).toEqual(['new', 'old', 'missing'])
+    declare(b.slots, 'sidebar.workspaces')
+    await settled()
+    expect(view.getSnapshot().tasks?.sessionOrderByAccount['task']).toBeUndefined()
+  })
+
+  it('provides sidebar membership and withdraws section and Workspace extensions on unload', async () => {
+    const b = await bench()
+    onTestFinished(() => b.ctx.fiber.dispose())
+    declare(b.slots, 'sidebar.workspaces')
+    const fiber = b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ recentViewLimit: 10 }))
+    await fiber.await()
+    expect(b.ctx.uiWorkspace.sectionForWorkspace({ title: '[Agent] Inbox' })).toBe('tasks')
+    expect(b.ctx.uiWorkspace.sectionForWorkspace({ title: 'Project [Agent]' })).toBe('projects')
+    const slots = ['sidebar.workspaces.section.menu.item', 'sidebar.workspace.row.trailing'] as const
+    for (const key of slots) expect(b.slots.spec(key)).toEqual({ kind: 'list', scope: 'root', inline: true })
+    await fiber.dispose()
+    for (const key of slots) expect(b.slots.spec(key)).toBeUndefined()
+  })
+
   it('declares the two Session row lists and registers the shipped actions and overlay surfaces into them', async () => {
     const b = await bench()
     declare(b.slots, 'sidebar.workspaces', 'shell.overlay')
@@ -670,6 +705,24 @@ describe('ui-workspace apply', () => {
     } finally {
       warn.mockRestore()
     }
+  })
+
+  it('shows archived tasks from an archive notice without changing the Projects filter', async () => {
+    const b = await bench()
+    onTestFinished(() => b.ctx.fiber.dispose())
+    b.setWorkspaces(workspaceState([{ ...workspace('alpha', ['one']), title: '[Agent] Ticket' }]))
+    declare(b.slots, 'sidebar.workspaces', 'shell.overlay')
+    await b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ recentViewLimit: 10 })).await()
+    vi.spyOn(b.ctx.uiWorkspace, 'archiveSession').mockResolvedValue(undefined)
+    const toast = faceOf(entry(b.slots, 'shell.overlay', 'workspace.row-toast')) as RowToastInjected
+    const archive = faceOf(entry(b.slots, ROW_ACTION, 'archive')) as ArchiveSessionInjected
+    const display = faceOf(b.slots.entries('workspace.toast').find(row => row.options.key === 'archived')!) as ArchiveToastInjected
+    archive.archiveSession(sid('one'))
+    await vi.waitFor(() => { expect(toast.hooks.toast.getSnapshot()?.kind).toBe('archived') })
+    const notice = toast.hooks.toast.getSnapshot()
+    if (notice?.kind !== 'archived') throw new Error('Missing archive notice')
+    display.filterAction(notice, b.locale.bind('workspace'), toast.dismissToast).onClick()
+    expect(viewInstance(b.slots).getSnapshot()).toMatchObject({ archivedFilter: 'default', tasks: { archivedFilter: 'show' } })
   })
 
   it('the notice share takes the notice down, undoes an archive, and shows the archived rows', async () => {

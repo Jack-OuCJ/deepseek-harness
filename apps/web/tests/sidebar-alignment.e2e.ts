@@ -35,7 +35,7 @@ async function measureRowActions(row: Locator) {
     const rowRect = element.getBoundingClientRect()
     const title = element.querySelector<HTMLElement>('[class*="title"]')
     if (title === null) throw new Error('row title not in the DOM')
-    const buttons = [...element.querySelectorAll<HTMLButtonElement>('button')]
+    const buttons = [...element.querySelectorAll<HTMLButtonElement>('button')].filter(button => button.getClientRects().length > 0)
     return {
       height: rowRect.height,
       overflows: element.scrollWidth > element.clientWidth,
@@ -563,7 +563,7 @@ describe('web e2e: sidebar search alignment and row action targets', () => {
     const restingBox = await row.boundingBox()
     await row.hover()
     const labels = kind === 'session'
-      ? [`Session actions for ${sessionTitle}`, 'Archive session', 'Pin session'] as const
+      ? ['Archive session', 'Pin session'] as const
       : [`Workspace actions for ${workspaceTitle}`, `New session in ${workspaceTitle}`] as const
     await row.getByRole('button', { name: labels[0], exact: true }).waitFor()
     const metrics = await measureRowActions(row)
@@ -601,22 +601,33 @@ describe('web e2e: sidebar search alignment and row action targets', () => {
     const selectedRows = page.locator('[role="tree"][aria-label="Sessions"] [aria-selected="true"]')
     const selectedKeys = await selectedRows.evaluateAll(rows => rows.map(row => row.getAttribute('data-row-key')))
     const expanded = await row.getAttribute('aria-expanded')
-    const menuButton = row.getByRole('button', { name: labels[0], exact: true })
     const menu = page.getByRole('menu')
-    const menuAction = kind === 'session' ? 'Pin session' : 'Rename'
-    const first = metrics.actions[0]
-    if (first === undefined) throw new Error('row has no menu trigger')
-    for (const point of first.points.slice(0, 4)) {
-      // Edge clicks exercise the enlarged target rather than the glyph's center.
-      await page.mouse.click(point.x, point.y)
-      await menu.getByRole('menuitem', { name: menuAction, exact: true }).waitFor()
-      expect(await selectedRows.evaluateAll(rows => rows.map(row => row.getAttribute('data-row-key')))).toEqual(selectedKeys)
-      expect(await row.getAttribute('aria-expanded')).toBe(expanded)
-      await page.keyboard.press('Escape')
-      await menu.waitFor({ state: 'detached' })
-      await menuButton.hover()
+    if (kind === 'session') {
+      for (const key of ['Shift+F10', 'ContextMenu']) {
+        await row.press(key)
+        await menu.getByRole('menuitem', { name: 'Pin session', exact: true }).waitFor()
+        // Navigate before dismissing: a shortcut alone need not switch focus modality.
+        await page.keyboard.press('ArrowDown')
+        await expect.poll(() => menu.evaluate(node => node.contains(document.activeElement))).toBe(true)
+        expect(await selectedRows.evaluateAll(rows => rows.map(row => row.getAttribute('data-row-key')))).toEqual(selectedKeys)
+        await page.keyboard.press('Escape')
+        await menu.waitFor({ state: 'detached' })
+      }
+    } else {
+      const first = metrics.actions[0]
+      if (first === undefined) throw new Error('row has no menu trigger')
+      for (const point of first.points.slice(0, 4)) {
+        // Edge clicks exercise the enlarged target rather than the glyph's center.
+        await page.mouse.click(point.x, point.y)
+        await menu.getByRole('menuitem', { name: 'Rename', exact: true }).waitFor()
+        expect(await selectedRows.evaluateAll(rows => rows.map(row => row.getAttribute('data-row-key')))).toEqual(selectedKeys)
+        expect(await row.getAttribute('aria-expanded')).toBe(expanded)
+        await page.keyboard.press('Escape')
+        await menu.waitFor({ state: 'detached' })
+        await row.getByRole('button', { name: labels[0], exact: true }).hover()
+      }
     }
-    const tooltipAnchor = row.getByRole('button', { name: labels[1], exact: true })
+    const tooltipAnchor = row.getByRole('button', { name: kind === 'session' ? labels[0] : labels[1], exact: true })
     const tooltip = page.getByRole('tooltip').filter({ hasText: kind === 'session' ? 'Archive' : 'New session' })
     await tooltipAnchor.hover()
     await tooltip.waitFor({ timeout: 10_000 })
@@ -628,7 +639,7 @@ describe('web e2e: sidebar search alignment and row action targets', () => {
     await page.mouse.move(1000, 400)
     await tooltip.waitFor({ state: 'detached' })
     if (kind === 'session') {
-      expect(await menuButton.evaluate(element => element === document.activeElement)).toBe(true)
+      expect(await row.evaluate(element => element === document.activeElement)).toBe(true)
       expect(await tooltipAnchor.isVisible()).toBe(true)
     }
     await page.mouse.click(1000, 400)

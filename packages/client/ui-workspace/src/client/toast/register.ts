@@ -40,7 +40,7 @@ export function registerToasts(
     filterAction: (notice, t, dismiss) => ({
       prefix: t(notice.kind === 'workspaceSessionsArchived' ? 'toast.workspaceSessionsArchivedFilter' : 'toast.archivedOr'),
       label: t('toast.archivedFilter'),
-      onClick: () => { dismiss(); actions.showArchived() },
+      onClick: () => { dismiss(); actions.showArchived(notice.section) },
     }),
   })
   ctx.slots.registerFactory({ name: 'workspace.toast.content', scope: 'root' }, WorkspaceToast)

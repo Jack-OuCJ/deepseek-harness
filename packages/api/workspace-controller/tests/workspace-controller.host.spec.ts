@@ -143,6 +143,16 @@ describe('WorkspaceController commands', () => {
     })
   })
 
+  it('assigns a nonblank initial title only when registering a new directory', async () => {
+    const { controller, root } = await harness()
+    const path = stageDir(root, 'alpha')
+    await expect(controller.create({ path, title: '  ' })).rejects.toMatchObject({ code: 'gateway/bad-request' })
+    const { workspace, created } = await controller.create({ path, title: ' Group A ' })
+    expect(created).toBe(true)
+    expect(workspace.title).toBe('Group A')
+    await expect(controller.create({ path, title: 'Group B' })).resolves.toEqual({ workspace, created: false })
+  })
+
   it('maps invalid paths, blank names, conflicts, and unknown ids to stable failures', async () => {
     const { controller, root } = await harness()
     const first = await controller.create({ path: stageDir(root, 'first') })

@@ -115,8 +115,7 @@ describe.skipIf(mode === 'record')('web e2e: workspace shortcuts', () => {
     await childRow.click()
     await expect.poll(() => childRow.getAttribute('aria-selected')).toBe('true')
     await bind('Archive session')
-    await sourceRow.hover()
-    await page.getByRole('button', { name: 'Session actions for T4 source', exact: true }).click()
+    await sourceRow.click({ button: 'right' })
     await page.getByRole('menu').waitFor()
     await compareOrRefreshGolden(join(root, 'session-menu.expected.md'),
       await captureStableAria(page, '[role="menu"]', scaffold.workspaceCwd), mode)

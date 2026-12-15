@@ -274,6 +274,7 @@
   display: inline-flex;
 }
 
+.touchMenu,
 .rowQuickActions {
   display: contents;
 }
@@ -301,6 +302,10 @@
    latches `:hover` on the row after the title has already returned: an
    unguarded rule would strand that row without its ellipsis. */
 @media (hover: hover) {
+  .touchMenu {
+    display: none;
+  }
+
   .sessionRow:hover {
     background-color: var(--dsw-alias-interactive-bg-hover);
   }

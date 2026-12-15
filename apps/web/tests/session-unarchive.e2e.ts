@@ -37,21 +37,6 @@ describe('web e2e: archived sessions are restored from the sidebar filter', () =
     return recent
   }
 
-  /**
-   * Reveal and click a row action, re-hovering if a projection update replaces
-   * the row before its hover-only button becomes visible.
-   * @param row - the row owning the action.
-   * @param name - accessible name of the action button.
-   */
-  async function clickHoverAction(row: Locator, name: string): Promise<void> {
-    const button = row.getByRole('button', { name })
-    await expect.poll(async () => {
-      await row.hover()
-      return await button.isVisible()
-    }, { timeout: 10_000 }).toBe(true)
-    await button.click()
-  }
-
   beforeAll(async () => {
     scaffold = await launchWebScaffold({})
     // Seed one cold session; with no Workspace registered it is the sidebar's
@@ -73,8 +58,7 @@ describe('web e2e: archived sessions are restored from the sidebar filter', () =
     onTestFailed(() => saveFailureShot(page, 'web-e2e-session-unarchive'))
     // Select the only visible Session, then give it a user-owned title: the
     // locator binds to the seed's own copy on both sides of the round trip.
-    const seededRow = (await showRecent()).locator('[role="treeitem"]')
-      .filter({ has: page.locator('button[aria-label^="Session actions for "]') })
+    const seededRow = (await showRecent()).locator(`[data-row-key="session:${SEED_ID}"]`)
     await expect.poll(() => seededRow.count(), { timeout: 10_000 }).toBe(1)
     await seededRow.click()
     await expect.poll(() => seededRow.getAttribute('aria-selected'), { timeout: 10_000 }).toBe('true')
@@ -87,7 +71,7 @@ describe('web e2e: archived sessions are restored from the sidebar filter', () =
 
     // Archive from the row menu: no confirmation dialog, and losing the last
     // visible Session withdraws the Recent section.
-    await clickHoverAction(sessionRow, `Session actions for ${title}`)
+    await sessionRow.click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'Archive session' }).click()
     await expect.poll(() => sessionRow.count(), { timeout: 10_000 }).toBe(0)
     await expect.poll(() => page.locator('[data-sidebar-section="recent"]').count(), { timeout: 10_000 }).toBe(0)
@@ -101,7 +85,7 @@ describe('web e2e: archived sessions are restored from the sidebar filter', () =
     await page.getByRole('menuitem', { name: 'All conversations (show archived)', exact: true }).click()
     await showRecent()
     await expect.poll(() => sessionRow.count(), { timeout: 10_000 }).toBe(1)
-    await clickHoverAction(sessionRow, `Session actions for ${title}`)
+    await sessionRow.click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'Unarchive session' }).click()
     await expect.poll(
       () => [...scaffold.ctx.workspaceRegistry.archivedSessionIds],

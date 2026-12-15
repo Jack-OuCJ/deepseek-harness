@@ -49,10 +49,11 @@ import type { EmptyWorkspaceOwnerProps } from '@deepseek-ai/dsh-client-ui-conver
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { SessionSearchResultItem } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { RemoteHostFacts } from '@deepseek-ai/dsh-api-remotes/client'
-import type { SessionActivity, WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
+import type { IWorkspaces, SessionActivity, WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
 import type { WorkspaceShortcutState } from '../shortcuts.ts'
+import type { WorkspaceSection } from '../task-days.ts'
 import type { StartSessionOptions } from '../navigation.ts'
 import type {} from './toast.ts'
 import type { createWorkspaceViewStore } from '../stores.ts'
@@ -141,8 +142,35 @@ export interface SessionRowTrailingOwnerProps {
   readonly sessionId: SessionId
 }
 
+/** Inputs supplied to one Workspace section's view menu. */
+export interface WorkspaceSectionMenuOwnerProps {
+  /** The section whose options are open. */
+  readonly section: WorkspaceSection
+  /** Dismiss this menu when selecting an action. */
+  readonly close: () => void
+}
+
+/** Identifies the Workspace that owns the trailing decoration. */
+export interface WorkspaceRowTrailingOwnerProps {
+  readonly workspaceId: WorkspaceId
+}
+
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface SlotMap {
+    /** MenuItemButton rows after the section's view options. Call close when selecting a row. */
+    'sidebar.workspaces.section.menu.item': {
+      kind: 'list'
+      scope: 'root'
+      inline: true
+      owner: WorkspaceSectionMenuOwnerProps
+    }
+    /** Non-interactive icons after the Workspace title, before the row's actions. */
+    'sidebar.workspace.row.trailing': {
+      kind: 'list'
+      scope: 'root'
+      inline: true
+      owner: WorkspaceRowTrailingOwnerProps
+    }
     /** Directory-flow hole under the conversation empty-state picker (declared by the WorkspacePicker entry). */
     'conversation.hero.workspace.directoryFlow': { kind: 'single'; scope: 'root'; owner: DirectoryFlowOwnerProps }
     /** Directory-flow hole under the sidebar browsing region (declared by the WorkspaceBrowser entry). */
@@ -170,7 +198,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
      * its pin marker, in ascending `order`. On hover-capable devices, hidden
      * while the row is hovered, has keyboard focus on itself or its actions, or
      * has an open menu. Hoverless devices keep the icons beside the menu
-     * trigger. Blank Sessions omit the slot. Occupants address their own data
+     * trigger. Search results keep the icons beside the title, including for archived
+     * results. Blank Sessions omit the slot. Occupants address their own data
      * by Session id; they must not bind or retain the Session.
      */
     'sidebar.session.row.trailing': { kind: 'list'; scope: 'root'; inline: true; owner: SessionRowTrailingOwnerProps }
@@ -219,13 +248,13 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
       } }
     }
     /**
-     * The hover buttons at the end of one Session row, in ascending `order`,
-     * after the "..." menu trigger. ui-workspace registers `archive` (100) and
+     * The hover buttons at the end of one Session row, in ascending `order`.
+     * ui-workspace registers `archive` (100) and
      * `pin` (200) here. An entry renders one icon button (or nothing, when its
      * action does not apply to the row) and owns the action it performs. Clicks
      * inside the strip stay in the strip, so the button needs no propagation
-     * handling to keep the row from opening. Hoverless devices hide this slot;
-     * contribute the action to the menu list as well for touch access.
+     * handling to keep the row from opening. Hoverless devices show only Unpin
+     * beside More; contribute other actions to the menu as well for touch access.
      */
     'sidebar.workspaces.session.row.action': { kind: 'list'; scope: 'root'; owner: SessionRowOwnerProps }
   }
@@ -295,8 +324,8 @@ export type WorkspaceBrowserInjected = {
   }
   /** Open the browser search and focus its input. */
   requestSearch: () => void
-  /** Request the existing directory picker. */
-  requestAddWorkspace: () => void
+  /** Request the directory picker for the specified section, or Projects when omitted. */
+  requestAddWorkspace: (section?: WorkspaceSection) => void
   /** Consume the directory-picker opening request. */
   closeAddWorkspace: () => void
   /** Publish directory interaction occupancy for command availability. */
@@ -335,7 +364,7 @@ export type WorkspaceBrowserInjected = {
   /** Remove a Session from the registry-global archived set (the search results' restore button). */
   unarchiveSession: (sessionId: SessionId) => Promise<void>
   /** Adopt a picked host directory as a real Workspace before targeting a Session. */
-  createWorkspace: (input: { path: string }) => Promise<WorkspaceView>
+  createWorkspace: IWorkspaces['create']
 }
 
 /** The browser's declared viewing store handle, shared with the row actions that write view state. */
@@ -355,10 +384,10 @@ export type SessionRowActionProps<Injected extends object = object> =
 
 /** One transient Workspace notice rendered by the overlay toast entry. */
 export type RowToast =
-  | { kind: 'archived'; sessionId: SessionId; message?: string; tone?: 'success' | 'warning' }
-  | { kind: 'stoppedAndArchived'; sessionId: SessionId; message?: string; tone?: 'success' | 'warning' }
+  | { kind: 'archived'; section?: WorkspaceSection; sessionId: SessionId; message?: string; tone?: 'success' | 'warning' }
+  | { kind: 'stoppedAndArchived'; section?: WorkspaceSection; sessionId: SessionId; message?: string; tone?: 'success' | 'warning' }
   /** A Workspace's Sessions were archived together; `count` is how many this action archived. */
-  | { kind: 'workspaceSessionsArchived'; count: number }
+  | { kind: 'workspaceSessionsArchived'; section?: WorkspaceSection; count: number }
   /** Archiving a Workspace's Sessions was refused because `count` of them still run work. */
   | { kind: 'workspaceSessionsActive'; count: number }
   /** Archiving a Workspace's Sessions failed for any other reason. */
@@ -508,8 +537,8 @@ export interface RowToastInjected {
 export interface RowToastActions {
   /** Undo an archive from its notice. */
   undoArchive: (sessionId: SessionId) => void
-  /** Switch the archived filter to "show" so the archived row is back in view. */
-  showArchived: () => void
+  /** Show archived rows in the specified section, or Projects when omitted. */
+  showArchived: (section?: WorkspaceSection) => void
   /** Open the fork source without retrying the fork. */
   openForkSource: (sessionId: SessionId) => void
 }
@@ -541,6 +570,8 @@ export type WorkspaceBrowserProps =
   & PropsRenderFactories
   & PropsRenderSlots<
     | 'sidebar.workspaces.directoryFlow'
+    | 'sidebar.workspaces.section.menu.item'
+    | 'sidebar.workspace.row.trailing'
     | 'sidebar.workspaces.session.row.action'
     | 'sidebar.session.row.trailing'
     | 'sidebar.session.row.leading'

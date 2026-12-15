@@ -3,6 +3,33 @@
 import type { WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { WorkspaceBrowserProps } from './contract/slots.ts'
 
+/** Workspace sections remain stable across date groups and view options. */
+export type WorkspaceSection = 'projects' | 'tasks'
+
+const TASK_PREFIX = '[Agent]'
+
+/**
+ * Classify a Workspace independently of Session visibility or calendar grouping.
+ * @param workspace - Current Workspace from the registry snapshot.
+ * @returns The section that owns its Sessions.
+ */
+export function sectionForWorkspace(workspace: Pick<WorkspaceView, 'title'>): WorkspaceSection {
+  return workspace.title.startsWith(TASK_PREFIX) ? 'tasks' : 'projects'
+}
+
+/**
+ * Use the selected directory name even if its canonical target belongs to another section.
+ * @param title - Chosen directory's display name.
+ * @param section - Requested sidebar section. Omit for the unscoped picker.
+ * @returns A title override, or undefined to use the Host's directory name.
+ */
+export function initialWorkspaceTitle(title: string, section?: WorkspaceSection): string | undefined {
+  if (section === undefined) return undefined
+  if (sectionForWorkspace({ title }) === section) return title
+  const prefix = section === 'tasks' ? TASK_PREFIX : '[Project]'
+  return `${prefix} ${title}`
+}
+
 function localDayKey(instant: number, offset: number): string {
   const local = new Date(instant)
   // Shift the local calendar date in UTC so daylight saving cannot change the day.
@@ -42,7 +69,7 @@ export function todayKey(today: number): string {
  * calendar days, or the actual YYYYMMDD key (including dates ahead of the browser's calendar).
  */
 export function taskDay(workspace: WorkspaceView, today: number): string | undefined {
-  if (!workspace.title.startsWith('[Agent]')) return undefined
+  if (sectionForWorkspace(workspace) !== 'tasks') return undefined
   const day = parentDay(workspace.path) ?? localDayKey(Date.parse(workspace.createdAt), 0)
   return day < localDayKey(today, -6) ? 'earlier' : day
 }

@@ -53,8 +53,14 @@ describe('web e2e: workspace management (create / rename / grouping / hover affo
    * the path-edit affordance. Adding is the header button's only action, so
    * the click lands in the dialog with no menu in between.
    */
-  async function browseTo(path: string): Promise<Locator> {
-    await (await revealSidebarProjects(page)).getByRole('button', { name: 'Add workspace', exact: true }).click()
+  async function browseTo(path: string, tasks = false): Promise<Locator> {
+    if (tasks) {
+      const section = page.locator('[data-sidebar-section="tasks"]')
+      await section.getByRole('button', { name: 'Tasks', exact: true }).hover()
+      await section.getByRole('button', { name: 'Add task workspace', exact: true }).click()
+    } else {
+      await (await revealSidebarProjects(page)).getByRole('button', { name: 'Add workspace', exact: true }).click()
+    }
     const dialog = page.getByRole('dialog', { name: 'Select Workspace Directory' })
     await dialog.waitFor({ timeout: 10_000 })
     await dialog.getByRole('button', { name: 'Edit path' }).click()
@@ -514,14 +520,12 @@ describe('web e2e: workspace management (create / rename / grouping / hover affo
    * blank Session from a deleted Workspace may also be visible, without actions.
    * @returns the session row locator, already present.
    */
-  async function seededSessionRow(target = page) {
+  async function seededSessionRow(target = page, id = SEED_ID) {
     const recent = target.locator('[data-sidebar-section="recent"]')
     const header = recent.getByRole('treeitem', { name: 'Recent', exact: true })
     await header.waitFor({ timeout: 10_000 })
     if (await header.getAttribute('aria-expanded') !== 'true') await header.click()
-    // CSS includes the actions button while it is hidden until row hover.
-    const rows = recent.locator('[role="treeitem"]')
-      .filter({ has: target.locator('button[aria-label^="Session actions for "]') })
+    const rows = recent.locator(`[data-row-key="session:${id}"]`)
     await expect.poll(() => rows.count(), { timeout: 10_000 }).toBe(1)
     return rows.first()
   }
@@ -611,11 +615,7 @@ describe('web e2e: workspace management (create / rename / grouping / hover affo
       await hoverPage.clock.runFor(800)
       await card.waitFor()
       await observe('details')
-      await row.getByRole('button', { name: /^Session actions for / }).hover()
-      await hoverPage.clock.runFor(1000)
-      expect(await tooltip.count()).toBe(0)
-      expect(await card.count()).toBe(1)
-      await observe('more-hover')
+      expect(await row.getByRole('button', { name: /^Session actions for / }).count()).toBe(0)
 
       await row.getByRole('button', { name: 'Archive session', exact: true }).hover()
       await hoverPage.clock.runFor(499)
@@ -641,8 +641,7 @@ describe('web e2e: workspace management (create / rename / grouping / hover affo
       expect(await card.count()).toBe(1)
       await observe('back-to-title')
 
-      const menu = row.getByRole('button', { name: /^Session actions for / })
-      await menu.click()
+      await title.click({ button: 'right' })
       await hoverPage.clock.runFor(1000)
       await hoverPage.getByRole('menu').waitFor()
       expect(await card.count()).toBe(0)
@@ -687,7 +686,7 @@ describe('web e2e: workspace management (create / rename / grouping / hover affo
       ownedPage = hoverPage
       const consoleWatch = watchConsole(hoverPage)
       await hoverPage.goto(hoverScaffold.authenticatedUrl)
-      const session = await seededSessionRow(hoverPage)
+      const session = await seededSessionRow(hoverPage, sessionId)
       const sessionTitle = await session.locator('[class*="title"]').innerText()
       const workspace = (title: string) => hoverPage.locator('[data-row-key^="workspace:"]')
         .filter({ hasText: title }).locator('[class*="title"]')
@@ -831,21 +830,13 @@ describe('web e2e: workspace management (create / rename / grouping / hover affo
   it('keeps an open row menu up while the pointer moves between trigger and list', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-ws-row-menu'))
     const sessionRow = await seededSessionRow()
-    // The trigger is display:none until its row hovers.
-    const trigger = sessionRow.locator('button[aria-label^="Session actions for "]')
-    const triggerName = await trigger.getAttribute('aria-label')
-    if (triggerName === null) throw new Error('seeded Session row has no actions label')
-    await clickHoverAction(sessionRow, triggerName)
+    await sessionRow.click({ button: 'right' })
     const item = page.getByRole('menuitem', { name: 'Rename' })
     await item.waitFor({ timeout: 5_000 })
-    // Into the list, then back up to the trigger across the 4px gap below it:
-    // without the gap-crossing grace, that return trip fires the list's
-    // pointerleave and closes the menu — a hesitating pointer loses it.
-    // Order matters — clicking leaves the pointer ON the trigger, so entering
-    // the list has to come first for the return to be a real departure.
+    // Return to the unobscured end of the row, then back to the menu.
     await item.hover()
     await page.waitForTimeout(POINTER_TRANSIT_MS)
-    await trigger.hover()
+    await sessionRow.hover({ position: { x: 8, y: 8 } })
     await page.waitForTimeout(POINTER_HOLD_MS)
     expect(await page.getByRole('menuitem', { name: 'Rename' }).count()).toBe(1)
     // ...and back down into the list, which must still be there to enter.
@@ -877,9 +868,9 @@ describe('web e2e: workspace management (create / rename / grouping / hover affo
     await expect.poll(() => sessionRow.getAttribute('aria-selected'), { timeout: 10_000 }).toBe('true')
     const recent = page.locator('[data-sidebar-section="recent"]')
     await expect.poll(() => recent.locator('[data-row-key^="session:"]').count(), { timeout: 10_000 }).toBe(1)
-    // Row menu: hover reveals the actions button; Archive session commits
+    // Archive session commits
     // without a confirmation dialog (non-destructive: log + accounting stay).
-    await clickHoverAction(sessionRow, `Session actions for ${title}`)
+    await sessionRow.click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'Archive session' }).click()
     // The row disappears on the archive-set echo; with no other visible
     // stray, the Recent section disappears.
@@ -1027,6 +1018,33 @@ describe('web e2e: workspace management (create / rename / grouping / hover affo
     ), { timeout: 10_000 }).toBe('folder-group')
     expect([...parentWorkspace.sessionIds]).toEqual(previousParentSessionIds)
     expect([...childWorkspace.sessionIds]).toEqual(childSessionIds)
+    expect(tripwire.pageErrors).toEqual([])
+  })
+
+  it('adds a task through the picker and keeps its flat list independent of Projects after reload', async () => {
+    const path = join(scaffold.workspaceCwd, 'new-ticket')
+    await mkdir(path)
+    const tasks = page.locator('[data-sidebar-section="tasks"]')
+    const projects = page.locator('[data-sidebar-section="projects"]')
+    const picker = await browseTo(path, true)
+    await page.keyboard.press('Escape')
+    await picker.waitFor({ state: 'hidden' })
+    expect(await scaffold.ctx.workspaceRegistry.resolveByPath(path)).toBeUndefined()
+    await browseTo(path, true)
+    await picker.getByRole('button', { name: 'Open', exact: true }).click()
+    await tasks.getByText('[Agent] new-ticket', { exact: true }).waitFor()
+    const selected = tasks.getByRole('treeitem', { selected: true })
+    await selected.waitFor()
+    await tasks.getByRole('button', { name: 'Tasks', exact: true }).hover()
+    await tasks.getByRole('button', { name: 'Task view options', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'In one list', exact: true }).click()
+    await tasks.getByRole('tree', { name: 'Tasks', exact: true }).waitFor()
+    const warningStart = tripwire.warnings.length
+    await page.reload({ waitUntil: 'load' })
+    await tasks.getByRole('tree', { name: 'Tasks', exact: true }).waitFor()
+    await projects.getByText('folder-group', { exact: true }).waitFor()
+    acknowledgeReloadConnectionLoss(tripwire, warningStart)
+    expect(await tasks.getByText('[Agent] new-ticket', { exact: true }).count()).toBe(0)
     expect(tripwire.pageErrors).toEqual([])
   })
 

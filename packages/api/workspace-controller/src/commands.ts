@@ -45,17 +45,21 @@ export class WorkspaceCommands {
 
   /**
    * Create or resolve one Workspace over an existing directory.
-   * @param request - directory path to register.
+   * @param request - directory path to register and optional initial title.
    * @returns the Workspace and whether this call created it.
    */
   create(request: WorkspaceCreateRequest): Promise<WorkspaceCreateValue> {
+    const title = request.title?.trim()
+    if (title === '') {
+      return Promise.reject(new RemoteError('gateway/bad-request', 'Workspace creation requires a non-blank title when supplied', {}))
+    }
     return this.enqueue(async () => {
       try {
         const existing = await this.ctx.workspaceRegistry.resolveByPath(request.path)
         if (existing !== undefined) {
           return { workspace: workspaceView(existing), created: false }
         }
-        const workspace = await this.ctx.workspaceRegistry.create(request.path)
+        const workspace = await this.ctx.workspaceRegistry.create(request.path, title)
         return { workspace: workspaceView(workspace), created: true }
       } catch (error) {
         if (remoteErrorOf(error) !== undefined) throw error

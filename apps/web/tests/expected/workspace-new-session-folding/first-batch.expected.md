@@ -6,9 +6,8 @@
   - treeitem "Untitled"
   - treeitem "Untitled"
   - treeitem "Untitled"
-  - treeitem "Untitled Session actions for Untitled Archive session Pin session":
+  - treeitem "Untitled Archive session Pin session":
     - text: Untitled
-    - button "Session actions for Untitled"
     - button "Archive session"
     - button "Pin session"
   - treeitem "Untitled"

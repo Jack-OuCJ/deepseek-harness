@@ -241,6 +241,17 @@ export function pinCurrentBlank(
  */
 export type ArchivedFilter = 'default' | 'show' | 'only'
 
+/** Search can span sections with different archive choices. */
+export type SearchArchiveFilter = ArchivedFilter | ((id: SessionId) => ArchivedFilter)
+
+function searchableSession(
+  summary: SessionSummary | undefined, current: SessionId | undefined,
+  archived: ReadonlySet<SessionId>, filter: SearchArchiveFilter,
+): summary is SessionSummary {
+  if (!summary || summary.blank) return false
+  return sessionVisible(summary, current, archived, typeof filter === 'function' ? filter(summary.id) : filter)
+}
+
 /**
  * Ordinary sessions are visible; among blank sessions, only the current one
  * is visible. Subagent children use their parent header catalog, and side
@@ -568,7 +579,7 @@ export function sessionSearchIndex(
   list: SessionListState,
   workspaces: readonly WorkspaceView[],
   archivedSessionIds: readonly SessionId[],
-  archivedFilter: ArchivedFilter,
+  archivedFilter: SearchArchiveFilter,
   previous?: TextSearchIndex<SessionSummary>,
 ): TextSearchIndex<SessionSummary> {
   const archived = new Set(archivedSessionIds)
@@ -576,7 +587,7 @@ export function sessionSearchIndex(
   const labelOf = workspaceLabels(workspaces)
   const visible = list.ids.filter((id) => {
     const summary = list.byId[id]
-    return summary !== undefined && !summary.blank && sessionVisible(summary, current, archived, archivedFilter)
+    return searchableSession(summary, current, archived, archivedFilter)
   })
   const sessions = orderByRecency(visible, list.byId).map(id => list.byId[id] as SessionSummary)
   const keys = (summary: SessionSummary): SearchKeys => ({ fuzzy: [sessionTitle(summary), labelOf(summary)], substring: [summary.id] })
@@ -604,7 +615,7 @@ export function deriveSearchResults(
   workspaces: readonly WorkspaceView[],
   query: string,
   archivedSessionIds: readonly SessionId[],
-  archivedFilter: ArchivedFilter,
+  archivedFilter: SearchArchiveFilter,
   statuses: SessionStatuses,
   content: { items: readonly SessionSearchResultItem[]; hasMore: boolean },
   limit: number,
@@ -631,7 +642,7 @@ export function deriveSearchResults(
   for (const summary of orderedLocal) include(summary)
   for (const item of content.items) {
     const summary = list.byId[item.sessionId]
-    if (summary !== undefined && !summary.blank && sessionVisible(summary, current, archived, archivedFilter)) include(summary)
+    if (searchableSession(summary, current, archived, archivedFilter)) include(summary)
   }
 
   return {

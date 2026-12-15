@@ -400,14 +400,7 @@ describe('web e2e: message IconActions and clocks on settled history', () => {
     // The row action owns a distinct ui-workspace injection from the message
     // action above, so exercise both through the loaded app before capture.
     const sourceRow = page.locator('[role="treeitem"][aria-selected="true"]')
-    const rowBox = await sourceRow.boundingBox()
-    if (rowBox === null) throw new Error('fork source row has no layout box')
-    const actionButton = sourceRow.locator('button[aria-label^="Session actions for "]')
-    await sourceRow.hover({ position: { x: rowBox.width - 16, y: rowBox.height / 2 } })
-    await expect.poll(() => actionButton.isVisible(), { timeout: 2_000 }).toBe(true)
-    const buttonBox = await actionButton.boundingBox()
-    if (buttonBox === null) throw new Error('fork source row action has no layout box')
-    await page.mouse.click(buttonBox.x + buttonBox.width / 2, buttonBox.y + buttonBox.height / 2)
+    await sourceRow.click({ button: 'right' })
     const beforeNested = new Set(scaffold.ctx.agents.list().map(agent => agent.id))
     await page.getByRole('menuitem', { name: 'Fork session' }).click()
     await expect.poll(
@@ -448,8 +441,7 @@ describe('web e2e: message IconActions and clocks on settled history', () => {
     await row.waitFor()
     acknowledgeReloadConnectionLoss(tripwire, warningStart)
     expect(scaffold.ctx.agents.get(id)).toBeUndefined()
-    await row.hover()
-    await row.locator('button[aria-label^="Session actions for "]').click()
+    await row.click({ button: 'right' })
     const existing = new Set(scaffold.ctx.agents.list().map(agent => agent.id))
     await page.getByRole('menuitem', { name: 'Fork session', exact: true }).click()
     await expect.poll(() => scaffold.ctx.agents.list().some(agent => !existing.has(agent.id))).toBe(true)
@@ -490,8 +482,7 @@ describe('web e2e: message IconActions and clocks on settled history', () => {
     page.on('request', trackFork)
     const existing = new Set(scaffold.ctx.agents.list().map(agent => agent.id))
     try {
-      await row.hover()
-      await row.locator('button[aria-label^="Session actions for "]').click()
+      await row.click({ button: 'right' })
       await page.getByRole('menuitem', { name: 'Fork session', exact: true }).click()
       const notice = page.getByRole('alert').filter({ hasText: 'Open the original session to complete migration before creating a branch.' })
       await notice.waitFor()

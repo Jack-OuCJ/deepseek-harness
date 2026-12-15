@@ -88,7 +88,8 @@ it.each([false, true])('keeps workspace and archived search actions reachable wi
   await openFixture()
   if (!hasTouch) await row.hover()
   const actions = row.getByRole('button', { name: /^Session actions for / })
-  await activate(actions)
+  const openMenu = () => hasTouch ? activate(actions) : row.click({ button: 'right' })
+  await openMenu()
   const archive = page.getByRole('menuitem', { name: 'Archive session', exact: true })
   const shortcut = archive.locator('[aria-hidden="true"]').filter({ has: page.locator('kbd') })
   await archive.waitFor()
@@ -100,7 +101,7 @@ it.each([false, true])('keeps workspace and archived search actions reachable wi
     await page.setViewportSize({ width: 390, height: 900 })
     await page.locator('[data-sidebar-drawer]').waitFor()
     await page.locator('[data-shell-leading]').getByRole('button', { name: 'Open sidebar', exact: true }).tap()
-    await activate(actions)
+    await openMenu()
     await archive.waitFor()
   }
   for (const key of ['ArrowDown', 'Home']) {
@@ -116,7 +117,7 @@ it.each([false, true])('keeps workspace and archived search actions reachable wi
     }
     await page.keyboard.press('Escape')
     if (!hasTouch) await row.hover()
-    await activate(actions)
+    await openMenu()
     await archive.waitFor()
     expect(await shortcut.isVisible()).toBe(!hasTouch)
   }
@@ -124,7 +125,7 @@ it.each([false, true])('keeps workspace and archived search actions reachable wi
     await page.keyboard.press('Escape')
     await page.setViewportSize({ width: 1280, height: 900 })
     await page.locator('[data-sidebar-drawer]').waitFor({ state: 'detached' })
-    await activate(actions)
+    await openMenu()
     await archive.waitFor()
   }
   await activate(archive)

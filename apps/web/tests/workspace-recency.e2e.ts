@@ -91,7 +91,7 @@ describe('web e2e: workspace recency', () => {
     }
     const captureSidebar = async (): Promise<string> => {
       await revealSidebarProjects(page)
-      await expect.poll(() => page.getByRole('button', { name: /^Session actions for / }).count()).toBe(0)
+      await expect.poll(() => page.getByRole('button', { name: 'Archive session', exact: true }).count()).toBe(0)
       return captureStableAria(page, '[role="tree"][aria-label="Sessions"]', scaffold.workspaceCwd)
     }
     await expect.poll(titles).toEqual(TITLES)
@@ -199,7 +199,7 @@ describe('web e2e: workspace recency', () => {
     const forked = `${TITLES[1]!} (1)`
     await expect.poll(titles).toEqual(['New Session', TITLES[0], forked, TITLES[1], TITLES[2]])
     await revealSidebarProjects(page)
-    await expect.poll(() => page.getByRole('button', { name: /^Session actions for / }).count()).toBe(0)
+    await expect.poll(() => page.getByRole('button', { name: 'Archive session', exact: true }).count()).toBe(0)
     await compareOrRefreshGolden(
       join(SNAPSHOT_DIR, 'manual-fork.expected.md'),
       await captureStableAria(page, '[role="tree"][aria-label="Sessions"]', scaffold.workspaceCwd), MODE,

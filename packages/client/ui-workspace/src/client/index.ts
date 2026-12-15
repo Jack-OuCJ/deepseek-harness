@@ -52,7 +52,9 @@ import {
 } from './contract/slots.ts'
 import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from './shortcuts.ts'
 import { installDockUnreadBadge } from './dock-unread.ts'
+import { sectionForWorkspace, type WorkspaceSection } from './task-days.ts'
 import { UiWorkspaceService } from './navigation.ts'
+import { createViewOrderSync } from './pin-order.ts'
 import { createWorkspaceViewStore } from './stores.ts'
 import { WorkspaceBrowser } from './rows/WorkspaceBrowser.tsx'
 import { ArchiveSessionRowButton, SessionArchiveConfirmDialog } from './session-actions/ArchiveSession.tsx'
@@ -247,11 +249,16 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
       uiWorkspace.unpinSession(sessionId).catch(() => { notify({ kind: 'unpinFailed' }) })
     },
   })
+  const archiveSection = (sessionId: SessionId) => {
+    const workspace = workspaces.list.getSnapshot().items.find(item => item.sessionIds.includes(sessionId))
+    if (workspace && sectionForWorkspace(workspace) === 'tasks') return { section: 'tasks' as const }
+    return {}
+  }
   ctx.on('workspace/archive-followup-failed', (sessionId, text) => {
-    if (archivedSet.getSnapshot().has(sessionId)) notify({ kind: 'archived', sessionId, message: text, tone: 'warning' })
+    if (archivedSet.getSnapshot().has(sessionId)) notify({ kind: 'archived', ...archiveSection(sessionId), sessionId, message: text, tone: 'warning' })
   })
   ctx.on('workspace/archive-followup-settled', (sessionId) => {
-    if (archivedSet.getSnapshot().has(sessionId)) notify({ kind: 'archived', sessionId })
+    if (archivedSet.getSnapshot().has(sessionId)) notify({ kind: 'archived', ...archiveSection(sessionId), sessionId })
   })
   const archiveNotice = async (sessionId: SessionId, kind: 'archived' | 'stoppedAndArchived'): Promise<void> => {
     let message: ArchiveNotice | undefined
@@ -260,7 +267,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     } catch (error) {
       console.warn('session archive notice unavailable:', error)
     }
-    notify({ kind, sessionId, ...message === undefined ? {} : { message: message.text, tone: message.tone } })
+    notify({ kind, sessionId, ...archiveSection(sessionId), ...message === undefined ? {} : { message: message.text, tone: message.tone } })
   }
   const archiveInjected = (): ArchiveSessionInjected => ({
     hooks: { archived: archivedSet },
@@ -317,7 +324,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   })
   const toastActions = {
     undoArchive: unarchiveSession,
-    showArchived: () => { viewInstance.actions.setArchivedFilter('show') },
+    showArchived: (section?: WorkspaceSection) => { viewInstance.actions.setArchivedFilter('show', section) },
     openForkSource: (sessionId: SessionId) => {
       if (workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId)) {
         notify({ kind: 'archivedNotOpenable' })
@@ -361,7 +368,9 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   // list filter; a Host refusal for running work archives none of them.
   const archiveAllSessions = (workspaceId: WorkspaceId): void => {
     uiWorkspace.archiveAllSessions(workspaceId).then((archived) => {
-      notify({ kind: 'workspaceSessionsArchived', count: archived.length })
+      const workspace = workspaces.list.getSnapshot().items.find(item => item.workspaceId === workspaceId)
+      const section = workspace ? sectionForWorkspace(workspace) : 'projects'
+      notify({ kind: 'workspaceSessionsArchived', count: archived.length, section })
       if (archived.length > 0) ctx.emit('workspace/sessions-archived', archived)
     }).catch((reason: unknown) => {
       // Client plugin bundles do not share error-class identity, so the check goes by name.
@@ -418,22 +427,31 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   })
   // Each registration declares its owned children in the same call; slot
   // injection follows both the owner and declaration HMR lifetimes.
-  ctx.slots.inject('sidebar.workspaces', () => ctx.slots.register(
-    {
-      name: 'sidebar.workspaces',
-      children: {
-        'sidebar.workspaces.directoryFlow': { kind: 'single', scope: 'root' },
-        'sidebar.workspaces.session.row.action': { kind: 'list', scope: 'root' },
-        'sidebar.session.row.leading': { kind: 'list', scope: 'root', inline: true },
-        'sidebar.session.row.trailing': { kind: 'list', scope: 'root', inline: true },
-        'sidebar.session.row.hover': { kind: 'list', scope: 'root' },
+  ctx.slots.inject('sidebar.workspaces', function* () {
+    const sync = createViewOrderSync(viewInstance)
+    const refresh = () => { sync(sessions.list.getSnapshot(), workspaces.list.getSnapshot()) }
+    yield sessions.list.subscribe(refresh)
+    yield workspaces.list.subscribe(refresh)
+    refresh()
+    yield ctx.slots.register(
+      {
+        name: 'sidebar.workspaces',
+        children: {
+          'sidebar.workspaces.directoryFlow': { kind: 'single', scope: 'root' },
+          'sidebar.workspaces.section.menu.item': { kind: 'list', scope: 'root', inline: true },
+          'sidebar.workspace.row.trailing': { kind: 'list', scope: 'root', inline: true },
+          'sidebar.workspaces.session.row.action': { kind: 'list', scope: 'root' },
+          'sidebar.session.row.leading': { kind: 'list', scope: 'root', inline: true },
+          'sidebar.session.row.trailing': { kind: 'list', scope: 'root', inline: true },
+          'sidebar.session.row.hover': { kind: 'list', scope: 'root' },
+        },
+        store: viewStore,
+        inject: browserInjected,
+        locale: NS,
       },
-      store: viewStore,
-      inject: browserInjected,
-      locale: NS,
-    },
-    WorkspaceBrowser,
-  ))
+      WorkspaceBrowser,
+    )
+  })
   ctx.slots.inject('contextMenu.content', () => ctx.slots.register({
     name: 'contextMenu.content', key: 'session',
     children: { 'sidebar.workspaces.session.menu.item': {

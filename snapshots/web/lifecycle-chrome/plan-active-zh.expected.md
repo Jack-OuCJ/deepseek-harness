@@ -14,6 +14,9 @@
 - tree "会话":
   - treeitem "workspace" [expanded]
   - treeitem "新会话" [selected]
+- button "任务" [expanded]
+- button "任务视图选项"
+- button "添加任务工作区"
 - button "账号菜单": 更多
 - banner:
   - button "打开右侧边栏"

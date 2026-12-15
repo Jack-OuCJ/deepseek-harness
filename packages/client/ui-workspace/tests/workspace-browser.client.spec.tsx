@@ -16,6 +16,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import type { DirectoryFlowOwnerProps, WorkspaceActionRequest, WorkspaceBrowserProps } from '../src/client/contract/slots.ts'
+import { createViewOrderSync } from '../src/client/pin-order.ts'
 import { createWorkspaceShortcutControls } from '../src/client/shortcuts.ts'
 import { createWorkspaceViewStore, FLAT_SESSION_ORDER_KEY } from '../src/client/stores.ts'
 import { UNGROUPED_KEY } from '../src/client/tree.ts'
@@ -161,8 +162,12 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
     t,
     ...overrides,
   }
+  // The fixture supplies static selector snapshots instead of Controller subscriptions.
+  const sync = createViewOrderSync(store)
+  const publish = () => { sync(props.useSessions(s => s), props.useWorkspaces(s => s)) }
+  publish()
   const view = render(<WorkspaceBrowser {...props} />)
-  return { view, props, store, controls, openDialog: (workspaceId: WorkspaceId, displayTitle: string, action: 'rename' | 'delete') => {
+  return { view, props, store, controls, publish, openDialog: (workspaceId: WorkspaceId, displayTitle: string, action: 'rename' | 'delete') => {
     const storedTitle = props.useWorkspaces(state => state.items.find(row => row.workspaceId === workspaceId)?.title ?? displayTitle)
     act(() => { request.set({ action, workspaceId, displayTitle, storedTitle }) })
   } }
@@ -171,6 +176,7 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
 /** Re-render with (possibly) changed props — WorkspaceBrowser has no side channel. */
 function rerender(b: ReturnType<typeof mount>, overrides: Partial<WorkspaceBrowserProps>) {
   Object.assign(b.props, overrides)
+  act(b.publish)
   b.view.rerender(<WorkspaceBrowser {...b.props} />)
 }
 
@@ -184,6 +190,125 @@ describe('WorkspaceBrowser sections', () => {
   }
   const task = (id: string, offset: number) => ({
     ...workspace(id, [id], `[Agent] ${id}-0123456789ab`), path: `/work/${day(offset)}/${id}`,
+  })
+
+  it('renders extensions for the owning section and Workspace without adding separators', () => {
+    mount({
+      useWorkspaces: hook(workspaceState([workspace('alpha', []), task('beta', 0)])),
+      renderSlot: (name: string, owner: object) => {
+        if (name === 'sidebar.workspace.row.trailing' && 'workspaceId' in owner) {
+          return <span role="img" aria-label={`Badge ${owner.workspaceId}`} />
+        }
+        if (name !== 'sidebar.workspaces.section.menu.item') return null
+        const { section, close } = owner as { section: string; close: () => void }
+        return <button type="button" role="menuitem" onClick={close}>{`Action ${section}`}</button>
+      },
+    })
+    for (const [label, section, id] of [['视图选项', 'projects', 'alpha'], ['任务视图选项', 'tasks', 'beta']] as const) {
+      expect(screen.getByRole('img', { name: `Badge ${id}` }).closest('[role="treeitem"]')?.textContent).toContain(id)
+      fireEvent.click(button(label))
+      expect(screen.getAllByRole('separator')).toHaveLength(2)
+      fireEvent.click(screen.getByRole('menuitem', { name: `Action ${section}` }))
+      expect(screen.queryByRole('menu')).toBeNull()
+    }
+  })
+
+  it('persists independent task and project views, manual order and filters through search and reload', () => {
+    const ticket = { ...task('ticket', -2), sessionIds: ['job-a', 'job-b', 'job-old', 'job-pin'].map(sid) }
+    const props = {
+      useWorkspaces: hook(workspaceState([workspace('alpha', ['chat', 'chat-old']), ticket],
+        [sid('job-old'), sid('chat-old')], [sid('job-pin')])),
+      useSessions: hook(sessionState(['job-a', 'job-b', 'chat', 'chat-old', 'job-old', 'job-pin'].map((id, i) => summary(id, i)))),
+    }
+    const select = (menu: string, name: string) => {
+      fireEvent.click(button(menu))
+      fireEvent.click(screen.getByRole('menuitem', { name }))
+    }
+    const b = mount(props)
+    select('任务视图选项', '单列表')
+    expect(screen.getByText('alpha')).toBeTruthy()
+    expect(screen.queryByText(ticket.title)).toBeNull()
+    const a = screen.getByText('job-a').closest<HTMLElement>('[role="treeitem"]')!
+    const target = screen.getByText('job-b').closest<HTMLElement>('[role="treeitem"]')!
+    fireEvent.dragStart(a, { dataTransfer: dragData() })
+    fireDrag(target, 'drop', -1)
+    select('任务视图选项', '全部对话（显示已归档）')
+    select('视图选项', '最近更新')
+    select('视图选项', '仅显示已归档')
+    b.view.unmount()
+    mount(props)
+    fireEvent.click(screen.getByText('alpha'))
+    expect(screen.getAllByRole('treeitem').map(row => row.textContent)).toEqual([
+      'job-pin', 'alpha', 'chat-old', 'job-old', 'job-a', 'job-b',
+    ])
+    select('视图选项', '单列表')
+    select('任务视图选项', '隐藏已归档')
+    fireEvent.click(button('搜索会话'))
+    fireEvent.change(screen.getByPlaceholderText('搜索会话名称'), { target: { value: 'old' } })
+    expect(screen.getByText('chat-old')).toBeTruthy()
+    expect(screen.queryByText('job-old')).toBeNull()
+    fireEvent.click(button('清除搜索'))
+    select('任务视图选项', '按工作区')
+    expect(screen.getByText(ticket.title)).toBeTruthy()
+    expect(screen.queryByText('alpha')).toBeNull()
+    expect(screen.getByText('chat-old')).toBeTruthy()
+  })
+
+  it.each([
+    ['添加任务工作区', '/links/[Agent] Alias', 'real', '[Agent] Alias'],
+    ['添加工作区', '/links/Alias', '[Agent] real', 'Alias'],
+    ['添加任务工作区', '/links/  [Agent] Alias  ', 'real', '[Agent] Alias'],
+    ['添加工作区', '/links/  [Agent] Alias  ', 'real', '[Project] [Agent] Alias'],
+  ])('preserves the requested section when %s resolves %s to another directory', async (action, path, canonical, expected) => {
+    const b = mount({
+      createWorkspace: vi.fn(async ({ title }: { path: string; title?: string }) => workspace(canonical, [], title)),
+      renderSlot: (name: string, owner: object) => {
+        if (name !== 'sidebar.workspaces.directoryFlow') return null
+        const flow = owner as DirectoryFlowOwnerProps
+        return flow.open && <button onClick={() => { flow.onPicked(path) }}>Pick alias</button>
+      },
+    })
+    fireEvent.click(button(action))
+    await act(async () => { fireEvent.click(button('Pick alias')) })
+    expect(b.props.createWorkspace).toHaveBeenCalledWith({ path, title: expected })
+    expect(b.props.startSession).toHaveBeenCalledWith(wid(canonical), { clearPreviousDraft: false })
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('can add the first task, cancel, retry a section conflict, and return to adding projects', async () => {
+    const createWorkspace = vi.fn(async ({ path, title }: { path: string; title?: string }) => {
+      if (path === '/existing') return workspace('existing', [])
+      return workspace(path, [], title)
+    })
+    const b = mount({
+      createWorkspace,
+      renderSlot: (name: string, owner: object) => {
+        if (name !== 'sidebar.workspaces.directoryFlow') return null
+        const flow = owner as DirectoryFlowOwnerProps
+        return flow.open && <div>
+          <button onClick={flow.onCancel}>Cancel picker</button>
+          {['/existing', '/work/ticket', '/alpha'].map(path => (
+            <button key={path} onClick={() => { flow.onPicked(path) }}>{path}</button>
+          ))}
+        </div>
+      },
+    })
+    fireEvent.click(button('添加任务工作区'))
+    fireEvent.click(button('Cancel picker'))
+    expect(createWorkspace).not.toHaveBeenCalled()
+    fireEvent.click(button('添加任务工作区'))
+    rerender(b, { wide: false })
+    fireEvent.click(button('/existing'))
+    expect((await screen.findByRole('alert')).textContent).toContain('项目')
+    expect(b.props.startSession).not.toHaveBeenCalled()
+    fireEvent.click(button('重新选择'))
+    await act(async () => { fireEvent.click(button('/work/ticket')) })
+    await waitFor(() => { expect(b.props.startSession).toHaveBeenCalledWith('/work/ticket', { clearPreviousDraft: false }) })
+    expect(createWorkspace).toHaveBeenLastCalledWith({ path: '/work/ticket', title: '[Agent] ticket' })
+    fireEvent.click(button('添加工作区'))
+    await act(async () => { fireEvent.click(button('/alpha')) })
+    await waitFor(() => { expect(b.props.startSession).toHaveBeenCalledWith('/alpha', { clearPreviousDraft: false }) })
+    expect(createWorkspace).toHaveBeenLastCalledWith({ path: '/alpha', title: 'alpha' })
   })
 
   it('keeps a hidden section in the saved order and restores every independent fold on reload', () => {
@@ -213,7 +338,7 @@ describe('WorkspaceBrowser sections', () => {
     act(() => { b.store.actions.moveSection('projects', 'pinned', 'after') })
     expect(order()).toEqual(['tasks', 'pinned', 'projects', 'recent'])
     rerender(b, { useWorkspaces: hook(workspaceState([])), useSessions: hook(sessionState([])) })
-    expect(order()).toEqual(['projects'])
+    expect(order()).toEqual(['tasks', 'projects'])
     b.view.unmount()
     mount({ ...props, useWorkspaces: hook(workspaceState([...items, task('new', 0)], [], [sid('today')])) })
     expect(order()).toEqual(['tasks', 'pinned', 'projects', 'recent'])
@@ -1548,12 +1673,14 @@ describe('WorkspaceBrowser', () => {
     expect((input as HTMLInputElement).value).toBe('gone')
   })
 
-  it('offers unarchive on archived search results only', async () => {
+  it('keeps Session decorations on search results and offers unarchive on archived results only', async () => {
     const unarchiveSession = vi.fn(async () => {})
     mount({
       useSessions: hook(sessionState([summary('alive', 2), summary('gone', 1)])),
       useWorkspaces: hook(workspaceState([workspace('alpha', ['alive', 'gone'])], [sid('gone')])),
       unarchiveSession,
+      renderSlot: (name: string, owner: object) => name === 'sidebar.session.row.trailing' && 'sessionId' in owner
+        ? <span role="img" aria-label={`Marker ${owner.sessionId}`} /> : null,
     })
     fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '全部对话（显示已归档）' }))
@@ -1563,6 +1690,10 @@ describe('WorkspaceBrowser', () => {
     const tree = screen.getByRole('tree', { name: '搜索结果' })
     expect(within(tree).getByText('alive')).toBeTruthy()
     expect(within(tree).getByText('gone')).toBeTruthy()
+    for (const id of ['alive', 'gone']) {
+      const row = within(tree).getByText(id).closest<HTMLElement>('[role="treeitem"]')!
+      expect(within(row).getByRole('img', { name: `Marker ${id}` })).toBeTruthy()
+    }
     const unarchive = within(tree).getAllByRole('button', { name: '取消归档' })
     expect(unarchive).toHaveLength(1)
     fireEvent.click(unarchive[0]!)
@@ -2944,7 +3075,7 @@ describe('Workspace tree grouping', () => {
     fireEvent.click(screen.getByRole('button', { name: '添加工作区' }))
     fireEvent.click(screen.getByRole('button', { name: 'Pick directory' }))
     await waitFor(() => { expect(b.props.startSession).toHaveBeenCalledWith(wid('root'), { clearPreviousDraft: false }) })
-    expect(b.props.createWorkspace).toHaveBeenCalledWith({ path: '/projects' })
+    expect(b.props.createWorkspace).toHaveBeenCalledWith({ path: '/projects', title: 'projects' })
     expect(screen.queryByRole('dialog')).toBeNull()
     rerender(b, { useWorkspaces: hook(workspaceState([child, root])) })
     expect(within(section('Projects')).getByText('Child')).toBeTruthy()
