@@ -304,6 +304,90 @@ describe('ui-workspace apply', () => {
     } finally { vi.unstubAllGlobals() }
   })
 
+  it('recounts unread Sessions when Dock exclusions change or unload without marking them read', async () => {
+    const b = await bench()
+    onTestFinished(() => b.ctx.fiber.dispose())
+    const counts: number[] = []
+    vi.stubGlobal('dshDesktop', { setDockUnreadCount: (count: number) => counts.push(count) })
+    try {
+      const items = [summary('one', 1), summary('two', 2)]
+      b.setSessions(sessionState(items))
+      b.setWorkspaces(workspaceState([]))
+      b.status.table.set(new Map(items.map(({ id }) => [id, {
+        running: false, pendingInteraction: undefined, completionUnread: true, completionFailed: false,
+      }])))
+      const fiber = b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ recentViewLimit: 10 }))
+      await fiber.await()
+      const muted = createSnapshotStore([sid('one')])
+      const detached = vi.fn()
+      const contributor = b.ctx.plugin({
+        inject: ['uiWorkspace'],
+        apply(ctx: Context) {
+          ctx.effect(() => ctx.uiWorkspace.dockUnreadFilters!.register({
+            excludes: id => muted.getSnapshot().includes(id),
+            subscribe(listener) {
+              const off = muted.subscribe(listener)
+              return () => { off(); detached() }
+            },
+          }))
+        },
+      })
+      await contributor.await()
+      muted.set([sid('one'), sid('two')])
+      muted.set([sid('two')])
+      await contributor.dispose()
+      expect(detached).toHaveBeenCalledOnce()
+      muted.set([sid('one')])
+      expect(counts).toMatchInlineSnapshot(`
+        [
+          2,
+          1,
+          0,
+          1,
+          2,
+        ]
+      `)
+      expect(b.status.mark).not.toHaveBeenCalled()
+      await fiber.dispose()
+      expect(counts.at(-1)).toBe(0)
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('isolates failed Dock rules and releases subscriptions even when a contributor throws', async () => {
+    const b = await bench()
+    onTestFinished(() => b.ctx.fiber.dispose())
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const send = vi.fn<(count: number) => void>()
+    vi.stubGlobal('dshDesktop', { setDockUnreadCount: send })
+    try {
+      b.setSessions(sessionState([summary('one', 1)]))
+      b.setWorkspaces(workspaceState([]))
+      b.status.setUnread(sid('one'), true)
+      const fiber = b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ recentViewLimit: 10 }))
+      await fiber.await()
+      const filters = b.ctx.uiWorkspace.dockUnreadFilters!
+      const failure = new Error('failed contribution')
+      const fail = (): never => { throw failure }
+      const off = vi.fn()
+      send.mockImplementationOnce(fail)
+      expect(() => filters.register({ excludes: () => true, subscribe: () => off })).toThrow(failure)
+      expect(off).toHaveBeenCalledOnce()
+      const remove = filters.register({ excludes: fail, subscribe: () => fail })
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('filter failed'), failure)
+      const second = vi.fn()
+      filters.register({ excludes: () => true, subscribe: () => second })
+      expect(send).toHaveBeenLastCalledWith(0)
+      await fiber.dispose()
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('unsubscribe failed'), failure)
+      expect(second).toHaveBeenCalledOnce()
+      remove()
+      expect(send).toHaveBeenLastCalledWith(0)
+    } finally {
+      vi.unstubAllGlobals()
+      warn.mockRestore()
+    }
+  })
+
   it('hangs Workspace-guarded effects on the calling plugin, so they leave when it unloads', async () => {
     const b = await bench('static')
     onTestFinished(() => b.ctx.fiber.dispose())

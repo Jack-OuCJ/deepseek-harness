@@ -25,6 +25,7 @@ import type { DraftInitializationOptions } from '@deepseek-ai/dsh-client-ui-conv
 import type { RowToast } from './contract/slots.ts'
 import { pinOrderAccounts, pinOrderSource } from './pin-order.ts'
 import { sectionForWorkspace, type WorkspaceSection } from './task-days.ts'
+import { installDockUnreadBadge, type DockUnreadFilters } from './dock-unread.ts'
 import { RecentSessionViews } from './recent-views.ts'
 import type { WorkspaceViewStoreActions } from './stores.ts'
 
@@ -41,6 +42,8 @@ export interface StartSessionOptions extends DraftInitializationOptions {
 
 /** Workspace archive and directory operations consumed by Client UI domains. */
 export interface UiWorkspace {
+  /** Plugins can exclude unread Sessions from the native badge. Absent without a Dock bridge. */
+  readonly dockUnreadFilters?: DockUnreadFilters | undefined
   /**
    * Identify a Workspace's sidebar section, independent of view options and pinning.
    * @param workspace - Current Workspace from `workspaces.list`.
@@ -181,6 +184,7 @@ export class DirectoryBrowseError extends Error {
 /** Implements Workspace archive and directory UI operations. */
 class UiWorkspaceService extends Service implements UiWorkspace {
   readonly sectionForWorkspace = sectionForWorkspace
+  readonly dockUnreadFilters: DockUnreadFilters | undefined
 
   /** The latest in-flight connection per Workspace; a request joins it only when both name the same preset. */
   private readonly connecting = new Map<WorkspaceId, {
@@ -215,6 +219,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     recentViewLimit: ObservableSnapshot<number | undefined>,
   ) {
     super(ctx, 'uiWorkspace')
+    this.dockUnreadFilters = installDockUnreadBadge(ctx)
     this.recentViews = new RecentSessionViews(sessions, workspaces, ctx.uiSession.sessionStatus, recentViewLimit)
     ctx.effect(() => {
       const stop = this.watchNavigation()
