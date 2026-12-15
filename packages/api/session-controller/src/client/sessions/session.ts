@@ -110,6 +110,9 @@ export class Session implements SessionFace {
   private openState: OpenState = 'cold'
   private openError: RemoteFailure | null = null
   private openPromise: Promise<void> | null = null
+  /** A passive opening must not populate the catalog's long-lived projection store. */
+  private readonly activation = { requested: false }
+  private passiveBaseline: ProjectionsBaseline | undefined
   /** Bumped by stream replacement to invalidate an in-flight doOpen. Stale
    *  passes drop all writes once the generation moves on. */
   private openGeneration = 0
@@ -415,8 +418,22 @@ export class Session implements SessionFace {
     return { ok: true, value: { matched: result.value !== undefined } }
   }
 
-  /** First open: pull the tail page (idempotent — in-flight/already-open returns the existing promise). */
-  open(): Promise<void> {
+  /**
+   * @param activate - request Agent activation by default; false allows a passive first opening.
+   * @param signal - cancellation of this reader's pending takeover, not of the shared stream.
+   * @returns the shared opening, reusing any passive window and its live stream.
+   */
+  open(activate = true, signal?: AbortSignal): Promise<void> {
+    if (activate && !this.activation.requested) {
+      const events = this.events
+      // Wait for the passive snapshot before activation so the Host can reuse its prepared read.
+      if (events !== undefined && this.openPromise !== null) {
+        return this.openPromise.then(() => {
+          if (this.events === events && !signal?.aborted) this.openActive(events)
+        })
+      }
+      this.openActive(events)
+    }
     if (this.openState === 'open') return Promise.resolve()
     if (this.openPromise !== null) return this.openPromise
     const promise = this.doOpen(this.openGeneration).finally(() => {
@@ -425,6 +442,21 @@ export class Session implements SessionFace {
     })
     this.openPromise = promise
     return promise
+  }
+
+  private openActive(events: SessionEventStream | undefined): void {
+    if (this.activation.requested) return
+    this.activation.requested = true
+    if (events === undefined) return
+    if (this.passiveBaseline !== undefined) {
+      this.projections.seed(this.passiveBaseline)
+      this.passiveBaseline = undefined
+    }
+    void this.remote.session.activate({ address: this.sessionAddress() }, events.signal).then((result) => {
+      if (!result.ok && this.events === events) this.handleAgentError(result.error.message)
+    }).catch((error: unknown) => {
+      if (this.events === events) this.handleAgentError(String(error))
+    })
   }
 
   /** @inheritdoc */
@@ -595,7 +627,7 @@ export class Session implements SessionFace {
     this.openError = null
     this.baseSeq = SessionLogOffset(0)
     this.notifier.markDirty()
-    await this.open()
+    await this.open(this.activation.requested)
   }
 
   // ---- Subscription API (useSyncExternalStore direct wiring) ----
@@ -723,6 +755,8 @@ export class Session implements SessionFace {
     this.openError = null
     this.baseSeq = SessionLogOffset(0)
     this.hasMore = false
+    this.activation.requested = false
+    this.passiveBaseline = undefined
     this.eventSource.replace([], false)
     this.notifier.markDirty()
     await events?.dispose()
@@ -754,7 +788,9 @@ export class Session implements SessionFace {
     this.openState = 'loading'
     this.openError = null
     this.notifier.markDirty()
+    this.passiveBaseline = undefined
     const events = new SessionEventStream(this.remote, this.sessionAddress(), {
+      activation: this.activation,
       publish: (change) => {
         if (generation !== this.openGeneration || this.events !== events) return
         this.acceptEventChange(change)
@@ -827,7 +863,10 @@ export class Session implements SessionFace {
       this.pendingHistory.pages.length = 0
     }
     if (visible.some(entry => entry.event.type === 'turn/start')) this.firstPromptPendingTurn = false
-    if (projections !== undefined) this.projections.seed(projections)
+    if (projections !== undefined) {
+      if (this.activation.requested) this.projections.seed(projections)
+      else this.passiveBaseline = projections
+    }
     this.eventSource.replace(visible, hasMore)
     // A new follow baseline replaces confirmed optimistic inputs with Host-owned rows.
     // Receipt-backed inputs are accepted, not failed, even if their history is outside this window.

@@ -42,6 +42,11 @@ export interface SessionRetainOptions {
    */
   readonly connection?: boolean | undefined
   /**
+   * A connected reference requests background Agent activation by default. `false` opens history passively,
+   * keeping its projection baseline local until a connected caller requests activation. Never demotes a live stream.
+   */
+  readonly activate?: boolean | undefined
+  /**
    * Owner-declared facets this reference keeps computing over the Session's data; an absent key is not computed.
    * The set is fixed for the reference's lifetime.
    */

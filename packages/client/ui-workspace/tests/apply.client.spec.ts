@@ -245,6 +245,113 @@ describe('ui-workspace apply', () => {
     ])
   })
 
+  it('holds only the last sustained hover, handing off history after the main view retains it', async () => {
+    const b = await bench()
+    onTestFinished(() => b.ctx.fiber.dispose())
+    b.setSessions(sessionState([summary('one', 1), summary('two', 2)]))
+    b.history.set({ openState: 'cold', subagent: null })
+    declare(b.slots, 'sidebar.workspaces')
+    const fiber = b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ recentViewLimit: 10 }))
+    await fiber.await()
+    const browser = faceOf(b.slots.entries('sidebar.workspaces')[0]!) as WorkspaceBrowserInjected
+    vi.useFakeTimers()
+    try {
+      const leave = browser.preload(sid('one'))
+      vi.advanceTimersByTime(100)
+      leave()
+      vi.advanceTimersByTime(400)
+      expect(b.retain).not.toHaveBeenCalled()
+      const stale = browser.preload(sid('one'))
+      vi.advanceTimersByTime(400)
+      expect(b.retain).toHaveBeenCalledWith('one', { source: 'sessionPreload', activate: false })
+      const first = b.retain.mock.results[0]!.value as SessionReference
+      const stop = browser.preload(sid('two'))
+      expect(first.release).toHaveBeenCalledOnce()
+      stale()
+      vi.advanceTimersByTime(400)
+      expect(b.retain).toHaveBeenCalledTimes(2)
+      expect(b.selectPanel).not.toHaveBeenCalled()
+      expect(b.status.mark).not.toHaveBeenCalled()
+      const second = b.retain.mock.results[1]!.value as SessionReference
+      browser.open(sid('two'))
+      expect(b.retain).toHaveBeenLastCalledWith('two', { source: 'mainView', facets: { conversation: true } })
+      expect(b.retain.mock.invocationCallOrder.at(-1)).toBeLessThan(vi.mocked(second.release).mock.invocationCallOrder[0]!)
+      expect(second.release).toHaveBeenCalledOnce()
+      stop()
+      browser.preload(sid('one'))
+      vi.advanceTimersByTime(400)
+      const last = b.retain.mock.results.at(-1)!.value as SessionReference
+      await fiber.dispose()
+      expect(last.release).toHaveBeenCalledOnce()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('expires a stationary hover and skips warm, archived, missing and migrating Sessions', async () => {
+    const b = await bench()
+    onTestFinished(() => b.ctx.fiber.dispose())
+    b.setSessions(sessionState([summary('one', 1), summary('archived', 2), { ...summary('old', 3), formatStatus: 'migration-required' }]))
+    b.setWorkspaces(workspaceState([], [sid('archived')]))
+    declare(b.slots, 'sidebar.workspaces')
+    const fiber = b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ recentViewLimit: 10 }))
+    await fiber.await()
+    const browser = faceOf(b.slots.entries('sidebar.workspaces')[0]!) as WorkspaceBrowserInjected
+    vi.useFakeTimers()
+    try {
+      for (const id of ['one', 'archived', 'old', 'absent']) {
+        browser.preload(sid(id))
+        vi.advanceTimersByTime(400)
+      }
+      expect(b.retain).not.toHaveBeenCalled()
+      b.history.set({ openState: 'cold', subagent: null })
+      browser.preload(sid('one'))
+      vi.advanceTimersByTime(400)
+      const held = b.retain.mock.results[0]!.value as SessionReference
+      expect(held.release).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(15_000)
+      expect(held.release).toHaveBeenCalledOnce()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('releases rejected and superseded preloads without preventing a subsequent open', async () => {
+    const b = await bench()
+    onTestFinished(() => b.ctx.fiber.dispose())
+    b.setSessions(sessionState([summary('one', 1)]))
+    b.history.set({ openState: 'cold', subagent: null })
+    declare(b.slots, 'sidebar.workspaces')
+    await b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ recentViewLimit: 10 })).await()
+    const browser = faceOf(b.slots.entries('sidebar.workspaces')[0]!) as WorkspaceBrowserInjected
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.useFakeTimers()
+    try {
+      const id = sid('one')
+      b.retain.mockImplementationOnce(() => { throw new Error('removed') })
+      browser.preload(id)
+      vi.advanceTimersByTime(180)
+      expect(warning).toHaveBeenCalledOnce()
+      const retain = b.retain.getMockImplementation()!
+      const leave = browser.preload(id)
+      b.retain.mockImplementationOnce((target) => {
+        const reference = retain(target)
+        leave()
+        return reference
+      })
+      vi.advanceTimersByTime(180)
+      const superseded = b.retain.mock.results.at(-1)!.value as SessionReference
+      expect(superseded.release).toHaveBeenCalledOnce()
+      browser.preload(id)
+      vi.advanceTimersByTime(180)
+      b.history.set({ openState: 'error', subagent: null })
+      await Promise.resolve()
+      const failed = b.retain.mock.results.at(-1)!.value as SessionReference
+      expect(failed.release).toHaveBeenCalledOnce()
+      browser.open(id)
+      expect(b.retain).toHaveBeenLastCalledWith(id, { source: 'mainView', facets: { conversation: true } })
+    } finally {
+      vi.useRealTimers()
+      warning.mockRestore()
+    }
+  })
+
   it('publishes the Workspace access Hook over the remoteAccess service', async () => {
     const b = await bench()
     onTestFinished(() => b.ctx.fiber.dispose())

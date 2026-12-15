@@ -18,7 +18,8 @@ import {
 import { SessionCommandController, hasPromptContent } from './commands.ts'
 import { resolveSessionResource } from './session-resource.ts'
 import { SessionControlController } from './control.ts'
-import { HistoryController } from './history/controller.ts'
+import { HistoryController, validateObservationAddress } from './history/controller.ts'
+import { addressId } from './history.ts'
 import { StateController } from './state/controller.ts'
 import { WebController } from './web/controller.ts'
 import { ApiSessionList } from './list.ts'
@@ -26,6 +27,7 @@ import { SessionSkillCatalog } from './skill-catalog.ts'
 import { SessionMediaReferences } from './media-references.ts'
 import { ArchivedSessionGate } from './archived-session-gate.ts'
 import type {
+  SessionAddress,
   SessionAttachmentRequest,
   SessionAttachmentValue,
   SessionCancelRequest,
@@ -411,6 +413,21 @@ export class SessionController extends TypertRemoteService {
   @Remote
   wait(request: SessionWaitRequest, signal: AbortSignal): Promise<SessionWaitValue> {
     return this.stateController.wait(request, signal)
+  }
+
+  /**
+   * Request background activation without replacing a passive follower's history.
+   * Live Sessions and subagents need no promotion. Activation failures follow the same reporting path as `follow`.
+   * @param request - durable address validated against the observed Session.
+   * @param signal - cancellation before the background task takes ownership.
+   * @returns once the observation has been checked, without waiting for the Agent to start.
+   */
+  @Remote
+  async activate(request: { readonly address: SessionAddress }, signal: AbortSignal): Promise<void> {
+    const sessionId = addressId(request.address)
+    using observation = await this.historyController.usingObservation({ sessionId, projection: true }, signal)
+    validateObservationAddress(request.address, observation)
+    this.webController.activate(observation, signal)
   }
 
   /**

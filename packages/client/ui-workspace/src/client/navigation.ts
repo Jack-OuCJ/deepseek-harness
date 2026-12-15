@@ -196,6 +196,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     {}, { persist: { name: 'dsh.sessions.current' } },
   )
   private mainReference: SessionReference | undefined
+  private cancelPreload: (() => void) | undefined
   private readonly recentViews: RecentSessionViews
   private restorationNavigation: AbortSignal | undefined
 
@@ -227,6 +228,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       return () => {
         stop()
         this.lifetime.abort()
+        this.cancelPreload?.()
         const reference = this.mainReference
         this.mainReference = undefined
         reference?.release()
@@ -318,6 +320,49 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       if (code !== 'agent-preset/not-found' && code !== 'agent-preset/invalid') throw error
       return this.createNamed(request)
     }
+  }
+
+  /**
+   * Keep at most one passive history window while the pointer rests on a Session row.
+   * @param id - candidate from the sidebar.
+   * @returns cleanup for this hover only, safe after a different row takes over.
+   */
+  preload(id: SessionId): () => void {
+    this.cancelPreload?.()
+    let held: SessionReference | undefined
+    const cancel = (): void => {
+      if (this.cancelPreload !== cancel) return
+      this.cancelPreload = undefined
+      clearTimeout(timer)
+      held?.release()
+      held = undefined
+    }
+    this.cancelPreload = cancel
+    let timer = setTimeout(() => {
+      const row = this.sessions.list.getSnapshot().byId[id]
+      if (row === undefined || row.blank || row.origin === 'subagent' || row.origin === 'side'
+        || row.formatStatus === 'migration-required' || row.retainedBy.mainView !== undefined
+        || this.workspaces.list.getSnapshot().archivedSessionIds.includes(id)) return
+      const binding = this.sessions.binding(id)
+      if (binding !== undefined && binding.session.getSnapshot().openState !== 'cold') return
+      try {
+        const reference = this.sessions.retain(id, { source: 'sessionPreload', activate: false })
+        // Retaining publishes to the list synchronously; a subscriber may already have ended this hover.
+        if (this.cancelPreload !== cancel) {
+          reference.release()
+          return
+        }
+        held = reference
+        timer = setTimeout(cancel, 15_000)
+        void reference.ready.then(({ session }) => {
+          if (this.cancelPreload === cancel && session.getSnapshot().openState === 'error') cancel()
+        }, cancel)
+      } catch (error: unknown) {
+        cancel()
+        console.warn('Session preload failed:', error)
+      }
+    }, 180)
+    return cancel
   }
 
   openSession(target: SessionTarget): void {
@@ -587,6 +632,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     signal.throwIfAborted()
     const reference = this.sessions.retain(target, { source: 'mainView', facets: { conversation: true } })
     try {
+      this.cancelPreload?.()
       signal.throwIfAborted()
       beforeOpen?.(reference.sessionId)
       if (signal.aborted) {

@@ -74,6 +74,8 @@ Queue 预览启用空白折叠和文档边缘 trim，保留 emoji，并使用 CS
 <a id="shell-and-standard-props"></a>
 ## Shell 与标准 props
 
+只要[工作区](../ui-workspace/README.zh.md)仍通过 `recentViews` 保留上一个会话，主面板就会复用它的消息行和输入框。文档中只有当前选中的视图。上一个视图脱离文档后会暂停 React 副作用，但仍通过 `conversationView` 引用继续组装新事件。该引用保留 `conversation` 子要素，不会建立或延长历史连接。视图被淘汰、会话被移除或面板卸载时，主面板释放该引用。嵌入式对话自行管理生命周期。
+
 root 作用域的 hoc Slot `conversation.hero.frame` 在所有阶段都包裹滚动区，因此首页结束时各层不会让输入框重新挂载。它的所有者 props 提供 `hero`，仅在独立 Conversation 的空白首页时为 true。各层需让滚动区仍是 body 的直接 flex 子项，例如使用 `display: contents`。首页阶段，绘制背景的 Conversation 根元素隔离层叠上下文：层中负 `z-index` 的装饰画在该背景之上、所有 Conversation 内容之下，包括输入区的接管面板。其他阶段根元素不参与层叠隔离，未经 portal 的 Conversation 浮层仍能盖住悬浮在中栏上方的 AppFrame 元素。各层自行处理输入。没有占用者时，body 保持原样。
 
 root 作用域的 hoc Slot `conversation.hero.headline` 包裹独立 Conversation 空白首页的默认标题文字。省略 `children` 的层会替换这段文字；它渲染的内容成为标题组的子项，继承标题的字体样式，其后仍是预览版徽标。所有者提供的 `headline` 和嵌入式实例在该 Slot 之外渲染。没有层时，标题保持原样。

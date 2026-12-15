@@ -1310,6 +1310,15 @@ resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult>
 @Remote wait(request: SessionWaitRequest, signal: AbortSignal): Promise<SessionWaitValue>
 
 /**
+ * Request background activation without replacing a passive follower's history.
+ * Live Sessions and subagents need no promotion. Activation failures follow the same reporting path as `follow`.
+ * @param request - durable address validated against the observed Session.
+ * @param signal - cancellation before the background task takes ownership.
+ * @returns once the observation has been checked, without waiting for the Agent to start.
+ */
+@Remote async activate(request: { readonly address: SessionAddress }, signal: AbortSignal): Promise<void>
+
+/**
  * Follow one Session log from its opening or resume cursor.
  * @param request - durable address and last committed sequence already held by the caller.
  * @param signal - cancellation owned by the Remote stream carrier.

@@ -4422,6 +4422,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'stopping state and bounded assistant output.',
       },
       {
+        signature: '@Remote async activate(request: { readonly address: SessionAddress }, signal: AbortSignal): Promise<void>',
+        description: 'Request background activation without replacing a passive follower\'s history. Live Sessions and subagents need no promotion. Activation failures follow the same reporting path as `follow`.',
+        parameters: [{ name: 'request', description: 'durable address validated against the observed Session.' }, { name: 'signal', description: 'cancellation before the background task takes ownership.' }],
+        returns: 'once the observation has been checked, without waiting for the Agent to start.',
+      },
+      {
         signature: '@Remote({ mode: \'stream\' }) follow(request: SessionFollowRequest, signal: AbortSignal): AsyncIterable<SessionFollowFrame>',
         description: 'Follow one Session log from its opening or resume cursor.',
         parameters: [{ name: 'request', description: 'durable address and last committed sequence already held by the caller.' }, { name: 'signal', description: 'cancellation owned by the Remote stream carrier.' }],

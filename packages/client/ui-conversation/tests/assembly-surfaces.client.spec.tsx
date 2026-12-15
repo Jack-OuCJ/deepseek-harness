@@ -9,13 +9,14 @@ import { act, cleanup, fireEvent, waitFor, within } from '@testing-library/react
 import { useState } from 'react'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import type { ISession } from '@deepseek-ai/dsh-api-session-controller/client'
-import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type { PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import {
   RemoteError, SlotTestRuntime, usePinnedBrowserLanguages, stubConfigForm,
 } from '@deepseek-ai/dsh-client-test-runtime'
 import { InputHub } from '../src/client/input/hub.ts'
 import { apply, inject, type EmptyWorkspaceOwnerProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { SessionSeq, type SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 
 // jsdom implements no Range geometry (Lexical's scroll-into-view measures the
@@ -104,6 +105,112 @@ async function bench(opts?: { blank?: boolean }) {
   await runtime.mount({ inject: [...inject], apply }, syncedConfig({ busyEnter: 'queue', maxConcurrentFileUploads: 2 }))
   return runtime
 }
+
+function SessionRow({ sessionId, useSession }: PropsRuntime<'conversation.view'>) {
+  const [expanded, setExpanded] = useState(false)
+  const running = useSession(session => session.running)
+  return (
+    <button aria-expanded={expanded} onClick={() => { setExpanded(!expanded) }}>
+      {sessionId}:{running ? 'running' : 'done'}
+    </button>
+  )
+}
+
+describe('main Conversation views', () => {
+  it('restores the same row and draft surface with the latest Session state, isolated from the foreground', async () => {
+    const runtime = await bench()
+    try {
+      const other = await runtime.sessions.add({ id: 'other' })
+      runtime.slots.register({ name: 'conversation.view', id: 'chat' }, SessionRow)
+      await runtime.flush()
+      const recent = runtime.sessions.retainFor(runtime.ctx, SID, { source: 'recentViews' })
+      const view = runtime.renderRoot()
+      const row = view.getByText('s1:done')
+      const draft = view.getByRole('textbox')
+      fireEvent.click(row)
+      draft.focus()
+      expect(document.activeElement).toBe(draft)
+      act(() => { runtime.ctx.uiWorkspace.openSession(other) })
+      const otherRow = view.getByText('other:done')
+      expect(otherRow.getAttribute('aria-expanded')).toBe('false')
+      expect(row.isConnected).toBe(false)
+      expect(draft.isConnected).toBe(false)
+      expect(document.querySelectorAll('[data-conversation-scroll]')).toHaveLength(1)
+      expect(document.activeElement).toBe(view.getByRole('textbox'))
+      await runtime.sessions.appendEvent(SID, {
+        type: 'event', event: { type: 'turn/start', seq: SessionSeq(1), time: 1, data: { turn: 1 } },
+      })
+      expect(runtime.ctx.uiConversation.binding(SID).openTurn.getSnapshot()).toBe(1)
+      expect(runtime.ctx.uiConversation.binding(other).openTurn.getSnapshot()).toBeUndefined()
+      await runtime.sessions.updateSessionSnapshot(SID, (session) => { session.running = true })
+      expect(view.queryByText('s1:running')).toBeNull()
+      expect(view.getByText('other:done')).toBe(otherRow)
+      act(() => {
+        runtime.sessions.retainFor(runtime.ctx, other, { source: 'recentViews' })
+        runtime.ctx.uiWorkspace.openSession(SID)
+        recent.release()
+      })
+      expect(view.getByText('s1:running')).toBe(row)
+      expect(row.getAttribute('aria-expanded')).toBe('true')
+      expect(view.getByRole('textbox')).toBe(draft)
+      expect(document.activeElement).toBe(draft)
+      expect(otherRow.isConnected).toBe(false)
+      act(() => { runtime.ctx.uiWorkspace.openSession(other) })
+      expect(view.getByText('other:done')).toBe(otherRow)
+      expect(row.isConnected).toBe(false)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it('leaves a removed foreground Session to its main owner without replacing the disabled composer', async () => {
+    const runtime = await bench()
+    try {
+      const view = runtime.renderRoot()
+      const draft = view.getByRole('textbox')
+      await runtime.sessions.remove(SID)
+      expect(runtime.sessions.retainInfo(SID).getSnapshot().retainedBy).toEqual({ mainView: 1 })
+      expect(view.getByRole('textbox')).toBe(draft)
+      expect(draft.getAttribute('aria-disabled')).toBe('true')
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it('releases older views on capacity, loss of recent retention, removal and unmount without owning connections', async () => {
+    const runtime = await bench()
+    try {
+      const second = await runtime.sessions.add({ id: 'second' })
+      const third = await runtime.sessions.add({ id: 'third' })
+      const info = (id: SessionId) => runtime.sessions.retainInfo(id).getSnapshot()
+      const select = (id: SessionId) => { act(() => { runtime.ctx.uiWorkspace.openSession(id) }) }
+      runtime.sessions.retainFor(runtime.ctx, SID, { source: 'recentViews' })
+      const recentSecond = runtime.sessions.retainFor(runtime.ctx, second, { source: 'recentViews' })
+      const view = runtime.renderRoot()
+      const firstDraft = view.getByRole('textbox')
+      select(second)
+      expect(info(SID)).toMatchObject({
+        retainedBy: { recentViews: 1, conversationView: 1 }, retainedFacets: { conversation: 1 }, connectionCount: 1,
+      })
+      select(third)
+      expect(info(SID).retainedBy).toEqual({ recentViews: 1 })
+      expect(info(SID).retainedFacets).toBeUndefined()
+      expect(info(second).retainedBy.conversationView).toBe(1)
+      expect(info(third).connectionCount).toBe(1)
+      act(() => { recentSecond.release() })
+      expect(info(second).referenceCount).toBe(0)
+      select(SID)
+      expect(view.getByRole('textbox')).not.toBe(firstDraft)
+      select(third)
+      await runtime.sessions.remove(SID)
+      expect(info(SID).retainedBy).toEqual({ recentViews: 1 })
+      view.unmount()
+      expect(info(third).retainedBy).toEqual({ mainView: 1 })
+    } finally {
+      await runtime.dispose()
+    }
+  })
+})
 
 describe('resident composer', () => {
   it('renders the locked view state while no session exists at all', async () => {

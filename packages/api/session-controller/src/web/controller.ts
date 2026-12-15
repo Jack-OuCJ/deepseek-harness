@@ -59,8 +59,19 @@ export class WebController {
     // Increments come from the queue, so the opening ends this lease in every branch;
     // activation continues on its own retained lease. Promotion starts before the opening is
     // delivered, so a consumer that stops after the snapshot still gets the activation it asked for.
-    if (request.activate === true && !signal.aborted
-      && observation.header.origin !== 'subagent' && observation.source === 'prepared') {
+    if (request.activate === true) this.activate(observation, signal)
+    else observation[Symbol.dispose]()
+    yield opening
+    yield* queue.items()
+  }
+
+  /**
+   * Release a validated observation, handing a separate lease to background activation only for a prepared ordinary Session.
+   * @param observation - owned observation of the addressed Session.
+   * @param signal - cancellation before promotion begins.
+   */
+  activate(observation: SessionObservation, signal: AbortSignal): void {
+    if (!signal.aborted && observation.header.origin !== 'subagent' && observation.source === 'prepared') {
       const promotion = observation.retain()
       observation[Symbol.dispose]()
       try {
@@ -72,7 +83,5 @@ export class WebController {
     } else {
       observation[Symbol.dispose]()
     }
-    yield opening
-    yield* queue.items()
   }
 }

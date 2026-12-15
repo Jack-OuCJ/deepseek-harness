@@ -219,10 +219,11 @@ class ClientSessionReference implements SessionReference {
     return this.record.binding
   }
 
-  attachOpening(opening: Promise<void>, signal?: AbortSignal): void {
-    const waitSignal = signal === undefined
+  attachOpening(session: Session | undefined, options: SessionRetainOptions): void {
+    const waitSignal = options.signal === undefined
       ? this.released.signal
-      : AbortSignal.any([this.released.signal, signal])
+      : AbortSignal.any([this.released.signal, options.signal])
+    const opening = session === undefined ? Promise.resolve() : session.open(options.activate, waitSignal)
     void waitForOpen(opening, waitSignal).then(
       () => {
         try {
@@ -311,7 +312,7 @@ export class ClientSessions implements ISessions {
     const id = this.manager.resolveTarget(target)
     const reference = this.retainScope(id, source, heldFacets(facets), connected)
     try {
-      reference.attachOpening(connected ? this.manager.get(id).open() : Promise.resolve(), signal)
+      reference.attachOpening(connected ? this.manager.get(id) : undefined, options)
       return reference
     } catch (error) {
       reference.release()
