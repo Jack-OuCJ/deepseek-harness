@@ -198,6 +198,38 @@ afterEach(async () => {
 })
 
 describe('WorkspaceRegistry lifecycle and bootstrap', () => {
+  it('guards a Session and its subagents until the registering plugin unloads', async () => {
+    const worker = header('worker')
+    const child: SessionHeader = { ...header('child'), origin: 'subagent', parentSession: worker.id }
+    const { ctx, registry } = await harness({ sessions: [worker, child] })
+    onTestFinished(() => ctx.fiber.dispose())
+    const plugin = await ctx.plugin((pluginCtx) => {
+      pluginCtx.effect(() => registry.registerSessionGuard(id => id === worker.id))
+    })
+    expect(ctx.bail('workspace/session-guard', worker)).toBe(true)
+    expect(ctx.bail('workspace/session-guard', { ...child, id: header('grandchild').id, parentSession: child.id })).toBe(true)
+    expect(ctx.bail('workspace/session-guard', { ...header('fork'), parentSession: worker.id })).toBeUndefined()
+    await registry.archiveSession(worker.id)
+    await registry.unarchiveSession(worker.id)
+    expect(ctx.bail('workspace/session-guard', worker)).toBe(true)
+    await plugin.dispose()
+    expect(ctx.bail('workspace/session-guard', worker)).toBeUndefined()
+  })
+
+  it('blocks work when a guard fails and disposes duplicate registrations independently', async () => {
+    const { ctx, registry } = await harness()
+    onTestFinished(() => ctx.fiber.dispose())
+    const worker = header('worker')
+    const guard = () => { throw new Error('policy unavailable') }
+    registry.registerSessionGuard(() => false)
+    const first = registry.registerSessionGuard(guard)
+    const second = registry.registerSessionGuard(guard)
+    first()
+    expect(ctx.bail('workspace/session-guard', worker)).toBe(true)
+    second()
+    expect(ctx.bail('workspace/session-guard', worker)).toBeUndefined()
+  })
+
   it('stays pending without sessionPersistence and never opens or marks the domain', async () => {
     const pool = new MemoryMediaPool()
     const ctx = await storageContext(pool)

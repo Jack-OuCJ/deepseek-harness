@@ -612,6 +612,14 @@ Durable workspace registry. Startup waits for `sessionPersistence`, builds one c
 
 ```ts cordis-catalog
 /**
+ * Veto new turns and owned jobs without stopping active work or blocking history reads.
+ * @param guard - Synchronous listener for the Session id and known subagent ancestors.
+ *   Returning true or throwing blocks the start. Exceptions are logged.
+ * @returns Disposer for this registration. Removal does not wake queued input.
+ */
+registerSessionGuard(guard: (sessionId: SessionId) => boolean): () => void
+
+/**
  * Create or reuse a workspace for an existing directory. The fully qualified
  * path is canonicalized through `fs.realpath`; a relative, nonexistent, or
  * non-directory path rejects. Repeated calls for the same canonical path
@@ -794,6 +802,26 @@ Admit optional follow-up work after durable archival and any stop requests. Disp
  */
 'workspace/session-archived'(request: SessionActivityRequest): Promise<void> | void
 ```
+
+Source: [`packages/workspace/workspace/src/index.ts`](../../packages/workspace/workspace/src/index.ts)
+
+<a id="workspacesession-guard--bail"></a>
+
+#### `workspace/session-guard` — bail
+
+Check for a synchronous veto before waking a Session or starting its job.
+
+```ts cordis-catalog
+/**
+ * Check for a synchronous veto before waking a Session or starting its job.
+ * @param header - Session requesting work.
+ * @returns true to block work, undefined to defer to other guards.
+ * @mode bail
+ */
+'workspace/session-guard'(header: SessionHeader): true | undefined
+```
+
+Types: [SessionHeader](persistence.zh.md)
 
 Source: [`packages/workspace/workspace/src/index.ts`](../../packages/workspace/workspace/src/index.ts)
 

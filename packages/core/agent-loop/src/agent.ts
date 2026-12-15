@@ -241,6 +241,7 @@ export class ReactLoopAgent implements Agent {
       }
       return
     }
+    if (this.loopCtx.bail('workspace/session-guard', this.session.header)) return
     const driver = Promise.withResolvers<void>()
     this.activityDone = driver.promise
     this.setPhase({
@@ -270,7 +271,9 @@ export class ReactLoopAgent implements Agent {
 
   private async kick(): Promise<void> {
     try {
-      while (await this.turn()) {}
+      while (await this.turn()) {
+        if (this.loopCtx.bail('workspace/session-guard', this.session.header)) break
+      }
     } catch (_error) {
       // Reported failures and cancellation are contained at the driver boundary.
     } finally {

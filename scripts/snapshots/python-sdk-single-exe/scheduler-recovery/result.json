@@ -60,11 +60,13 @@
       "user/message",
       "assistant/message",
       "step/end",
+      "agent/inbox/spliced",
       "turn/end"
     ],
     "notificationMethods": [
       "session.event",
       "session.status",
+      "session.event",
       "session.event",
       "session.event",
       "session.event",

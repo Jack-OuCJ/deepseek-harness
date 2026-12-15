@@ -129,8 +129,14 @@ export function useSectionView(section: WorkspaceSection, inputs: Pick<Workspace
   const flatKey = tasks ? TASK_FLAT_ORDER_KEY : FLAT_SESSION_ORDER_KEY
   const orders = useMemo(() => sectionOrders(source, section, orderBy, saved, currentBlank),
     [source, section, orderBy, saved, currentBlank])
-  const orderedWorkspaces = useMemo(() => workspaces.filter(item => sectionForWorkspace(item) === section)
-    .map(item => ({ ...item, sessionIds: orders[item.workspaceId] ?? item.sessionIds })), [workspaces, section, orders])
+  const orderedWorkspaces = useMemo(() => {
+    const archived = tasks && archivedFilter === 'default' ? new Set(rowState.archivedSessionIds) : undefined
+    return workspaces.filter((item) => {
+      if (sectionForWorkspace(item) !== section) return false
+      // Use Host membership before sorting, which may omit Sessions awaiting a summary.
+      return !archived || item.sessionIds.length === 0 || item.sessionIds.some(id => !archived.has(id))
+    }).map(item => ({ ...item, sessionIds: orders[item.workspaceId] ?? item.sessionIds }))
+  }, [workspaces, section, orders, tasks, archivedFilter, rowState.archivedSessionIds])
   const catalog = useMemo(() => ({ ...list, ids: list.ids.filter(id => taskIds.has(id) === tasks) }), [list, taskIds, tasks])
   const pinned = useMemo(() => pinnedSectionMembers(catalog, rowState), [catalog, rowState])
   const flat = useMemo(() => orders[flatKey] ?? [], [orders, flatKey])

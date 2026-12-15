@@ -2215,6 +2215,12 @@ def smoke_sdk_scheduler_recovery(base_url: str, executable: Path, update_snapsho
             ("tool", RECOVERY_CALL_IDS[0], False), ("tool", RECOVERY_CALL_IDS[1], True), ("tool", RECOVERY_CALL_IDS[2], True),
         ]:
             raise AssertionError(f"scheduler recovery duplicated or lost tool outcomes: {tool_results}")
+        assert sum(record.get("type") == "turn/start" for record in records) == 2
+        splices = [event["data"] for event in continued.events if event.get("type") == "agent/inbox/spliced"]
+        assert splices[-1]["target"] == "next-turn"
+        assert [message["content"] for message in splices[-1]["inserted"]] == [
+            [{"type": "text", "text": "Keep this follow-up queued."}]
+        ]
         if sum(record.get("type") == "todo/write" for record in records) != 1:
             raise AssertionError("scheduler recovery executed an unstarted todo update")
         replacements = [

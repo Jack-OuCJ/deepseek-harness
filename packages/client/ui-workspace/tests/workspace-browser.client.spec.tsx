@@ -349,6 +349,35 @@ describe('WorkspaceBrowser sections', () => {
     expect(button('昨天').getAttribute('aria-expanded')).toBe('true')
   })
 
+  it('hides a task date only when all its Workspaces contain exclusively archived Sessions', () => {
+    const items = [
+      workspace('project', ['ordinary']), task('first', 0),
+      { ...task('second', 0), sessionIds: [sid('second'), sid('last')] },
+      { ...task('empty', -1), sessionIds: [] },
+    ]
+    const archived = [sid('ordinary'), sid('first'), sid('second')]
+    const b = mount({
+      useSessions: hook(sessionState(['ordinary', 'first', 'second', 'last'].map(id => summary(id, 1)))),
+      useWorkspaces: hook(workspaceState(items, archived)),
+    })
+    expect(screen.queryByText(items[1]!.title)).toBeNull()
+    expect(screen.getByText(items[2]!.title)).toBeTruthy()
+    expect(button('今天')).toBeTruthy()
+    rerender(b, { useWorkspaces: hook(workspaceState(items, [...archived, sid('last')])) })
+    expect(screen.queryByText('今天')).toBeNull()
+    expect(button('昨天')).toBeTruthy()
+    expect(screen.getByText('project')).toBeTruthy()
+    for (const filter of ['show', 'only'] as const) {
+      act(() => { b.store.actions.setArchivedFilter(filter, 'tasks') })
+      expect(screen.getByText(items[1]!.title)).toBeTruthy()
+      expect(screen.getByText(items[2]!.title)).toBeTruthy()
+    }
+    act(() => { b.store.actions.setArchivedFilter('default', 'tasks') })
+    expect(screen.queryByText('今天')).toBeNull()
+    rerender(b, { useWorkspaces: hook(workspaceState(items, archived)) })
+    expect(screen.getByText(items[2]!.title)).toBeTruthy()
+  })
+
   it('keeps a previously folded Recent open after revealing a search hit', () => {
     const b = mount({ useSessions: hook(sessionState([summary('loose', 1)])) })
     act(() => { b.store.actions.setGroupExpanded(UNGROUPED_KEY, false) })

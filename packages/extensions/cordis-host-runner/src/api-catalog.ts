@@ -6480,6 +6480,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     description: 'Durable workspace registry. Startup waits for `sessionPersistence`, builds one canonical-cwd header index, and completes the one-time history bootstrap before the service becomes active. The persistence dependency is mandatory so an unavailable peer can never be mistaken for an empty history and commit the initialized marker.',
     methods: [
       {
+        signature: 'registerSessionGuard(guard: (sessionId: SessionId) => boolean): () => void',
+        description: 'Veto new turns and owned jobs without stopping active work or blocking history reads.',
+        parameters: [{ name: 'guard', description: 'Synchronous listener for the Session id and known subagent ancestors. Returning true or throwing blocks the start. Exceptions are logged.' }],
+        returns: 'Disposer for this registration. Removal does not wake queued input.',
+      },
+      {
         signature: 'async create(path: string, title?: string): Promise<Workspace>',
         description: 'Create or reuse a workspace for an existing directory. The fully qualified path is canonicalized through `fs.realpath`; a relative, nonexistent, or non-directory path rejects. Repeated calls for the same canonical path return the existing entity without changing its title. A newly created workspace is prepended to the durable registry order. Different canonical paths may share a display title.',
         parameters: [{ name: 'path', description: 'Existing directory to own, in a fully qualified path spelling.' }, { name: 'title', description: 'Display title used only when a new record is created.' }],
@@ -7477,6 +7483,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     summary: 'Admit optional follow-up work after durable archival and any stop requests.',
     description: 'Admit optional follow-up work after durable archival and any stop requests. Dispatched inside the registry\'s write queue: a listener registers its work and returns, and runs the work and any unbounded I/O afterwards. Listener failures are logged without undoing archival. Listeners own and drain their background work.',
     parameters: [{ name: 'request', description: 'newly archived Session; repeated archive requests do not dispatch.' }],
+  },
+  {
+    name: 'workspace/session-guard',
+    mode: 'bail',
+    signature: '\'workspace/session-guard\'(header: SessionHeader): true | undefined',
+    summary: 'Check for a synchronous veto before waking a Session or starting its job.',
+    description: 'Check for a synchronous veto before waking a Session or starting its job.',
+    parameters: [{ name: 'header', description: 'Session requesting work.' }],
   },
   {
     name: 'workspace/session-stop',

@@ -1135,6 +1135,8 @@ async function runScenario(scenario: CorpusScenario): Promise<{
         await harness.client.request('session/wait', { sessionId })
       }
       for (const type of postActionEventTypes(primaryFixture)) {
+        // Closing the runtime cancels the guarded follow-up. Only the persisted log sees that splice.
+        if (scenario.name === 'tool-scheduler-recovery' && type === 'agent/inbox/spliced') continue
         await waitForRootEvent(subscription, sessionId, event => event.type === type, observe)
       }
     } finally {
@@ -1730,6 +1732,13 @@ describe('TypeScript SDK snapshots over the jsonrpc runtime', () => {
           ['tool', 'scheduler-complete', false], ['tool', 'scheduler-fail', true], ['tool', 'scheduler-unstarted', true],
         ])
         expect(events.filter(event => event.type === 'todo/write')).toHaveLength(1)
+        expect(events.filter(event => event.type === 'turn/start')).toHaveLength(2)
+        expect(records(ordered[0]!.content).at(-1)).toMatchObject({
+          type: 'agent/inbox/spliced', data: { target: 'next-turn', outcome: 'canceled', removedCount: 1 },
+        })
+        expect(events.filter(event => event.type === 'agent/inbox/spliced').at(-1)).toMatchObject({
+          data: { target: 'next-turn', inserted: [{ content: [{ type: 'text', text: 'Keep this follow-up queued.' }] }] },
+        })
       }
       if (scenario.name === 'subagent-activation-limit') {
         expect(ordered).toHaveLength(2)
