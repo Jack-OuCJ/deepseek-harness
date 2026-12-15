@@ -1,12 +1,11 @@
 /** Web opening aggregation over one observation and a shared transforming buffer. */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
 import type { HistoryController } from '../history/controller.ts'
-import { addressId, rejectNotFound } from '../history.ts'
+import { addressId } from '../history.ts'
 import { EventListener, ListenerBuffer } from '../history/listener.ts'
-import { history, projections, resolveHistoryRequest, validateObservationAddress } from '../history/controller.ts'
+import { history, projections, resolveHistoryRequest } from '../history/controller.ts'
 import type { SessionFollowFrame, SessionFollowRequest } from '../types.ts'
 
 /** Combines opening data and consumes transformed listener output from one queue. */
@@ -38,12 +37,7 @@ export class WebController {
     using assistantListener = request.assistantStream === true
       ? streams.bind(sessionId, signal, queue)
       : undefined
-    using observation = await this.historyController.usingObservation({ sessionId, projection: true }, signal)
-      .catch((error: unknown) => {
-        if (remoteErrorOf(error)?.code === 'session/not-found') rejectNotFound(request.address)
-        throw error
-      })
-    validateObservationAddress(request.address, observation)
+    using observation = await this.historyController.usingObservation({ address: request.address, projection: true }, signal)
     let opening: SessionFollowFrame = {
       type: 'snapshot',
       header: { ...observation.header },

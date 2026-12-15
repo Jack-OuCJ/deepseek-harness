@@ -11,7 +11,8 @@ import { act, screen } from '@testing-library/react'
 import { SlotTestRuntime, stubConfigForm, usePinnedBrowserLanguages } from '@deepseek-ai/dsh-client-test-runtime'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import type { SessionLiveEventEntry, SessionReference } from '@deepseek-ai/dsh-api-session-controller/client'
-import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types'
+import { SessionSeq, type SessionId } from '@deepseek-ai/dsh-session/types'
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import {
   apply as applyConversation, inject as injectConversation,
@@ -73,6 +74,7 @@ async function bench() {
   runtime.ctx.provide('shortcuts', { catalog: createSnapshotStore([]) })
   await runtime.mount({ inject: [...injectMenus], apply: applyMenus }, syncedConfig({ resolutionTimeoutMs: 1000 }))
   await runtime.declare({
+    'main': { kind: 'keyed', scope: 'root' },
     'shell.overlay': { kind: 'list', scope: 'root' },
     'conversation.approval.detail': { kind: 'single', scope: 'session' },
   })
@@ -111,7 +113,41 @@ async function attach(runtime: SlotTestRuntime, descriptor: Awaited<ReturnType<t
   return reference
 }
 
+function SelectedSession({ sessionId }: PropsRuntime<'main.conversation'>) {
+  return <span>{sessionId}</span>
+}
+
 describe('frame-wide quota notices', () => {
+  it('assembles a cached Conversation without showing its quota failures over the selected Session', async () => {
+    const { runtime } = await bench()
+    runtime.slots.register({ name: 'main.conversation', priority: -1 }, SelectedSession)
+    await runtime.sessions.add({ id: SID })
+    const other = await runtime.sessions.add({ id: 'session-2' })
+    const select = (id: SessionId) => runtime.sessions.retainFor(runtime.ctx, id, { source: 'mainView', facets: { conversation: true } })
+    const first = select(SID)
+    runtime.sessions.retainFor(runtime.ctx, SID, { source: 'recentViews' })
+    runtime.renderSlot('shell.overlay', {})
+    runtime.renderSlot('main', {}, { entryKey: 'conversation' })
+    expect(screen.getByText(SID)).toBeDefined()
+    act(() => {
+      select(other)
+      first.release()
+    })
+    expect(screen.getByText(other)).toBeDefined()
+    expect(screen.queryByText(SID)).toBeNull()
+    const cached = runtime.ctx.uiConversation.binding(SID)
+    await runtime.sessions.appendEvent(SID, {
+      type: 'event', event: { type: 'turn/start', seq: SessionSeq(0), time: 0, data: { turn: 0 } },
+    })
+    expect(cached.openTurn.getSnapshot()).toBe(0)
+    await runtime.sessions.appendEvent(SID, quotaEntry(1, 'QUOTA'))
+    expect(cached.openTurn.getSnapshot()).toBeUndefined()
+    expect(noticeFace(runtime).hooks.notice.getSnapshot()).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+    await runtime.sessions.appendEvent(other, quotaEntry(0, 'ACCOUNT_QUOTA'))
+    expect((await screen.findByRole('alert')).textContent).toBe('Request quota exhausted.')
+  })
+
   it('publishes one notice per live append and republishes the latest', async () => {
     const b = await bench()
     await attach(b.runtime, b.sourceDescriptor)

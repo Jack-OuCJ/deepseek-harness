@@ -15,7 +15,8 @@ import { scopeOf } from '../src/client/scope.ts'
 import type {
   SessionAssistantStreamBaseline, SessionFollowFrame, SessionFollowRequest, SessionHistoryRecord,
 } from '../src/types.ts'
-import { FOLLOW, err, followScript, sessionWorld } from './remote/session.client.ts'
+import { FOLLOW, err, followScript, history, sessionWorld } from './remote/session.client.ts'
+import { ev } from './event-script.client.ts'
 
 const sid = (s: string): SessionId => s as SessionId
 /** ClientSessions uses the Gateway client for stream supervision and the native Remote mocks for responses. */
@@ -259,19 +260,33 @@ describe('scope tree', () => {
     expect(b.mock.log.requests('session/activate')).toHaveLength(1)
   })
 
-  it('keeps loaded history visible and reports activation refusal on the same Session', async ({ bench }) => {
+  it.for(['refused', 'unknown'] as const)('keeps loaded history and reports activation as %s', async (outcome, { bench }) => {
     const b = bench()
-    const id = sid('refused')
+    const id = sid(outcome)
     await feedList(b, [{ id }])
-    b.mock.remote.session.activate.mockResolvedValue(err(new RemoteError('gateway/internal', 'cannot activate', {})))
+    const event = ev.user(SessionSeq(0), 'Already loaded')
+    b.mock.stream(FOLLOW, followScript(history([event])))
+    const failure = {
+      refused: new RemoteError('session/not-found', 'cannot activate', { sessionId: id }),
+      unknown: new RemoteError('gateway/internal', 'response lost', {}),
+    }[outcome]
+    b.mock.remote.session.activate.mockResolvedValue(err(failure))
     using passive = b.svc.retain(id, { source: 'controllerOperation', activate: false })
     await passive.ready
+    using log = vi.spyOn(console, 'error').mockImplementation(() => {})
     using active = b.svc.retain(id, { source: 'controllerOperation' })
     await active.ready
     await vi.waitFor(() => { expect(active.binding.session.getSnapshot()).toMatchObject({
-      openState: 'open', lastAgentError: 'cannot activate',
+      openState: 'open', lastAgentError: failure.message,
     }) })
+    expect(active.binding.eventSource.getSnapshot().entries).toMatchObject([{ event }])
     expect(b.mock.log.requests(FOLLOW)).toHaveLength(1)
+    expect(log).toHaveBeenCalledWith(
+      expect.stringMatching(/activation.*history.*check/i),
+      expect.objectContaining({ sessionId: id, outcome, error: expect.objectContaining({
+        code: failure.code, details: failure.details, message: failure.message,
+      }) }),
+    )
   })
 
   it('opens a conversation from follow projections without a second projection request', async ({ bench }) => {
@@ -675,6 +690,38 @@ describe('Agent scope disposal lifecycle', () => {
 
     expect(scopeDisposed).toHaveBeenCalledOnce()
     expect(b.svc.sessionOf(scoped)).toBeUndefined()
+  })
+
+  it.for(['open', 'disconnected'] as const)('root disposal drains activation for a Session that is %s', async (state, { bench }) => {
+    const b = bench()
+    const id = sid('activating')
+    await feedList(b, [{ id }])
+    using draft = b.svc.retainAgentScope(id)
+    using passive = b.svc.retain(id, { source: 'controllerOperation', activate: false })
+    await passive.ready
+    // The ordinary mock carrier settles on abort. Hold the actual RPC until its cleanup completes.
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof b.mock.rpc.call>>>()
+    b.unblock.push(() => { pending.resolve(ok(undefined)) })
+    using call = vi.spyOn(b.mock.rpc, 'call').mockReturnValueOnce(pending.promise)
+    using active = b.svc.retain(id, { source: 'controllerOperation' })
+    await active.ready
+    const signal = call.mock.calls.find(([, endpoint]) => endpoint === 'session/activate')?.[3]
+    expect(signal?.aborted).toBe(false)
+    const session = draft.binding.session
+    if (state === 'disconnected') {
+      active.release()
+      passive.release()
+      expect(session.getSnapshot().openState).toBe('cold')
+    }
+    const settled = vi.fn()
+    const disposal = b.ctx.fiber.dispose().then(settled)
+    await vi.waitFor(() => { expect(signal?.aborted).toBe(true) })
+    await new Promise<void>((resolve) => { setImmediate(resolve) })
+    expect(settled).not.toHaveBeenCalled()
+    pending.resolve(ok(undefined))
+    await disposal
+    expect(settled).toHaveBeenCalledOnce()
+    expect(session.getSnapshot().lastAgentError).toBeNull()
   })
 
   it('root disposal waits for an opened Session source to finish closing', async ({ bench }) => {

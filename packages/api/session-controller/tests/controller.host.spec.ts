@@ -95,6 +95,23 @@ describe('SessionController facade', () => {
       .resolves.toMatchObject({ reason: 'idle' })
   })
 
+  it('reports a missing child with both Session ids on follow and activation', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await mountAgentLoopTestDependencies(ctx)
+    await mountAgentLoopTestHarness(ctx)
+    const controller = await createSessionTestController(ctx, defaults)
+    const parentSessionId = brandString<SessionId>('parent')
+    await createLiveSession(ctx, { id: parentSessionId, meta: { cwd: '/workspace' } })
+    const childSessionId = brandString<SessionId>('missing-child')
+    const address = { kind: 'subagent', parentSessionId, childSessionId, mode: 'continuable' } as const
+    const missing = { code: 'subagent/not-found', details: { parentSessionId, childSessionId } }
+    const signal = new AbortController().signal
+    const stream = controller.follow({ address }, signal)[Symbol.asyncIterator]()
+    await expect(stream.next()).rejects.toMatchObject(missing)
+    await expect(controller.activate({ address }, signal)).rejects.toMatchObject(missing)
+  })
+
   it('owns Host service methods and publishes Agent lifecycle projections', async () => {
     const ctx = new Context()
     onTestFinished(() => ctx.fiber.dispose())

@@ -18,8 +18,7 @@ import {
 import { SessionCommandController, hasPromptContent } from './commands.ts'
 import { resolveSessionResource } from './session-resource.ts'
 import { SessionControlController } from './control.ts'
-import { HistoryController, validateObservationAddress } from './history/controller.ts'
-import { addressId } from './history.ts'
+import { HistoryController } from './history/controller.ts'
 import { StateController } from './state/controller.ts'
 import { WebController } from './web/controller.ts'
 import { ApiSessionList } from './list.ts'
@@ -424,9 +423,7 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote
   async activate(request: { readonly address: SessionAddress }, signal: AbortSignal): Promise<void> {
-    const sessionId = addressId(request.address)
-    using observation = await this.historyController.usingObservation({ sessionId, projection: true }, signal)
-    validateObservationAddress(request.address, observation)
+    using observation = await this.historyController.usingObservation({ address: request.address, projection: true }, signal)
     this.webController.activate(observation, signal)
   }
 

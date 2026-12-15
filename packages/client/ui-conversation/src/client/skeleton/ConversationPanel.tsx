@@ -79,10 +79,8 @@ export function ConversationPanel({ useMainSession, useSessions, SessionProvider
   })
   if (current.id !== id || (previous !== undefined && !keep)) {
     const selected = views.find(view => view.id === id)
-    const next = selected ?? {
-      id,
-      key: current.id === undefined ? current.key : Math.max(current.key, previous?.key ?? 0) + 1,
-    }
+    const newKey = Math.max(current.key, previous?.key ?? 0) + 1
+    const next = selected ?? { id, key: current.id === undefined ? current.key : newKey }
     if (keep && candidate !== undefined) setViews([next, candidate])
     else setViews([next])
   }

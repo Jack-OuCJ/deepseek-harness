@@ -41,7 +41,7 @@ Client journal 在发布 follow 快照、live entry 或历史页之前验证当�
 
 每个 Remote 端点都受访问控制：principal 不是 owner 的 Peer 只有在本次调用访问的每个资源上，该 principal kind 在 [`dsh-api-remote-access`](../remote-access/README.zh.md) 中的 policy 都有某个 binding 授予列出该 action 的 role 时，才能调用该端点。控制器注入 `remoteAccess`，并经 `typert.resources` 为 `session` 资源种类登记默认 resolver。它读取具名 `sessionId` 参数，否则读取第一个对象参数的 `sessionId` 或 `address`；无关字符串参数不指明 Session。对象同时包含 `sessionId` 和 `address` 时无效，即使两者指向同一 Session。`session/events`、已弃用的 `session/page`、`session/observeEvent`、`session/follow` 与 `session/activate` 使用该 resolver：对普通 Session 地址读 `address.sessionId`，对 subagent 地址读 `address.childSessionId`；父会话的访问权是否覆盖其子会话由 policy 决定。`session/projections`、`session/observeProjections`、`session/state`、`session/observeState` 与 `session/wait` 从 `request.sessionId` 读取会话资源，因此每次调用与订阅都只点名它可读的会话。`session/list`、`session/search` 与 `session/control` 不读取资源，其调用访问 `global` 资源，需要 `global` role；对非 owner 调用方，`session/list` 只返回其 Session 被 `ctx.remoteAccess.allows()` 按同一 action 允许的行，`session/search` 只返回这类 Session 的命中，`session/control` 也只返回这类 Session 的 baseline projection 与 projection 帧，因此该 action 也要列在 `session` role 中；owner 的结果不过滤。`session/prompt` 在其 Remote 方法内构造持久的 `user-rpc` 消息 source，且只为非 owner 调用方记录经 `principalOf(this.ctx.invocation)` 读取的 `principal`；不带 `principal` 的 source 属于 owner。
 
-`events` 从一个持久切点读取一页时间正序的记录，返回记录、`hasMore` 和包含末项的 `cursor`；省略 `throughSeq` 时选取观察到的日志末尾，兼容的 `page` 方法提供同样的读取，但入口已弃用。`events`、`observeEvent`、`follow` 和 `activate` 接收 Address，投影和状态操作接收 Session ID。分页读取、Follow 开场和激活请求都会校验传入的 Address。纯 `observeEvent` 和 `observeProjections` 订阅既不获取 Observation，也不确认实体存在：其 `ready` 帧不携带快照游标。
+`events` 从一个持久切点读取一页时间正序的记录，返回记录、`hasMore` 和包含末项的 `cursor`；省略 `throughSeq` 时选取观察到的日志末尾，兼容的 `page` 方法提供同样的读取，但入口已弃用。`events`、`observeEvent`、`follow` 和 `activate` 接收 Address，投影和状态操作接收 Session ID。分页读取、Follow 开场和激活请求都会校验传入的 Address。子会话不存在时返回 `subagent/not-found`，并携带父子会话的 ID。纯 `observeEvent` 和 `observeProjections` 订阅既不获取 Observation，也不确认实体存在：其 `ready` 帧不携带快照游标。
 
 列表行在状态可用时携带 `formatStatus`，Client 无需请求其投影即可识别需要迁移的 Session。
 
@@ -85,7 +85,7 @@ Client 的首次 `follow`、重连首屏与 `loadOlder()` 至少请求 50 条以
 <a id="client-references"></a>
 ## Client 引用
 
-保留连接的引用默认请求在后台激活 Agent。若首次连接时指定 `activate: false`，Client 会以被动模式打开 `follow`，仅在内存中暂存投影基线，不向目录发布。重连时仍沿用被动模式，直到有保留连接的引用请求激活。该引用复用首次打开的结果，发布投影基线并调用一次 `session/activate`，无需重新请求历史。Host 只会为已准备好的普通 Session 启动后台激活。激活请求被拒时，Client 设置 `lastAgentError`，保留已加载的历史。被动引用不会把已激活的连接改回被动模式；`connection: false` 既不请求历史，也不请求激活。
+保留连接的引用默认请求在后台激活 Agent。若首次连接时指定 `activate: false`，Client 会以被动模式打开 `follow`，仅在内存中暂存投影基线，不向目录发布。重连时仍沿用被动模式，直到有保留连接的引用请求激活。该引用复用首次打开的结果，发布投影基线并调用一次 `session/activate`，无需重新请求历史。Host 只会为已准备好的普通 Session 启动后台激活。当前连接上的激活请求失败时，Client 保留已加载的历史并设置 `lastAgentError`。浏览器控制台会记录会话 ID 和结构化错误。若请求被拒，请检查会话是否存在、是否有访问权限。若激活结果未知，请先检查连接和 Agent 状态。断开连接、更换地址或销毁会话时，Client 会取消未完成的激活请求并等待它们结束。被动引用不会把已激活的连接改回被动模式；`connection: false` 既不请求历史，也不请求激活。
 
 `sessions.retain(target, { source, connection?, activate?, facets?, signal? })` 立即获取一个精确 Client generation 的引用，并启动其共享的首次历史打开。目标是已知 Session id 或持久的直接父子 subagent 地址；Host 在打开历史时校验显式地址。返回引用支持幂等的 `release()` 和 `Symbol.dispose`；其 `ready` Promise 跟随共享的 `Session.open()` 结果，并在该次尝试结算时解析为确切 binding，包括 Remote failure 以 `openState: 'error'` 表示的情况。仅当 `Session.open()` 拒绝、等待方取消或引用提前释放时，`ready` 才拒绝。取消一个等待方不会取消其他 owner 的打开。`sessions.using(target, options, operation)` 等待该次结算，持有引用直到回调结束，并传播被拒绝的就绪与回调失败。
 

@@ -190,7 +190,7 @@ describe('main Conversation views', () => {
       const firstDraft = view.getByRole('textbox')
       select(second)
       expect(info(SID)).toMatchObject({
-        retainedBy: { recentViews: 1, conversationView: 1 }, retainedFacets: { conversation: 1 }, connectionCount: 1,
+        retainedBy: { recentViews: 1, conversationView: 1 }, retainedFacets: { conversationCache: 1 }, connectionCount: 1,
       })
       select(third)
       expect(info(SID).retainedBy).toEqual({ recentViews: 1 })

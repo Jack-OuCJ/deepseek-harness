@@ -29,28 +29,26 @@ import { UserTextRegistry } from './user-text-registry.ts'
 
 declare module '@deepseek-ai/dsh-api-session-controller/client' {
   interface SessionRetainFacetMap {
-    /**
-     * Conversation assembly of the Session's event window. While a reference retains it, the binding folds the
-     * window and follows its changes; when the last such reference is released, the binding drops the fold and
-     * publishes the empty result, and retaining it again folds the current window once.
-     */
+    /** A rendering owner requests Conversation assembly and live notices for the Session. */
     conversation: unknown
+    /** Keep the mounted view's assembly current without requesting live notices. */
+    conversationCache: unknown
   }
 }
 
 /**
- * Observable faces published for one Session's Conversation assembly. Every face follows the
- * Session only while a reference retains the `conversation` facet.
+ * A binding follows the Session while `conversation` or `conversationCache` is retained.
+ * Releasing both drops the fold and publishes the empty result. Retaining either again folds the current window once.
  */
 export interface ConversationBinding {
   readonly snapshot: ObservableSnapshot<ConversationSnapshot>
   /**
    * Identity-stable source of the latest turn number, undefined unless its start is loaded and it remains open.
-   * Turn changes publish synchronously while the facet is retained, including without an active View.
+   * Turn changes publish synchronously while either facet is retained, including without an active View.
    */
   readonly openTurn: ObservableSnapshot<number | undefined>
   /**
-   * Add one selected target to the Session's monotonic active set; while the facet is not retained,
+   * Add one selected target to the Session's monotonic active set; while neither facet is retained,
    * the target's view stays empty until retention folds the window.
    * @param target - registered or subsequently registered Conversation target.
    */
@@ -93,7 +91,7 @@ class BoundConversation implements ConversationBinding {
   /**
    * @param feed - the Session's contiguous event window.
    * @param assembler - this binding's Node assembler.
-   * @param retained - whether any reference retains the `conversation` facet; assembly follows the feed only while true.
+   * @param retained - whether a rendering or cache reference keeps assembly subscribed to the feed.
    */
   constructor(
     private readonly feed: SessionEventSource,
@@ -397,14 +395,16 @@ export class UiConversation extends Service {
   }
 
   /**
-   * Whether a reference retains the `conversation` facet of this exact binding; a same-id
-   * replacement generation's counts do not apply to a binding that is no longer current.
+   * A same-id replacement's rendering and cache references do not retain this binding.
    */
   private retainedConversation(owner: SessionBinding): ObservableSnapshot<boolean> {
     const info = this.sessions.retainInfo(owner.sessionId)
     return {
-      getSnapshot: () => this.sessions.binding(owner.sessionId) === owner
-        && (info.getSnapshot().retainedFacets?.conversation ?? 0) > 0,
+      getSnapshot: () => {
+        if (this.sessions.binding(owner.sessionId) !== owner) return false
+        const facets = info.getSnapshot().retainedFacets
+        return (facets?.conversation ?? 0) > 0 || (facets?.conversationCache ?? 0) > 0
+      },
       subscribe: listener => info.subscribe(listener),
     }
   }

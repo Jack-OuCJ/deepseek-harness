@@ -614,7 +614,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
       inject: (): ConversationPanelInjected => ({
         hooks: { mainSession: ctx.uiSession.adapter.current },
         retainView: id => sessions.retain(id, {
-          source: 'conversationView', connection: false, facets: { conversation: true },
+          source: 'conversationView', connection: false, facets: { conversationCache: true },
         }),
       }),
       children: { 'main.conversation': { kind: 'single', scope: 'session-maybe', inject: shellInjected } },
