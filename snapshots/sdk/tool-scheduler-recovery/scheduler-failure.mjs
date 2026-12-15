@@ -5,6 +5,15 @@ export const inject = ['tools', 'loader']
 export async function apply(ctx) {
   // Resolve through the running profile so packaged runs share the bundled pipeline class that ctx.tools runs.
   const { ToolExecutionPipeline } = await ctx.loader.import('@deepseek-ai/dsh-tools/pipeline')
+  const { createUserMessage } = await ctx.loader.import('@deepseek-ai/dsh-llm')
+  ctx.on('agent/turn-stopping', ({ agent, turn }) => {
+    if (turn !== 2) return
+    const sessionId = agent.id
+    ctx.on('workspace/session-guard', header => header.id === sessionId ? true : undefined)
+    agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'Keep this follow-up queued.' }], source: { kind: 'user' },
+    }))
+  })
   const stages = ToolExecutionPipeline.prototype
   const prepare = stages.prepare
   ctx.effect(() => {
