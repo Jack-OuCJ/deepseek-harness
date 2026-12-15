@@ -2,12 +2,25 @@
 import type { ChatNode } from './chat-nodes.ts'
 
 /**
- * Exclude complete system prompts, permission commands, and normal Team toggle receipts.
+ * @param content - Logged context blocks.
+ * @returns The tool changes when the entire message is a tool registry notice.
+ */
+export function toolChangeBlocks(content: ChatNode<'context'>['data']['content']) {
+  if (content.length > 0 && content.every(block => block.type === 'tool-addition' || block.type === 'tool-removal')) {
+    return content
+  }
+  return undefined
+}
+
+/**
+ * Exclude injections, complete system prompts, permission commands, and normal Team toggle receipts.
+ * Context recalls and tool change notices share the context renderer but remain visible.
  * Section-attributed in-history system prompt updates and failed Team toggles remain visible.
  * @param node - projected Chat node.
  * @returns whether the node contributes a visible Chat row.
  */
 export function isVisibleChatNode(node: ChatNode): boolean {
+  if (node.kind === 'context' && node.data.producer.role === 'inject' && !toolChangeBlocks(node.data.content)) return false
   if (node.kind === 'command') {
     if (node.data.name === 'permission') return false
     if (node.data.name === 'team' && node.data.outcome?.kind !== 'error') {

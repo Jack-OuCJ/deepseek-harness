@@ -18,8 +18,7 @@
   - text: Continuing goal
   - time: {{clock}}
 - status: Stopped
-- button "Stopped" [disabled] [expanded]
-- button "Injected context"
+- button "Stopped" [disabled]
 - paragraph: partial
 - text: Stopped
 - button "Copy"

@@ -42,7 +42,7 @@ describe('Chat Node keyed sources', () => {
       key: 'context:2', kind: 'context', id: '2', target: 'chat', anchorSeq: 2,
       location: { kind: 'session' }, visibility: 'visible',
       data: {
-        kind: 'context', seq: 2, time: 2, content: [],
+        kind: 'context', seq: 2, time: 2, content: [], producer: { role: 'inject', label: 'demo' }, form: 'instructions',
         source: { kind: 'skill-invocation', name: 'demo', form: 'instructions' },
       },
     }
@@ -52,7 +52,7 @@ describe('Chat Node keyed sources', () => {
     expect(input.order).toBe(next.order)
     expect(input.changedTurns).toEqual([7])
     expect(input.changedTurnOrders).toEqual([])
-    expect(input.readPosition(context.key as typeof input.order[number])).toEqual({ turn: undefined, previous: user.key, next: undefined })
+    expect(input.readPosition(context.key as typeof input.order[number])).toBeUndefined()
     expect(input.readPosition('missing' as typeof input.order[number])).toBeUndefined()
     expect(input.changes.find(change => change.current.key === user.key)).toEqual({
       previous: user, current: next.nodes.get(user.key),
@@ -62,6 +62,29 @@ describe('Chat Node keyed sources', () => {
     builder.apply({ upserts: [], timeline })
     expect(builder.groupInput()).toMatchObject({ kind: 'apply', changes: [], changedTurns: [], changedTurnOrders: [] })
     expect(builder.groupInput().order).toBe(next.order)
+  })
+
+  it('keeps the same long Chat order when a batch of injections arrives after idle', () => {
+    const builder = new ChatSnapshotBuilder()
+    const nodes = Array.from({ length: 4_000 }, (_, index) => userNode(index + 1))
+    const initial = builder.replace({ nodes, timeline })
+    const upserts = ['runtime-context', 'skill-catalog', 'time-context', 'agent-instructions', 'custom'].map(
+      (kind, index): ChatConversationViewNode => {
+        const seq = nodes.length + index + 1
+        return {
+          key: `context:${String(seq)}`, id: String(seq), kind: 'context', target: 'chat', anchorSeq: seq,
+          location: { kind: 'session' }, visibility: 'visible',
+          data: {
+            kind: 'context', seq, time: seq, content: [{ type: 'text', text: kind }], source: { kind },
+            producer: { role: 'inject', label: kind }, form: null,
+          },
+        }
+      },
+    )
+    const live = builder.apply({ upserts, timeline })
+    expect(live.order).toBe(initial.order)
+    expect(live.nodes.values()).toHaveLength(nodes.length + upserts.length)
+    expect(builder.replace({ nodes: [...nodes, ...upserts], timeline }).order).toEqual(initial.order)
   })
 
   it('notifies only the updated key among 4,000 mounted sources', () => {
