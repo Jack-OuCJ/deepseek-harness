@@ -179,6 +179,24 @@ function scriptedSource(reads: { text: string; lossy?: boolean }[], channel?: 's
 const jobError = (code: JobErrorCode): { name: 'JobError'; code: JobErrorCode } => ({ name: 'JobError', code })
 
 describe('LocalJobRegistry.start', () => {
+  it('refuses guarded owners before the producer starts and allows work after release', async () => {
+    const ctx = await harness()
+    const owner = await liveAgent(ctx, 'guarded')
+    const release = ctx.on('workspace/session-guard', header => header.id === owner.id ? true : undefined)
+    const task = producer({ owner, done: Promise.resolve({ status: 'completed' }) })
+    const run = vi.fn((handle: JobHandle) => task.spec.run(handle))
+    try {
+      expect(() => ctx.jobs.start({ ...task.spec, run })).toThrow(expect.objectContaining(jobError('JOB_OWNER_GUARDED')))
+      expect(run).not.toHaveBeenCalled()
+      expect(ctx.jobs.list(owner.id)).toEqual([])
+      release()
+      const id = ctx.jobs.start(task.spec)
+      expect(ctx.jobs.get(id, owner.id).owner).toBe(owner.id)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('preserves the SessionId brand on public owner projections', () => {
     expectTypeOf<JobView['owner']>().toEqualTypeOf<SessionId | undefined>()
   })

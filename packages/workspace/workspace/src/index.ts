@@ -144,6 +144,13 @@ declare module '@deepseek-ai/cordis' {
 
   interface Events {
     /**
+     * Check for a synchronous veto before waking a Session or starting its job.
+     * @param header - Session requesting work.
+     * @returns true to block work, undefined to defer to other guards.
+     * @mode bail
+     */
+    'workspace/session-guard'(header: SessionHeader): true | undefined
+    /**
      * Ask the composed providers what still runs for a session before it is
      * archived. A listener prepends its own {@link SessionActivity} entries to
      * the result of `next()`; the registry's innermost callback returns an
@@ -296,6 +303,34 @@ export class WorkspaceRegistry extends Service {
   constructor(ctx: Context, config: Config = {}) {
     super(ctx, 'workspaceRegistry')
     this.indexLimit = pLimit(WorkspaceRegistry.Config(config).indexConcurrency)
+  }
+
+  /**
+   * Veto new turns and owned jobs without stopping active work or blocking history reads.
+   * @param guard - Synchronous listener for the Session id and known subagent ancestors.
+   *   Returning true or throwing blocks the start. Exceptions are logged.
+   * @returns Disposer for this registration. Removal does not wake queued input.
+   */
+  registerSessionGuard(guard: (sessionId: SessionId) => boolean): () => void {
+    return this.ctx.on('workspace/session-guard', (header) => {
+      try {
+        if (guard(header.id)) return true
+        const seen = new Set<SessionId>()
+        while (header.origin === 'subagent' && header.parentSession !== undefined) {
+          const parent = header.parentSession
+          if (seen.has(parent)) break
+          if (guard(parent)) return true
+          seen.add(parent)
+          const ancestor = this.ctx.get('sessions')?.get(parent)?.header ?? this.headers.get(parent)
+          if (ancestor === undefined) break
+          header = ancestor
+        }
+        return undefined
+      } catch (error) {
+        this.ctx.logger.warn(`Session guard failed; blocking work for '${header.id}': ${String(error)}`)
+        return true
+      }
+    }, { global: true })
   }
 
   /** Open the domain, finish bootstrap when required, and rebuild the ordered cache. */

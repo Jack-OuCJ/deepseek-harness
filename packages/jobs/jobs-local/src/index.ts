@@ -216,6 +216,9 @@ export class LocalJobRegistry extends JobRegistry {
 
   start(spec: JobSpec): JobId {
     const owner = this.resolveOwner(spec.owner)
+    if (owner !== undefined && this.selfCtx.bail('workspace/session-guard', owner.session.header)) {
+      throw new JobError('This session cannot start background jobs. Use another session.', 'JOB_OWNER_GUARDED')
+    }
     if (!this.servesOwner(owner)) {
       throw new JobError(
         'background jobs unavailable: no job controller serves this agent (load @deepseek-ai/dsh-tool-jobs in its composition)',

@@ -72,7 +72,7 @@ Select a directory to register it and open a Session. For a new Workspace, the s
 
 Tasks takes the date from the Workspace's immediate parent directory if its name is a valid `YYYYMMDD` date. Otherwise, it uses the Workspace's creation date in the browser's time zone.
 
-Tasks lists dates newest first. Today starts expanded; Yesterday and other dates start collapsed. Dates at least seven days old share Earlier. The browser remembers which date groups you expand or collapse.
+Tasks lists dates newest first. Today starts expanded; Yesterday and other dates start collapsed. Dates at least seven days old share Earlier. The browser remembers which date groups you expand or collapse. With Hide archived selected, Tasks hides Workspaces containing only archived Sessions and omits dates with no remaining Workspaces.
 
 In View options, Group by defaults to WorkSpace, which lists Workspaces as siblings. Workspace Tree nests each Workspace under its nearest registered ancestor within the same section and date group, if any. Each Workspace keeps its own Sessions and row actions. Child Workspaces appear before the parent's own Sessions.
 

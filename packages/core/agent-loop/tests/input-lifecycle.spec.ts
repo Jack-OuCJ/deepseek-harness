@@ -58,6 +58,36 @@ async function harness() {
   return { ctx, root, adapter, handle, agent: handle.agent }
 }
 
+it('keeps guarded input queued without waking during maintenance or while idle', async () => {
+  const { ctx, agent } = await harness()
+  const release = ctx.on('workspace/session-guard', header => header.id === agent.id ? true : undefined)
+  const first = input('queued during maintenance')
+  const second = input('queued while idle')
+  await agent.runMaintenance(async () => { agent.followup(first) })
+  agent.steer(second)
+  await agent.whenIdle()
+  expect(agent.session.snapshotEvents().some(event => event.type === 'turn/start')).toBe(false)
+  expect(agent.inbox.nextTurn).toEqual([first])
+  expect(agent.inbox.nextStep).toEqual([second])
+  release()
+  agent.followup(input('wake'))
+  await agent.whenIdle()
+  expect(agent.inbox.nextTurn).toEqual([])
+  expect(agent.inbox.nextStep).toEqual([])
+  expect(agent.session.snapshotEvents().filter(event => event.type === 'user/message')).toHaveLength(3)
+})
+
+it('leaves the next turn queued if a guard takes effect during the current turn', async () => {
+  const { ctx, agent } = await harness()
+  const nextTurn = input('next')
+  agent.followup(input('started'))
+  ctx.on('workspace/session-guard', () => true)
+  agent.followup(nextTurn)
+  await agent.whenIdle()
+  expect(agent.session.snapshotEvents().filter(event => event.type === 'turn/start')).toHaveLength(1)
+  expect(agent.inbox.nextTurn).toEqual([nextTurn])
+})
+
 it('cancellation still aborts the running request when queue clearing fails', async () => {
   const { ctx, agent } = await harness()
   const entered = Promise.withResolvers<AbortSignal>()

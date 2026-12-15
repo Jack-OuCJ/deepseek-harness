@@ -19,6 +19,8 @@ import type { Agent, TurnBoundaryProjection } from './types.ts'
 import type { AgentOptions, SessionStartSource } from './runtime-types.ts'
 import { turnBoundaryProjectionDefinition } from './projection.ts'
 
+// Keep the Session guard event available to drivers in emitted Host declarations.
+export type {} from '@deepseek-ai/dsh-workspace'
 export * from './runtime-types.ts'
 export * from './types.ts'
 export { AgentModel, modelSelectionProjectionDefinition, installModelSelection } from './model-selection.ts'
