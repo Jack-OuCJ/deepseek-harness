@@ -66,9 +66,9 @@ function SessionNodeItem({ renderSlot = renderNoRowEntries, onRenameRequest = ()
 function ProjectRowItem({
   useWorkspaceAccess = allowAllAccess.useWorkspaceAccess,
   renderFactorySlot = renderMenuButton, useContextMenuOpener = select => select(null), ...props
-}: Omit<ProjectRowItemProps, 'useWorkspaceAccess' | 'renderFactorySlot' | 'useContextMenuOpener' | 'useContextMenu'>
+}: Omit<ProjectRowItemProps, 'renderSlot' | 'useWorkspaceAccess' | 'renderFactorySlot' | 'useContextMenuOpener' | 'useContextMenu'>
   & Partial<Pick<ProjectRowItemProps, 'useWorkspaceAccess' | 'renderFactorySlot' | 'useContextMenuOpener' | 'useContextMenu'>>) {
-  return <ProjectRowItemComponent {...props} useWorkspaceAccess={useWorkspaceAccess}
+  return <ProjectRowItemComponent renderSlot={() => null} {...props} useWorkspaceAccess={useWorkspaceAccess}
     useContextMenu={props.useContextMenu ?? contextMenuHook()} renderFactorySlot={renderFactorySlot}
     useContextMenuOpener={useContextMenuOpener} />
 }
@@ -297,7 +297,7 @@ describe('workspace browser rows', () => {
       archived: false,
       snippet: 'matching message excerpt',
     }
-    render(<SearchResultItem result={result} currentId={result.id} onOpen={onOpen}
+    render(<SearchResultItem renderSlot={renderNoRowEntries} result={result} currentId={result.id} onOpen={onOpen}
       onUnarchive={vi.fn()} useSessionAccess={allowAllAccess.useSessionAccess} t={t} />)
     const row = screen.getByRole('treeitem')
     expect(row.getAttribute('aria-selected')).toBe('true')
@@ -316,14 +316,14 @@ describe('workspace browser rows', () => {
       running: false, runningSubagentCount: 0, completed: false, failed: false, archived: true,
     }
     const denied = vi.fn(() => false)
-    const view = render(<SearchResultItem result={result} currentId={undefined}
+    const view = render(<SearchResultItem renderSlot={renderNoRowEntries} result={result} currentId={undefined}
       onOpen={vi.fn()} onUnarchive={vi.fn()} useSessionAccess={denied} t={t} />)
     expect(denied).toHaveBeenCalledWith(result.id, 'workspace/unarchiveSession')
     expect(view.queryByRole('button', { name: zh['menu.unarchiveSession'] })).toBeNull()
     cleanup()
     // The allowed answer renders the same verb.
     const allowed = vi.fn(() => true)
-    const restored = render(<SearchResultItem result={result} currentId={undefined}
+    const restored = render(<SearchResultItem renderSlot={renderNoRowEntries} result={result} currentId={undefined}
       onOpen={vi.fn()} onUnarchive={vi.fn()} useSessionAccess={allowed} t={t} />)
     expect(restored.getByRole('button', { name: zh['menu.unarchiveSession'] })).toBeTruthy()
   })
@@ -337,7 +337,7 @@ describe('workspace browser rows', () => {
       id: sid(pendingInteraction), title: 'Needs input', workspace: 'Project',
       pendingInteraction, running: true, runningSubagentCount: 0, completed: false, failed: false, archived: false,
     }
-    render(<SearchResultItem result={result} currentId={undefined}
+    render(<SearchResultItem renderSlot={renderNoRowEntries} result={result} currentId={undefined}
       onOpen={vi.fn()} onUnarchive={vi.fn()} useSessionAccess={allowAllAccess.useSessionAccess} t={t} />)
     const row = screen.getByRole('treeitem')
     expect(row.querySelector('[data-state="warning"]')).toBeTruthy()
@@ -602,6 +602,7 @@ describe('workspace browser rows', () => {
 
   it('shows the green unread dot on an unread search result row', () => {
     render(<SearchResultItem
+      renderSlot={renderNoRowEntries}
       result={{
         id: sid('result'), title: 'Done', workspace: 'Workspace', running: false,
         runningSubagentCount: 0, completed: true, failed: false, archived: false,
@@ -935,6 +936,11 @@ describe('workspace browser rows', () => {
       useContextMenu={contextMenuHook(openMenu)} renderFactorySlot={renderFactorySlot} t={t} />)
     fireEvent.contextMenu(screen.getByRole('treeitem'), { clientX: 31, clientY: 47 })
     expect(openMenu).toHaveBeenLastCalledWith(target, { x: 31, y: 47 }, expect.any(String))
+    for (const key of [{ key: 'F10', shiftKey: true }, { key: 'ContextMenu' }]) {
+      fireEvent.keyDown(screen.getByRole('treeitem'), key)
+      expect(openMenu).toHaveBeenLastCalledWith(target, { x: 0, y: 0 }, expect.any(String))
+    }
+    expect(openMenu).toHaveBeenCalledTimes(3)
     expect(renderFactorySlot).toHaveBeenLastCalledWith('contextMenu.button', {
       target, label: '会话“One”的操作', size: 'row', opener: openMenu.mock.lastCall?.[2] as string,
     })
@@ -1350,7 +1356,7 @@ describe('workspace browser rows', () => {
       id: sid('result'), title: 'Old result', workspace: 'Workspace context',
       running: false, runningSubagentCount: 0, completed: false, failed: false, archived: true,
     }
-    render(<SearchResultItem result={result} currentId={undefined}
+    render(<SearchResultItem renderSlot={renderNoRowEntries} result={result} currentId={undefined}
       onOpen={vi.fn()} onUnarchive={vi.fn()} useSessionAccess={allowAllAccess.useSessionAccess} t={t} />)
     const row = screen.getByRole('treeitem')
     expect(row.className).toMatch(/archived/)
@@ -1523,7 +1529,7 @@ it.each([['未命名', t], ['Untitled', tEn]])('labels unnamed search results as
   const result: SearchResultNode = { id: sid('unnamed-search'), title: '', workspace: 'Project',
     running: false, runningSubagentCount: 0, completed: false, failed: false, archived: false }
   const onOpen = vi.fn()
-  render(<SearchResultItem result={result} currentId={undefined} onOpen={onOpen}
+  render(<SearchResultItem renderSlot={renderNoRowEntries} result={result} currentId={undefined} onOpen={onOpen}
     onUnarchive={vi.fn()} useSessionAccess={allowAllAccess.useSessionAccess} t={translate} />)
   fireEvent.click(screen.getByText(label))
   expect(onOpen).toHaveBeenCalledWith(result.id)

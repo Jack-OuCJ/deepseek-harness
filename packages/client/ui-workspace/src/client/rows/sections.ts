@@ -1,8 +1,16 @@
 /** Project the existing Workspace inventory into independent sidebar trees. */
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
-import { taskDay } from '../task-days.ts'
-import { owningParentFolder, UNGROUPED_KEY, type GroupNode } from '../tree.ts'
+import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { WorkspaceBrowserProps } from '../contract/slots.ts'
+import { sectionOrders, type PinOrderSource } from '../pin-order.ts'
+import { FLAT_SESSION_ORDER_KEY, TASK_FLAT_ORDER_KEY, type SessionGroupBy } from '../stores.ts'
+import { sectionForWorkspace, taskDay, type WorkspaceSection } from '../task-days.ts'
+import {
+  owningParentFolder, UNGROUPED_KEY, type ArchivedFilter, type GroupNode, type SessionOrderBy,
+  pinnedSectionMembers, type SessionRowState,
+} from '../tree.ts'
 
 /**
  * Keep calendar labels current across local midnight, including short and long days.
@@ -22,11 +30,11 @@ export function useCalendarDay(): number {
 /**
  * Only workspaces in the same section and date can be ancestors or drag siblings.
  * @param workspaces - Full inventory, including rows hidden by the archive filter.
- * @param nest - Whether to honor folder ancestry within each tree.
+ * @param nest - Which sections honor folder ancestry within each tree.
  * @param today - Local calendar reference in milliseconds.
  * @returns Tree membership and parents, independent of Session activity.
  */
-export function workspaceTrees(workspaces: readonly WorkspaceView[], nest: boolean, today: number): {
+export function workspaceTrees(workspaces: readonly WorkspaceView[], nest: Record<WorkspaceSection, boolean>, today: number): {
   buckets: Map<string, WorkspaceView[]>
   treeKey: (id: string) => string
   parents: Map<string, WorkspaceId | undefined>
@@ -42,8 +50,8 @@ export function workspaceTrees(workspaces: readonly WorkspaceView[], nest: boole
     else buckets.set(key, [workspace])
   }
   const parents = new Map<string, WorkspaceId | undefined>()
-  if (nest) {
-    for (const bucket of buckets.values()) {
+  for (const [key, bucket] of buckets) {
+    if (nest[key === 'projects' ? 'projects' : 'tasks']) {
       const ids = new Map(bucket.map(workspace => [workspace.path, workspace.workspaceId]))
       const paths = [...ids.keys()]
       for (const workspace of bucket) {
@@ -79,4 +87,66 @@ export function sectionGroups(groups: readonly GroupNode[], treeKey: (id: string
     return b.localeCompare(a)
   })
   return { byTree, days }
+}
+
+/**
+ * Keep manual orders live across search, rail layout and section view changes.
+ * @param section - Sidebar owner of the view preferences and manual accounts.
+ * @param inputs - Full Host snapshots and the browser's viewing-store bindings.
+ * @returns Ordered Workspace rows, section members and actions scoped to this section.
+ */
+export function useSectionView(section: WorkspaceSection, inputs: Pick<WorkspaceBrowserProps, 'useStore' | 'actions'> & {
+  list: SessionListState
+  workspaces: readonly WorkspaceView[]
+  source: PinOrderSource
+  currentBlank: SessionId | undefined
+}): {
+  groupBy: SessionGroupBy
+  orderBy: SessionOrderBy
+  archivedFilter: ArchivedFilter
+  rowState: SessionRowState
+  flatKey: string
+  flat: SessionId[]
+  ordinary: SessionId[]
+  pinned: ReadonlySet<SessionId>
+  catalog: SessionListState
+  orderedWorkspaces: WorkspaceView[]
+  ungrouped: SessionId[]
+  saveSessionOrder: (accountKey: string, order: readonly string[]) => void
+  pickOrder: (mode: SessionOrderBy) => void
+  pickGroup: (mode: SessionGroupBy) => void
+  pickFilter: (filter: ArchivedFilter) => void
+  leaveArchivedOnly: () => void
+} {
+  const { useStore, actions, list, workspaces, source, currentBlank } = inputs
+  const { taskIds } = source
+  const tasks = section === 'tasks'
+  const groupBy = useStore(s => (tasks ? s.tasks : s)?.groupBy ?? 'workspace')
+  const orderBy = useStore(s => (tasks ? s.tasks : s)?.orderBy ?? 'updated')
+  const archivedFilter = useStore(s => (tasks ? s.tasks : s)?.archivedFilter ?? 'default')
+  const saved = useStore(s => (tasks ? s.tasks : s)?.sessionOrderByAccount)
+  const rowState = useMemo(() => ({ ...source.rowState, archivedFilter }), [source.rowState, archivedFilter])
+  const flatKey = tasks ? TASK_FLAT_ORDER_KEY : FLAT_SESSION_ORDER_KEY
+  const orders = useMemo(() => sectionOrders(source, section, orderBy, saved, currentBlank),
+    [source, section, orderBy, saved, currentBlank])
+  const orderedWorkspaces = useMemo(() => workspaces.filter(item => sectionForWorkspace(item) === section)
+    .map(item => ({ ...item, sessionIds: orders[item.workspaceId] ?? item.sessionIds })), [workspaces, section, orders])
+  const catalog = useMemo(() => ({ ...list, ids: list.ids.filter(id => taskIds.has(id) === tasks) }), [list, taskIds, tasks])
+  const pinned = useMemo(() => pinnedSectionMembers(catalog, rowState), [catalog, rowState])
+  const flat = useMemo(() => orders[flatKey] ?? [], [orders, flatKey])
+  const ordinary = useMemo(() => flat.filter(id => taskIds.has(id) === tasks && !pinned.has(id)), [flat, taskIds, tasks, pinned])
+  const saveSessionOrder = useCallback((accountKey: string, order: readonly string[]): void => {
+    actions.setSessionOrder(accountKey, order, orders, section)
+  }, [actions, orders, section])
+  const pickOrder = useCallback((mode: SessionOrderBy): void => {
+    actions.setOrderBy(mode, orders, section)
+  }, [actions, orders, section])
+  const pickGroup = useCallback((mode: SessionGroupBy): void => { actions.setGroupBy(mode, section) }, [actions, section])
+  const pickFilter = useCallback((filter: ArchivedFilter): void => { actions.setArchivedFilter(filter, section) }, [actions, section])
+  const leaveArchivedOnly = useCallback((): void => { pickFilter('default') }, [pickFilter])
+  return useMemo(() => ({
+    groupBy, orderBy, archivedFilter, rowState, flatKey, flat, ordinary, pinned, catalog, orderedWorkspaces,
+    ungrouped: orders[UNGROUPED_KEY] ?? [], saveSessionOrder, pickOrder, pickGroup, pickFilter, leaveArchivedOnly,
+  }), [groupBy, orderBy, archivedFilter, rowState, flatKey, flat, ordinary, pinned, catalog, orderedWorkspaces,
+    orders, saveSessionOrder, pickOrder, pickGroup, pickFilter, leaveArchivedOnly])
 }

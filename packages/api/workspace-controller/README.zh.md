@@ -28,6 +28,8 @@ Host 控制器会串行执行正确性取决于当前注册表状态的变更，
 
 Client 入口提供 `ClientWorkspaceModel` 和 `createWorkspaceStateStream()`。该模型拥有 Workspace 行、registry 顺序、归档与置顶会话身份、一元变更回显，以及流与一元调用的竞态处理。较新的 Host 行按 `updatedAt` 获胜；已提交的流顺序优先于较旧的一元响应；已经移除的 Workspace id 不会被延迟数据复活。置顶快照仅在会话身份或顺序变化时更新。该包公开与框架无关的快照和订阅，把导航策略与 React 钩子留给 UI owner。`WorkspaceController.archiveSession(sessionId, { stopActivity })` 抛出携带 Host `rpcError` 的 `WorkspaceArchiveError`，界面因此能区分"仍有工作在跑"的拒绝与会话缺失或载体故障，并提议停止这些工作。`archiveAllSessions(workspaceId)` 返回新归档的 id，其 `workspace/sessions-active` 拒绝也抛出同一错误类。
 
+`workspaces.create({ path, title })` 中的可选标题仅用于新注册的工作区。Host 去除标题首尾空白后，若标题为空则拒绝请求。省略标题时，注册表使用目录名。如果规范路径已注册，则返回已有工作区，不修改标题。
+
 <a id="first-use-workspace"></a>
 ### 首次使用工作区
 

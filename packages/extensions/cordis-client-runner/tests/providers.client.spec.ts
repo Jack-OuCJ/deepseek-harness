@@ -7,6 +7,33 @@ import { clientInspectProviders } from '../src/client/providers.ts'
 const Component = () => null
 
 describe('Client inspect providers', () => {
+  it('exposes Workspace row and section menu inputs through the live slot lookup', async () => {
+    const ctx = new Context()
+    const fiber = ctx.plugin(SlotRegistry)
+    try {
+      await fiber
+      const slots = ctx.slots as { registerFactory(options: object, component: unknown): () => void }
+      slots.registerFactory({
+        name: 'provider.sidebar-owner', scope: 'root',
+        children: {
+          'sidebar.workspace.row.trailing': { kind: 'list', scope: 'root', inline: true },
+          'sidebar.workspaces.section.menu.item': { kind: 'list', scope: 'root', inline: true },
+        },
+      }, Component)
+      const provider = clientInspectProviders(ctx).find(item => item.manifest.id === 'Slots')!
+      const owner = async (root: string) => {
+        const result = await provider.query('listSubTree', { root }, {} as never)
+        return (result as { selected: { catalog: { ownerProps: string[] } } }).selected.catalog.ownerProps.join('\n')
+      }
+      expect(await owner('sidebar.workspace.row.trailing')).toContain('workspaceId: WorkspaceId')
+      const menu = await owner('sidebar.workspaces.section.menu.item')
+      expect(menu).toContain('section: WorkspaceSection')
+      expect(menu).toContain('close: () => void')
+    } finally {
+      await fiber.dispose()
+    }
+  })
+
   it('exposes Tool and model-menu owner fields through the live slot lookup', async () => {
     const ctx = new Context()
     const fiber = ctx.plugin(SlotRegistry)

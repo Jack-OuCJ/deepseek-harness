@@ -93,25 +93,9 @@ describe.skipIf(MODE === 'record')('web e2e: archiving a running Session stops i
   let replayDir: string
   let tripwire: ReturnType<typeof watchConsole>
   let sessionId: SessionId
-
-  /**
-   * Reveal and click a row action, re-hovering if a projection update replaces
-   * the row before its hover-only button becomes visible.
-   * @param row - the row owning the action.
-   * @param name - accessible name of the action button.
-   */
-  async function clickHoverAction(row: Locator, name: string): Promise<void> {
-    const button = row.getByRole('button', { name })
-    await expect.poll(async () => {
-      await row.hover()
-      return await button.isVisible()
-    }, { timeout: 10_000 }).toBe(true)
-    await button.click()
-  }
-
   /** The one Session row of the fresh workspace group (the group row carries no actions). */
   function sessionRow(): Locator {
-    return page.locator('[role="treeitem"]').filter({ has: page.locator('button[aria-label^="Session actions for "]') })
+    return page.locator(`[data-row-key="session:${sessionId}"]`)
   }
 
   beforeAll(async () => {
@@ -156,7 +140,7 @@ describe.skipIf(MODE === 'record')('web e2e: archiving a running Session stops i
     expect(await childAlive(cwd)).toBe(true)
     expect(scaffold.ctx.agents.get(sessionId)?.status).toBe('running')
 
-    await clickHoverAction(sessionRow(), 'Session actions for ')
+    await sessionRow().click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'Archive session' }).click()
     const dialog = page.getByRole('dialog', { name: 'Stop and archive this session?' })
     await dialog.waitFor({ timeout: 10_000 })
@@ -184,7 +168,7 @@ describe.skipIf(MODE === 'record')('web e2e: archiving a running Session stops i
     const agent = scaffold.ctx.agents.get(sessionId)
     if (agent === undefined) throw new Error('the running Session lost its Agent')
     const settled = scaffold.whenTurnSettled(30_000)
-    await clickHoverAction(sessionRow(), 'Session actions for ')
+    await sessionRow().click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'Archive session' }).click()
     const dialog = page.getByRole('dialog', { name: 'Stop and archive this session?' })
     await dialog.waitFor({ timeout: 10_000 })
@@ -220,7 +204,7 @@ describe.skipIf(MODE === 'record')('web e2e: archiving a running Session stops i
     await (await revealSidebarProjects(page)).getByRole('button', { name: 'View options', exact: true }).click()
     await page.getByRole('menuitem', { name: 'All conversations (show archived)', exact: true }).click()
     await expect.poll(() => sessionRow().count(), { timeout: 10_000 }).toBe(1)
-    await clickHoverAction(sessionRow(), 'Session actions for ')
+    await sessionRow().click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'Unarchive session' }).click()
     await expect.poll(() => [...scaffold.ctx.workspaceRegistry.archivedSessionIds], { timeout: 10_000 }).toEqual([])
     await sessionRow().click()

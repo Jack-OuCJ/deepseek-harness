@@ -76,6 +76,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
 /** Existing directory requested for Workspace adoption. */
 export interface WorkspaceCreateRequest {
   readonly path: string
+  /** Nonblank initial title. Omit to use the directory name. Existing Workspaces retain their title. */
+  readonly title?: string
 }
 
 /** Created or previously registered Workspace. */

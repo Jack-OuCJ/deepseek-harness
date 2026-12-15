@@ -14,6 +14,9 @@
 - tree "Sessions":
   - treeitem "workspace" [expanded]
   - treeitem "New Session" [selected]
+- button "Tasks" [expanded]
+- button "Task view options"
+- button "Add task workspace"
 - button "Account menu": More
 - banner:
   - button "Open right sidebar"

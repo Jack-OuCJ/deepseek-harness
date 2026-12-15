@@ -3,6 +3,9 @@
 - button "Projects" [expanded]
 - button "View options"
 - button "Add workspace"
+- button "Tasks" [expanded]
+- button "Task view options"
+- button "Add task workspace"
 - tree "Recent":
   - treeitem "Recent" [expanded]
   - group "Sessions":

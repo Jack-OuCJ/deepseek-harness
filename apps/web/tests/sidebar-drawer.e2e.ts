@@ -574,7 +574,8 @@ it('overlays the conversation and closes after navigation without losing its sid
         await pointerPage.getByRole('button', { name: 'Collapse sidebar', exact: true }).hover()
         await expect.poll(() => pointerRow.getByRole('button', { name: 'Session actions for Drawer navigation', exact: true }).isVisible()).toBe(false)
         await pointerRow.hover()
-        for (const label of ['Session actions for Drawer navigation', 'Archive session', 'Pin session']) {
+        expect(await pointerRow.getByRole('button', { name: /^Session actions for / }).count()).toBe(0)
+        for (const label of ['Archive session', 'Pin session']) {
           await pointerRow.getByRole('button', { name: label, exact: true }).waitFor()
         }
         await pointerPage.getByRole('button', { name: 'Collapse sidebar', exact: true }).click()
@@ -650,12 +651,11 @@ it('dismisses retained sidebar menus at the drawer breakpoint and preserves thei
       const row = page.locator(`[data-row-key="session:${sessionId}"]`)
       await row.waitFor()
       const original = await row.elementHandle()
-      for (const label of ['View options', 'Session actions for Menu regression']) {
+      for (const menu of ['view', 'session']) {
         await page.setViewportSize({ width: 1024, height: 844 })
         await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).waitFor()
-        if (label.startsWith('Session')) await row.hover()
-        else await revealSidebarProjects(page)
-        await page.getByRole('button', { name: label, exact: true }).click()
+        if (menu === 'session') await row.press('Shift+F10')
+        else await (await revealSidebarProjects(page)).getByRole('button', { name: 'View options', exact: true }).click()
         await page.getByRole('menu').waitFor()
         await page.setViewportSize({ width: 767, height: 844 })
         await page.getByRole('menu').waitFor({ state: 'hidden' })

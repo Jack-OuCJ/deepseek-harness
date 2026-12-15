@@ -87,13 +87,12 @@ it('keeps ordered legacy Session menu rows before Archive and removes them with 
     const dockkit = styleOwners.indexOf('@deepseek-ai/dsh-client-ui-dockkit')
     expect(primitives.length).toBeGreaterThan(0)
     expect(dockkit).toBeGreaterThan(Math.max(...primitives))
-    const trigger = row.getByRole('button', { name: `Session actions for ${SESSION_TITLE}` })
 
     const trailing = row.locator('[data-session-trailing]')
     const observations: { stage: string; icons: string[]; pinned: boolean; actions: boolean }[] = []
     const observe = async (stage: string, iconsVisible: boolean, actionsVisible: boolean, target = row): Promise<void> => {
       const icons = target.locator('[data-session-trailing]')
-      const actions = target.getByRole('button', { name: `Session actions for ${SESSION_TITLE}` })
+      const actions = target.getByRole('button', { name: target === row ? 'Archive session' : `Session actions for ${SESSION_TITLE}`, exact: true })
       await expect.poll(() => icons.first().isVisible()).toBe(iconsVisible)
       await expect.poll(() => actions.isVisible()).toBe(actionsVisible)
       observations.push({
@@ -132,8 +131,9 @@ it('keeps ordered legacy Session menu rows before Archive and removes them with 
     expect(await row.evaluate(element => element === document.activeElement)).toBe(true)
     await observe('focus', false, true)
     await page.keyboard.press('Tab')
-    expect(await row.evaluate(element => element.querySelector('button') === document.activeElement)).toBe(true)
-    await trigger.click()
+    expect(await row.getByRole('button', { name: 'Archive session', exact: true })
+      .evaluate(element => element === document.activeElement)).toBe(true)
+    await row.press('Shift+F10')
     await observe('menu-open', false, true)
     const menu = page.getByRole('menu')
     await menu.waitFor()
@@ -236,7 +236,7 @@ it('keeps ordered legacy Session menu rows before Archive and removes them with 
       webSnapshotMode(),
     )
     await row.hover()
-    await trigger.click()
+    await row.click({ button: 'right' })
     await menu.waitFor()
     const remainingNames = ['Pin session', 'Rename', 'Mark as unread', 'Fork session', 'Copy Session ID', 'Archive session']
     const remainingItems = menu.getByRole('menuitem')

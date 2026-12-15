@@ -15,12 +15,14 @@ import {
   Button, IconFolderCloseRegular, IconPlusOutlineRegular, Menu, Modal, type MenuEntry,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {
-  WorkspaceId, WorkspaceSnapshot, WorkspaceView,
+  IWorkspaces, WorkspaceId, WorkspaceSnapshot,
 } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import { workspaceDisplayTitle } from '@deepseek-ai/dsh-api-workspace-controller/default-workspace'
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { TextSearchIndex } from '@deepseek-ai/dsh-util-text-search'
 import type { DirectoryFlowOwnerProps, WorkspacePickerFactoryProps, WorkspacePickerProps } from './contract/slots.ts'
+import { workspaceTitleOf } from '@deepseek-ai/dsh-util-workspace-path'
+import { initialWorkspaceTitle, sectionForWorkspace, type WorkspaceSection } from './task-days.ts'
 import { distinguishingPathSuffixes } from './path-suffix.ts'
 import css from './WorkspacePicker.module.css'
 
@@ -38,7 +40,9 @@ export interface WorkspacePickFlowProps {
   /** Selector hook over the workspace list (framework standard hook). */
   useWorkspaces: <S>(selector: (state: WorkspaceSnapshot) => S) => S
   /** Adopt a picked host directory as a real Workspace. */
-  createWorkspace: (input: { path: string }) => Promise<WorkspaceView>
+  createWorkspace: IWorkspaces['create']
+  /** Sidebar only: a directory registered in the other section cannot be moved here. */
+  section?: WorkspaceSection
   /** Bound occupancy selector hook for this surface's directory-flow hole (empty leaves the surface with no add action). */
   useDirectoryFlow: SnapshotSelectorHook<boolean>
   /** Render this surface's directory-flow hole with the owner conversation (the entry's narrowed renderSlot). */
@@ -73,6 +77,7 @@ export function WorkspacePickFlow({
   onPick,
   onClose,
   addOnly = false,
+  section,
   onBusyChange,
   side = 'bottom',
   selectedId,
@@ -160,15 +165,24 @@ export function WorkspacePickFlow({
   }, [])
 
   /** Adopt a picked directory; failures land in the folder-error dialog (Choose again reopens the flow). */
-  const adoptDirectory = (path: string): Promise<void> =>
-    createWorkspace({ path }).then((workspace) => {
+  const adoptDirectory = (path: string): Promise<void> => {
+    const title = initialWorkspaceTitle(workspaceTitleOf(path).trim() || path.trim(), section)
+    const request = title === undefined ? { path } : { path, title }
+    return createWorkspace(request).then((workspace) => {
       setFlowOpen(false)
+      const owner = sectionForWorkspace(workspace)
+      if (section !== undefined && owner !== section) {
+        setModalError(t('folderError.section', { section: t(owner === 'tasks' ? 'section.tasks' : 'section.workspaces') }))
+        setErrorOpen(true)
+        return
+      }
       onPick(workspace.workspaceId)
     }).catch((reason: unknown) => {
       setModalError(reason instanceof Error ? reason.message : String(reason))
       setFlowOpen(false)
       setErrorOpen(true)
     })
+  }
 
   const openDirectoryFlow = useCallback((): void => {
     onClose()
