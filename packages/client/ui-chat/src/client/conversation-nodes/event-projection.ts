@@ -53,9 +53,9 @@ export function contextForm(source: unknown): KnownContextForm | null {
 }
 
 /**
- * Project a durable message source to the Chat row's role and producer label.
- * @param source - Logged `user/message` source.
- * @returns Role and label rendered by Chat.
+ * Project the producer independently of Chat row visibility.
+ * @param source - Logged message source.
+ * @returns Context role and producer label.
  */
 export function contextProducer(source: unknown): ContextProducerView {
   const record = asRecord(source)
@@ -69,8 +69,7 @@ export function contextProducer(source: unknown): ContextProducerView {
     case 'skill-invocation':
       return { role: 'inject', label: readString(record, 'name') ?? kind }
     default:
-      // MessageSourceMap is merge-extensible; keep an unknown producer
-      // visible by its durable kind.
+      // MessageSourceMap is merge-extensible; use the logged kind as the label for unknown producers.
       return { role: 'inject', label: kind }
   }
 }
