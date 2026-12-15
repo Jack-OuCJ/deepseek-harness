@@ -95,7 +95,9 @@ export function sectionOrders(
  * @param store - Shared browser viewing store.
  * @returns Consumer of the current Session and Workspace snapshots, scoped to one sidebar registration.
  */
-export function createViewOrderSync(store: ReturnType<ReturnType<typeof createWorkspaceViewStore>['create']>) {
+export function createViewOrderSync(
+  store: ReturnType<ReturnType<typeof createWorkspaceViewStore>['create']>,
+): (list: SessionListState, workspace: WorkspaceSnapshot) => void {
   let inventory: readonly WorkspaceView[] | undefined
   return (list: SessionListState, workspace: WorkspaceSnapshot): void => {
     const { items, archivedSessionIds, pinnedSessionIds } = workspace

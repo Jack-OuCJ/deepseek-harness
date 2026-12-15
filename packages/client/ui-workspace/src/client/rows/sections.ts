@@ -9,7 +9,7 @@ import { FLAT_SESSION_ORDER_KEY, TASK_FLAT_ORDER_KEY, type SessionGroupBy } from
 import { sectionForWorkspace, taskDay, type WorkspaceSection } from '../task-days.ts'
 import {
   owningParentFolder, UNGROUPED_KEY, type ArchivedFilter, type GroupNode, type SessionOrderBy,
-  pinnedSectionMembers,
+  pinnedSectionMembers, type SessionRowState,
 } from '../tree.ts'
 
 /**
@@ -100,7 +100,24 @@ export function useSectionView(section: WorkspaceSection, inputs: Pick<Workspace
   workspaces: readonly WorkspaceView[]
   source: PinOrderSource
   currentBlank: SessionId | undefined
-}) {
+}): {
+  groupBy: SessionGroupBy
+  orderBy: SessionOrderBy
+  archivedFilter: ArchivedFilter
+  rowState: SessionRowState
+  flatKey: string
+  flat: SessionId[]
+  ordinary: SessionId[]
+  pinned: ReadonlySet<SessionId>
+  catalog: SessionListState
+  orderedWorkspaces: WorkspaceView[]
+  ungrouped: SessionId[]
+  saveSessionOrder: (accountKey: string, order: readonly string[]) => void
+  pickOrder: (mode: SessionOrderBy) => void
+  pickGroup: (mode: SessionGroupBy) => void
+  pickFilter: (filter: ArchivedFilter) => void
+  leaveArchivedOnly: () => void
+} {
   const { useStore, actions, list, workspaces, source, currentBlank } = inputs
   const { taskIds } = source
   const tasks = section === 'tasks'
