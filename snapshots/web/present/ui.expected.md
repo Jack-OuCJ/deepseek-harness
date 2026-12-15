@@ -13,9 +13,6 @@
 - status: Completed
 - button "Completed in {{duration}}" [expanded]
 - button "Called tools, ran code, ran commands" [expanded]
-- button "Context injection runtime-context"
-- button "Context injection skill-catalog"
-- button "Context injection time-context"
 - button "Think The user wants one run_code program that:"
 - button "Tool call ×3 Present files then deliberately throw AFTER_PRESENT Failed" [expanded]
 - text: Failed

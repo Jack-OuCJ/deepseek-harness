@@ -33,7 +33,6 @@
 - button "compact Compacted 5 history items (~{{tokens}} tokens) View compaction summary in the sidebar"
 - status: Completed
 - button "Completed in {{duration}}" [disabled]
-- button "Context injection AGENTS.md"
 - 'button "feedback Feedback recorded for session {{seededId}} Anonymous user: {{uuid}}." [expanded]'
 - text: "Feedback recorded for session {{seededId}} Anonymous user: {{uuid}}."
 - textbox "Message or run a task, / commands, @ files or sessions"

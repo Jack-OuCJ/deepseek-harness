@@ -13,9 +13,6 @@
 - status: Completed
 - button "Completed in {{duration}}" [expanded]
 - button "Called tools and ran code" [expanded]
-- button "Context injection runtime-context"
-- button "Context injection skill-catalog"
-- button "Context injection time-context"
 - button "Computer use ×6 Select and capture the fixture window" [expanded]
 - button "Source code" [expanded]
 - text: typescript
@@ -33,7 +30,6 @@
 - button "Image, click to view original":
   - img "Image"
 - button "Inspect"
-- button "Context injection cua-held-inputs CUA inputs remain held"
 - button "Computer use ×7 Reuse the retained application and window" [expanded]
 - button "Source code"
 - button "Release key W"
@@ -43,7 +39,6 @@
 - button "Read window changes"
 - button "Press mouse button"
 - button "Hold key down D"
-- button "Context injection cua-held-inputs CUA inputs remain held"
 - paragraph: "The retained application and window report Count: 2. The counter persisted across calls, and the program exposes only tools.cua. The screenshot was attached after the first call."
 - button "Copy"
 - button "Good response"

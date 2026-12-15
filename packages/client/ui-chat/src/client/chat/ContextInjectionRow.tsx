@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react'
 import type { ChatViewSlotProps } from '../contract/slots.ts'
 import { DisclosureRow, IconBrowseOutlineRegular, IconContextInjectionOutlineRegular, ReferenceIconRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ContextMessageNode } from '../contract/snapshot.ts'
+import { toolChangeBlocks } from '../contract/chat-visibility.ts'
 import { contextBody } from './ContextBody.tsx'
 import css from './ContextInjectionRow.module.css'
 
@@ -35,9 +36,7 @@ export function ContextInjectionRow({ content, source, producer, form, t }: Cont
   // the opaque body, and the marker must say what the row actually shows.
   const { rendered, summary, body } = contextBody(form, { content, source, t })
 
-  const toolBlocks = content.length > 0
-    && content.every(block => block.type === 'tool-addition' || block.type === 'tool-removal')
-    ? content : undefined
+  const toolBlocks = toolChangeBlocks(content)
   const added = toolBlocks?.flatMap(block => block.type === 'tool-addition' ? [block.toolName] : []) ?? []
   const removed = toolBlocks?.flatMap(block => block.type === 'tool-removal' ? [block.toolName] : []) ?? []
   const single = toolBlocks?.length === 1 ? toolBlocks[0] : undefined

@@ -13,9 +13,6 @@
 - status: 完了
 - button "完了まで {{duration}}" [expanded]
 - button "コードを実行しました、コマンドを実行しました、ファイルを読み取りました" [expanded]
-- button "コンテキスト注入 runtime-context"
-- button "コンテキスト注入 skill-catalog"
-- button "コンテキスト注入 time-context"
 - 'button "思考 The user wants me to write a single `run_code` program that:"'
 - button "ツール呼び出し ×2 Run bash echo and catch missing file read" [expanded]
 - button "ソースコード"

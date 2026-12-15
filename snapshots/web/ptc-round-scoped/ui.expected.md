@@ -13,9 +13,6 @@
 - status: Completed
 - button "Completed in {{duration}}" [expanded]
 - button "Ran code, ran commands, read files" [expanded]
-- button "Context injection runtime-context"
-- button "Context injection skill-catalog"
-- button "Context injection time-context"
 - 'button "Think The user wants me to write a single `run_code` program that:"'
 - button "Tool call ×2 Run bash echo and catch missing file read" [expanded]
 - button "Source code"
