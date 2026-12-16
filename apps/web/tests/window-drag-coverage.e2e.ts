@@ -472,7 +472,7 @@ describe('web e2e: macOS window drag coverage', () => {
     } finally { await page.close() }
   })
 
-  it('keeps the macOS sidebar toggle stationary when the column starts closing', async () => {
+  it('keeps the macOS sidebar toggle stationary inside the hidden column', async () => {
     const { page, tripwire } = await desktopPage()
     try {
       const open = page.getByRole('button', { name: 'Open sidebar', exact: true })
@@ -488,19 +488,13 @@ describe('web e2e: macOS window drag coverage', () => {
           transform: getComputedStyle(button).transform,
         })
         const before = position()
-        const closing = await new Promise<ReturnType<typeof position>>((resolve) => {
-          const observer = new MutationObserver(() => {
-            if (!frame.hasAttribute('data-animating')) return
-            observer.disconnect()
-            resolve(position())
-          })
-          observer.observe(frame, { attributes: true, attributeFilter: ['data-animating'] })
-          button.click()
-        })
-        return { before, closing }
+        button.click()
+        await new Promise(resolve => requestAnimationFrame(resolve))
+        return { before, closed: position(), collapsed: frame.hasAttribute('data-sidebar-collapsed') }
       })
       expect(positions.before.transform).toBe('matrix(1, 0, 0, 1, 4, 0)')
-      expect(positions.closing).toEqual(positions.before)
+      expect(positions.collapsed).toBe(true)
+      expect(positions.closed).toEqual(positions.before)
       expect(tripwire.pageErrors).toEqual([])
     } finally {
       await page.close()
