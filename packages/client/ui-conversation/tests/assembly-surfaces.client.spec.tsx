@@ -102,7 +102,7 @@ async function bench(opts?: { blank?: boolean }) {
   })
   openSession(SID)
   await runtime.root.declare(LAYOUT_CHILDREN, AppRoot)
-  await runtime.mount({ inject: [...inject], apply }, syncedConfig({ busyEnter: 'queue', maxConcurrentFileUploads: 2 }))
+  await runtime.mount({ inject: [...inject], apply }, syncedConfig({ busyEnter: 'queue', detachedViewLimit: 5, maxConcurrentFileUploads: 2 }))
   return runtime
 }
 
@@ -182,10 +182,13 @@ describe('main Conversation views', () => {
     try {
       const second = await runtime.sessions.add({ id: 'second' })
       const third = await runtime.sessions.add({ id: 'third' })
+      const more = []
+      for (const id of ['fourth', 'fifth', 'sixth', 'seventh']) more.push(await runtime.sessions.add({ id }))
       const info = (id: SessionId) => runtime.sessions.retainInfo(id).getSnapshot()
       const select = (id: SessionId) => { act(() => { runtime.ctx.uiWorkspace.openSession(id) }) }
       runtime.sessions.retainFor(runtime.ctx, SID, { source: 'recentViews' })
       const recentSecond = runtime.sessions.retainFor(runtime.ctx, second, { source: 'recentViews' })
+      for (const id of [third, ...more]) runtime.sessions.retainFor(runtime.ctx, id, { source: 'recentViews' })
       const view = runtime.renderRoot()
       const firstDraft = view.getByRole('textbox')
       select(second)
@@ -193,19 +196,23 @@ describe('main Conversation views', () => {
         retainedBy: { recentViews: 1, conversationView: 1 }, retainedFacets: { conversationCache: 1 }, connectionCount: 1,
       })
       select(third)
-      expect(info(SID).retainedBy).toEqual({ recentViews: 1 })
-      expect(info(SID).retainedFacets).toBeUndefined()
+      for (const id of more.slice(0, 3)) select(id)
+      select(SID)
+      expect(view.getByRole('textbox')).toBe(firstDraft)
       expect(info(second).retainedBy.conversationView).toBe(1)
+      select(more[3]!)
+      expect(info(second).retainedBy).toEqual({ recentViews: 1 })
+      expect(info(second).retainedFacets).toBeUndefined()
       expect(info(third).connectionCount).toBe(1)
       act(() => { recentSecond.release() })
       expect(info(second).referenceCount).toBe(0)
       select(SID)
-      expect(view.getByRole('textbox')).not.toBe(firstDraft)
+      expect(view.getByRole('textbox')).toBe(firstDraft)
       select(third)
       await runtime.sessions.remove(SID)
       expect(info(SID).retainedBy).toEqual({ recentViews: 1 })
       view.unmount()
-      expect(info(third).retainedBy).toEqual({ mainView: 1 })
+      expect(info(third).retainedBy).toEqual({ mainView: 1, recentViews: 1 })
     } finally {
       await runtime.dispose()
     }
@@ -223,7 +230,7 @@ describe('resident composer', () => {
     runtime.ctx.provide('shortcuts', { catalog: createSnapshotStore([]) })
     await runtime.mount({ inject: [...injectMenus], apply: applyMenus }, syncedConfig({ resolutionTimeoutMs: 1000 }))
     await runtime.root.declare(LAYOUT_CHILDREN, AppRoot)
-    await runtime.mount({ inject: [...inject], apply }, syncedConfig({ busyEnter: 'queue', maxConcurrentFileUploads: 2 }))
+    await runtime.mount({ inject: [...inject], apply }, syncedConfig({ busyEnter: 'queue', detachedViewLimit: 5, maxConcurrentFileUploads: 2 }))
     runtime.slots.register({ name: 'conversation.hero.workspace' }, WorkspaceProbe)
     const view = runtime.renderRoot()
     const textarea = view.container.querySelector<HTMLDivElement>('[data-composer-input]')
@@ -255,7 +262,7 @@ describe('resident composer', () => {
       draft.items = [{ workspaceId: 'w1', title: 'Proj', path: '/proj', sessionIds: [SID] }] as never
     })
     await runtime.root.declare(LAYOUT_CHILDREN, AppRoot)
-    await runtime.mount({ inject: [...inject], apply }, syncedConfig({ busyEnter: 'queue', maxConcurrentFileUploads: 2 }))
+    await runtime.mount({ inject: [...inject], apply }, syncedConfig({ busyEnter: 'queue', detachedViewLimit: 5, maxConcurrentFileUploads: 2 }))
     runtime.slots.register({ name: 'conversation.hero.workspace' }, WorkspaceProbe)
     const view = runtime.renderRoot()
 
@@ -331,7 +338,7 @@ describe('prompt rejection through the assembled composer', () => {
     })
     openSession(SID)
     await runtime.root.declare(LAYOUT_CHILDREN, AppRoot)
-    await runtime.mount({ inject: [...inject], apply }, syncedConfig({ busyEnter: 'queue', maxConcurrentFileUploads: 2 }))
+    await runtime.mount({ inject: [...inject], apply }, syncedConfig({ busyEnter: 'queue', detachedViewLimit: 5, maxConcurrentFileUploads: 2 }))
     const view = runtime.renderRoot()
 
     const composer = view.container.querySelector<HTMLDivElement>('[data-composer-input]')!

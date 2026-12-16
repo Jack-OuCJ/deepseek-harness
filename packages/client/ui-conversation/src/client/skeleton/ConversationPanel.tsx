@@ -9,7 +9,10 @@ import css from './ConversationRoot.module.css'
 
 /** The default Provider selection and one independent Provider target per mounted Session. */
 export interface ConversationPanelInjected {
-  readonly hooks: { readonly mainSession: HostObservable<{ readonly key: string | undefined }> }
+  readonly hooks: {
+    readonly mainSession: HostObservable<{ readonly key: string | undefined }>
+    readonly detachedViewLimit: HostObservable<number | undefined>
+  }
   readonly retainView: (id: SessionId) => SessionReference
 }
 
@@ -59,30 +62,31 @@ function MountedConversation({ retainId, active, SessionProvider, renderSlot, re
 }
 
 /**
- * Preserve the previous Conversation only while Workspace keeps its history.
+ * Preserve recently viewed Conversations only while Workspace keeps their history.
  * @param props - main selection, retention, and the declared Conversation renderer.
- * @returns the foreground Conversation and at most one detached view.
+ * @returns the foreground Conversation followed by detached views in most-recent-first order.
  */
-export function ConversationPanel({ useMainSession, useSessions, SessionProvider, renderSlot, retainView }: PanelProps) {
+export function ConversationPanel({
+  useMainSession, useSessions, useDetachedViewLimit, SessionProvider, renderSlot, retainView,
+}: PanelProps) {
   const id = useMainSession(binding => binding.key as SessionId | undefined)
   // The inherited main binding can still render a removed Session's disabled composer.
   const listed = useSessions(({ byId }) => id === undefined ? undefined : byId[id]?.id)
-  const [views, setViews] = useState<readonly [View] | readonly [View, View]>([{ id, key: 0 }])
-  const [current, previous] = views
-  const candidate = views.find(view => view.id !== undefined && view.id !== id)
-  const keep = useSessions(({ byId }) => {
-    if (candidate?.id === undefined) return false
-    const owners = byId[candidate.id]?.retainedBy
+  const limit = useDetachedViewLimit(value => value) ?? 0
+  const [views, setViews] = useState<readonly [View, ...View[]]>([{ id, key: 0 }])
+  const [current] = views
+  const kept = useSessions(({ byId }) => views.filter((view) => {
+    if (view.id === undefined || view.id === id) return false
+    const owners = byId[view.id]?.retainedBy
     // Source keys exist only for positive counts. During navigation the incoming main reference
     // can replace Workspace's recentViews reference before the outgoing main releases.
     return owners !== undefined && (Object.hasOwn(owners, 'recentViews') || Object.hasOwn(owners, 'mainView'))
-  })
-  if (current.id !== id || (previous !== undefined && !keep)) {
+  }).slice(0, limit), (a, b) => a.length === b.length && a.every((view, index) => view === b[index]))
+  if (current.id !== id || views.length !== kept.length + 1) {
     const selected = views.find(view => view.id === id)
-    const newKey = Math.max(current.key, previous?.key ?? 0) + 1
+    const newKey = Math.max(...views.map(view => view.key)) + 1
     const next = selected ?? { id, key: current.id === undefined ? current.key : newKey }
-    if (keep && candidate !== undefined) setViews([next, candidate])
-    else setViews([next])
+    setViews([next, ...kept])
   }
   return <>{views.map(view => (
     <MountedConversation

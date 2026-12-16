@@ -6,6 +6,8 @@ import type { BusyEnterBehavior } from './submission-settings.ts'
 export interface ConversationConfig {
   /** Enter key behavior while a turn is running. */
   busyEnter: Volatile<BusyEnterBehavior>
+  /** Maximum mounted Conversations besides the foreground view. */
+  detachedViewLimit: Volatile<number>
   /** Maximum generic-file uploads allowed to run concurrently in browser Workers. */
   maxConcurrentFileUploads: Volatile<number>
 }

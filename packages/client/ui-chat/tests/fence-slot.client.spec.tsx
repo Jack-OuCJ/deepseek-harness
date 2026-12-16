@@ -120,7 +120,7 @@ async function renderChat(events: readonly SessionEventLikeEntry[]) {
     'settings.general.group.display.item': { kind: 'list', scope: 'root' },
     'settings.general.group.interaction.item': { kind: 'list', scope: 'root' },
   }, AppRoot)
-  await runtime.mount({ inject: [...injectConversation], apply: applyConversation }, syncedConfig({ busyEnter: 'queue', maxConcurrentFileUploads: 2 }))
+  await runtime.mount({ inject: [...injectConversation], apply: applyConversation }, syncedConfig({ busyEnter: 'queue', detachedViewLimit: 5, maxConcurrentFileUploads: 2 }))
   await runtime.mount({ inject: [...injectChat], apply: applyChat })
   return runtime.renderRoot()
 }

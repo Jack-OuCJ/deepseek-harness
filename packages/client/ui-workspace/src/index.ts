@@ -12,7 +12,7 @@ export type Config = WorkspaceNavigationConfig
 
 /** Live Workspace navigation preferences projected to the browser. */
 export const Config = z.object({
-  recentViewLimit: z.natural().default(10).volatile(),
+  recentViewLimit: z.natural().default(15).volatile(),
 })
 
 /** Register the browser plugin without Host behavior. */

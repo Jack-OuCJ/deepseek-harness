@@ -3,8 +3,8 @@ import { describe, expect, it, onTestFinished } from 'vitest'
 import { apply, Config } from '../src/index.ts'
 
 describe('ui-workspace host', () => {
-  it('keeps ten recent views by default and rejects a negative or fractional limit', () => {
-    expect(Config({}).recentViewLimit?.get()).toBe(10)
+  it('keeps fifteen recent views by default and rejects a negative or fractional limit', () => {
+    expect(Config({}).recentViewLimit?.get()).toBe(15)
     expect(Config({ recentViewLimit: 3 }).recentViewLimit?.get()).toBe(3)
     expect(Config({ recentViewLimit: 0 }).recentViewLimit?.get()).toBe(0)
     expect(() => Config({ recentViewLimit: -1 })).toThrow()

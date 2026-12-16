@@ -97,7 +97,7 @@ async function bench() {
   const conversation = await runtime.mount({
     inject: [...injectConversation],
     apply: applyConversation,
-  }, syncedConfig({ busyEnter: 'queue', maxConcurrentFileUploads: 2 }))
+  }, syncedConfig({ busyEnter: 'queue', detachedViewLimit: 5, maxConcurrentFileUploads: 2 }))
   const provide = vi.spyOn(runtime.ctx.uiSession, 'provide')
   const chat = await runtime.mount({ inject: [...injectChat], apply: applyChat })
   const sourceDescriptor = provide.mock.calls[0]?.[0]
