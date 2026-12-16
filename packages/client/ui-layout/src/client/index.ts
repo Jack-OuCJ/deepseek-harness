@@ -129,7 +129,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
 // from the framework-derived shares. Conversation business state and actions arrive through
 // framework-standard hooks and each registrant's inject face, not owner props.
 
-/** Sidebar owner share: frame geometry and presentation, retained during a macOS column close. */
+/** Sidebar geometry and presentation. The macOS column publishes its closed state immediately. */
 export interface SidebarOwnerProps {
   /** True when the content should enter its closed presentation. */
   collapsed: boolean
