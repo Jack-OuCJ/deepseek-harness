@@ -15,7 +15,8 @@
  * shares — zero cordis or framework imports, zero self-made hooks.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
+import type { Columns } from './columns.ts'
 import type {
   HostObservable, InjectFace, PropsLocale, PropsRenderSlots, PropsRuntime, PropsStore,
 } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -50,9 +51,28 @@ function inertProps(inert: boolean): object {
   return inert ? { inert: 'inert' } : {}
 }
 
+/**
+ * The grid already has its target tracks. Offset the separator back to its
+ * starting position, extending its opaque backing to cover both endpoints.
+ * Only the transforms interpolate. The panel cancels half the width change
+ * so its midpoint follows the available space, including right-track squeeze.
+ */
+function slideStyles(from: Columns, to: Columns, width: number) {
+  const travel = to.sidebar - from.sidebar
+  const transform = `translateX(${travel}px)`
+  const center = {
+    transform,
+    marginLeft: -travel,
+    marginRight: Math.min(0, travel),
+    paddingRight: Math.max(0, travel),
+    '--dsh-center-countershift': `${(to.center - from.center) / 2}px`,
+  }
+  return { center, sidebar: { transform, width, marginLeft: from.sidebar - width } }
+}
+
 /** Center column grid item (session-body building block). */
-function CenterColumn(props: { children?: ReactNode; inert: boolean }) {
-  return <div className={css.centerCol} {...inertProps(props.inert)}>{props.children}</div>
+function CenterColumn(props: { children?: ReactNode; inert: boolean; style: CSSProperties | undefined }) {
+  return <div className={css.centerCol} style={props.style} {...inertProps(props.inert)}>{props.children}</div>
 }
 
 /** Subscribe to the main key without subscribing the column frame to each panel id. */
@@ -231,35 +251,37 @@ export function AppFrame({
   // Only the left sidebar toggle and fold ease the tracks. Right-panel and
   // viewport changes land instantly, including a left collapse they trigger
   // and when they interrupt an existing transition.
-  const [trackMotion, setTrackMotion] = useState<{ closingSidebar: boolean } | null>(null)
+  const [trackMotion, setTrackMotion] = useState<{ origin: Columns } | null>(null)
   const rightbarTrack = `${layoutInfo.rightbarShown}:${layoutInfo.rightbarTrack}`
-  const previousToggle = useRef({ sidebarCollapsed, centeredSidebar })
-  const previousGeometry = useRef({ viewport, rightbarTrack })
-  // Arm the transition before child layout effects measure the new column widths.
-  const instant = previousGeometry.current.viewport !== viewport || previousGeometry.current.rightbarTrack !== rightbarTrack
-  const toggled = previousToggle.current.sidebarCollapsed !== sidebarCollapsed
-    || previousToggle.current.centeredSidebar !== centeredSidebar
+  const previous = useRef({ viewport, rightbarTrack, sidebarCollapsed, centeredSidebar, cols })
+  const sidebarRef = useRef<HTMLDivElement>(null)
+  const desktopSidebar = darwin && !drawer
+  const instant = previous.current.viewport !== viewport || previous.current.rightbarTrack !== rightbarTrack
+    || desktopSidebar && (dragging || !sidebarOccupied || layoutInfo.rightbarFullscreen || layoutInfo.rightbarInstant)
+  const toggled = previous.current.sidebarCollapsed !== sidebarCollapsed || previous.current.centeredSidebar !== centeredSidebar
   const animateTracks = !instant && (trackMotion !== null || toggled)
-  const closingSidebar = sidebarCollapsed && (!previousToggle.current.sidebarCollapsed || trackMotion?.closingSidebar === true)
-  const preserveSidebar = darwin && !drawer && closingSidebar && animateTracks && !dragging
+  const sliding = desktopSidebar && animateTracks
+  const preserveSidebar = sliding && sidebarCollapsed
+  // Keep the same coordinate system through reversals. CSS retargets from the
+  // current transform, not from the last requested column position.
+  const origin = trackMotion?.origin ?? previous.current.cols
   useLayoutEffect(() => {
-    previousGeometry.current = { viewport, rightbarTrack }
-    previousToggle.current = { sidebarCollapsed, centeredSidebar }
-    if (instant) {
-      setTrackMotion(null)
-      return
-    }
-    if (toggled) setTrackMotion({ closingSidebar })
-  }, [instant, toggled, closingSidebar, rightbarTrack, sidebarCollapsed, centeredSidebar, viewport])
+    previous.current = { viewport, rightbarTrack, sidebarCollapsed, centeredSidebar, cols }
+    if (instant) setTrackMotion(null)
+    else if (toggled) setTrackMotion({ origin })
+  }, [instant, toggled, rightbarTrack, sidebarCollapsed, centeredSidebar, viewport, cols, origin])
   useLayoutEffect(() => {
     if (trackMotion === null) return
-    const frame = frameRef.current
-    /* v8 ignore next -- the ref is always attached by effect time: the frame div renders unconditionally. */
-    if (frame === null) return
+    const target = sliding ? sidebarRef.current : frameRef.current
+    /* v8 ignore next -- both columns and the frame render unconditionally. */
+    if (target === null) return
+    const property = sliding ? 'transform' : 'grid-template-columns'
     const settle = () => { setTrackMotion(current => current === trackMotion ? null : current) }
-    if (preserveSidebar && typeof frame.getAnimations === 'function') {
-      const transition = frame.getAnimations().find(animation =>
-        'transitionProperty' in animation && animation.transitionProperty === 'grid-template-columns'
+    // Observe this CSS transition's completion only: a reversal cancels the
+    // previous one, whose queued events must not settle the new destination.
+    if (sliding && typeof target.getAnimations === 'function') {
+      const transition = target.getAnimations().find(animation =>
+        'transitionProperty' in animation && animation.transitionProperty === property
         && animation.playState !== 'finished' && animation.playState !== 'idle')
       // No transition is created under reduced motion or in an already hidden frame.
       if (transition === undefined) { settle(); return }
@@ -269,15 +291,15 @@ export function AppFrame({
       return () => { disposed = true }
     }
     const onTransitionEnd = (event: TransitionEvent) => {
-      if (event.target === frame && event.propertyName === 'grid-template-columns') settle()
+      if (event.target === target && event.propertyName === property) settle()
     }
-    frame.addEventListener('transitionend', onTransitionEnd)
+    target.addEventListener('transitionend', onTransitionEnd)
     const timer = setTimeout(settle, 600)
     return () => {
-      frame.removeEventListener('transitionend', onTransitionEnd)
+      target.removeEventListener('transitionend', onTransitionEnd)
       clearTimeout(timer)
     }
-  }, [preserveSidebar, trackMotion])
+  }, [sliding, trackMotion])
   const onDragEnd = useCallback(() => { setDragging(false) }, [])
   const onSidebarStart = useCallback(() => { sidebarBase.current = colsRef.current.sidebar; setDragging(true) }, [])
   const onSidebarDrag = useCallback((dx: number) => {
@@ -299,7 +321,7 @@ export function AppFrame({
   const sidebarWidth = drawer
     ? Math.min(layoutInfo.sidebar || SIDEBAR_DEFAULT, Math.max(0, viewport - 48))
     : cols.sidebar
-  const sidebarAnimating = animateTracks && !dragging
+  const sidebarAnimating = animateTracks && !sliding && !dragging
   const sidebarPresentation = useMemo(() => ({
     collapsed: sidebarCollapsed,
     width: sidebarWidth,
@@ -310,9 +332,10 @@ export function AppFrame({
   useLayoutEffect(() => {
     if (!preserveSidebar) previousSidebar.current = sidebarPresentation
   }, [preserveSidebar, sidebarPresentation])
-  // Keep the same slot input while the macOS column clips it. Change chrome,
-  // focus, and interaction state only when the width transition has settled.
+  // Keep the open slot input, focus and interaction until the slide ends.
   const sidebarOwner = preserveSidebar ? previousSidebar.current : sidebarPresentation
+  const slide = sliding ? slideStyles(origin, cols, Math.max(origin.sidebar, sidebarOwner.width)) : undefined
+  const sidebarStyle = drawer ? { width: sidebarWidth } : slide?.sidebar
   const sidebar = useMemo(() => renderSlot('sidebar', sidebarOwner), [renderSlot, sidebarOwner])
   const sidebarHidden = sidebarCollapsed && !preserveSidebar
   const main = useMemo(() => (
@@ -336,6 +359,8 @@ export function AppFrame({
           `${cols.sidebar}px minmax(${cols.rightbar === 0 ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${rightbarMax}px)`,
       }}
       data-sidebar-collapsed={sidebarHidden || undefined}
+      data-sidebar-slide={sliding || undefined}
+      data-sidebar-closing={preserveSidebar || undefined}
       data-sidebar-drawer={drawer || undefined}
       data-sidebar-instant={drawer && sidebarCollapsed && sidebarTransition.instant || undefined}
       data-rightbar-collapsed={cols.rightbar === 0 || undefined}
@@ -351,13 +376,13 @@ export function AppFrame({
       />
       {drawer && <div className={css.drawerMask} data-sidebar-mask aria-hidden="true"
         onClick={drawerOpen ? () => { actions.toggleSidebar() } : undefined} />}
-      <div className={css.sidebarCol}
-        style={drawer ? { width: sidebarWidth } : undefined}
+      <div className={css.sidebarCol} ref={sidebarRef}
+        style={sidebarStyle}
         {...inertProps(sidebarHidden && (drawer || darwin))}>
         {sidebar}
       </div>
       <>
-        <CenterColumn inert={drawerOpen}>{main}</CenterColumn>
+        <CenterColumn inert={drawerOpen} style={slide?.center}>{main}</CenterColumn>
         <RightbarColumn inert={drawerOpen}>
           {renderSlot('rightbar', { width: normal.rightbar, viewportWidth: viewport, canShow: normal.rightbar > 0 })}
         </RightbarColumn>

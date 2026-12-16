@@ -296,7 +296,10 @@ describe('AppFrame', () => {
     expect(frame.hasAttribute('data-sidebar-collapsed')).toBe(false)
     expect(getByTestId('sidebar-content').closest('[inert]')).toBeNull()
     expect(queryByTestId('shell.leading-content')).toBeNull()
-    act(() => { frame.dispatchEvent(Object.assign(new Event('transitionend'), { propertyName: 'grid-template-columns' })) })
+    const column = getByTestId('sidebar-content').parentElement!
+    expect(column.style.width).toBe('280px')
+    act(() => { column.dispatchEvent(Object.assign(new Event('transitionend'), { propertyName: 'transform' })) })
+    expect(column.style.width).toBe('')
     expect(sidebarOwner()).toEqual({ collapsed: true, width: 0, drawer: false, animating: false })
     expect(getByTestId('sidebar-content').closest('[inert]')).not.toBeNull()
     expect(frame.querySelector('[data-shell-leading]')).not.toBeNull()
@@ -306,16 +309,40 @@ describe('AppFrame', () => {
     expect(getByTestId('sidebar-content').closest('[inert]')).toBeNull()
   })
 
-  it('does not enter a hidden macOS presentation when reopening interrupts collapse', () => {
+  it('ignores the cancelled macOS collapse when its replacement is still sliding', async () => {
     document.documentElement.dataset.platform = 'darwin'
-    const { frame, instance, sidebarOwner, queryByTestId } = mountFrame()
+    const { frame, instance, sidebarOwner, getByTestId, queryByTestId } = mountFrame()
+    const column = getByTestId('sidebar-content').parentElement!
+    const close = Promise.withResolvers<undefined>()
+    const reopen = Promise.withResolvers<undefined>()
+    let finished = close.promise
+    Object.defineProperty(column, 'getAnimations', { value: () => [{ transitionProperty: 'transform', finished }] })
     act(() => { instance.actions.toggleSidebar() })
+    expect(column.style.transform).toBe('translateX(-280px)')
     expect(sidebarOwner().collapsed).toBe(false)
+    finished = reopen.promise
     act(() => { instance.actions.toggleSidebar() })
-    act(() => { frame.dispatchEvent(Object.assign(new Event('transitionend'), { propertyName: 'grid-template-columns' })) })
+    await act(async () => { close.reject(new DOMException('Cancelled', 'AbortError')) })
     expect(tracks(frame)).toEqual([280, 0])
+    expect(column.style.transform).toBe('translateX(0px)')
     expect(sidebarOwner().collapsed).toBe(false)
     expect(queryByTestId('shell.leading-content')).toBeNull()
+    await act(async () => { reopen.resolve(undefined) })
+    expect(column.style.transform).toBe('')
+    expect(frame.dataset.animating).toBeUndefined()
+  })
+
+  it('settles both macOS endpoints immediately when the browser creates no slide', () => {
+    document.documentElement.dataset.platform = 'darwin'
+    const { frame, instance, getByTestId } = mountFrame()
+    const column = getByTestId('sidebar-content').parentElement!
+    Object.defineProperty(column, 'getAnimations', { value: () => [] })
+    act(() => { instance.actions.toggleSidebar() })
+    expect(column.hasAttribute('inert')).toBe(true)
+    expect(frame.dataset.animating).toBeUndefined()
+    act(() => { instance.actions.toggleSidebar() })
+    expect(column.hasAttribute('inert')).toBe(false)
+    expect(frame.dataset.animating).toBeUndefined()
   })
 
   it('switches only the keyed main outlet when the active panel changes', () => {
