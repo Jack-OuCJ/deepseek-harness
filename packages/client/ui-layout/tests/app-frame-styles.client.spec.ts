@@ -58,19 +58,6 @@ describe('AppFrame.module.css', () => {
     expect(atRule('@media (prefers-reduced-motion: reduce)').replace(/\s+/g, ' ')).toContain(`${column} { transition: none; }`)
   })
 
-  it('slides the macOS columns and panel on the same curve without easing tracks or handle positions', () => {
-    const motion = atRule('@media (prefers-reduced-motion: no-preference)').replace(/\s+/g, ' ')
-    const slide = '.frame[data-sidebar-slide]'
-    const transform = 'transition: transform var(--ds-transition-duration-slow) var(--ds-ease-in-out)'
-    for (const selector of [`:global([data-platform='darwin']) ${slide} .sidebarCol`, `${slide} .centerCol`, `${slide} .mainPanel`]) {
-      expect(motion).toContain(selector)
-      expect(rule(selector, 'transition:')).toContain(transform)
-    }
-    const tracks = '.frame[data-animating]:where(:not([data-sidebar-slide]))'
-    expect(rule(tracks)).toContain('transition: grid-template-columns')
-    expect(rule(`${tracks} .handle`)).toContain('transition: left')
-  })
-
   it('leaves the open drawer untransformed so fixed descendants escape its clip', () => {
     expect(rule('.frame[data-sidebar-drawer] .sidebarCol', 'transform:')).toContain('transform: none;')
   })

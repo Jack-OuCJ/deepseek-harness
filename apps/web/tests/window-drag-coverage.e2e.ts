@@ -640,7 +640,7 @@ describe('web e2e: macOS window drag coverage', () => {
     } finally { if (host !== scaffold) await host.close() }
   })
 
-  it('keeps the macOS sidebar content in place while its column closes', async () => {
+  it('switches the macOS sidebar immediately without losing focus or scroll position', async () => {
     const { page, tripwire } = await desktopPage()
     try {
       await connectWorkspaceSession(page, 'sidebar-collapse-geometry')
@@ -651,66 +651,35 @@ describe('web e2e: macOS window drag coverage', () => {
         const frame = button.closest('[style*="grid-template-columns"]')!
         const sidebar = button.closest('[data-slot="sidebar"]')!.parentElement!
         const port = sidebar.querySelector<HTMLElement>('[data-sidebar-scrollport]')!
-        const nav = port.querySelector('nav')!
-        const header = port.querySelector('[data-sidebar-workspace-header]')!
         const session = port.querySelector('[data-row-key^="session:"]')!
-        const opacity = (element: Element): number => {
-          let total = 1
-          for (let node: Element | null = element; node !== sidebar && node !== null; node = node.parentElement) {
-            total *= Number(getComputedStyle(node).opacity)
-          }
-          return total
-        }
-        const measure = () => ({
-          navY: nav.getBoundingClientRect().y,
-          navHeight: nav.getBoundingClientRect().height,
-          headerY: header.getBoundingClientRect().y,
-          sessionY: session.getBoundingClientRect().y,
-          headerOpacity: opacity(header),
-          sessionOpacity: opacity(session),
-          scrollTop: port.scrollTop,
-        })
-        // The single-workspace fixture fits at the full viewport height.
+        // Force enough overflow to check the retained sidebar's scroll position.
         port.style.maxHeight = '100px'
         port.scrollTop = 24
         button.focus({ preventScroll: true })
+        const measure = () => ({
+          width: sidebar.getBoundingClientRect().width,
+          inert: sidebar.hasAttribute('inert'),
+          scrollTop: port.scrollTop,
+          sessionRetained: port.querySelector('[data-row-key^="session:"]') === session,
+          animating: frame.getAnimations().some(animation =>
+            animation instanceof CSSTransition && animation.transitionProperty === 'grid-template-columns'),
+        })
         const before = measure()
         button.click()
         await new Promise(resolve => requestAnimationFrame(resolve))
-        const motion = frame.getAnimations().find(animation =>
-          animation instanceof CSSTransition && animation.transitionProperty === 'grid-template-columns')
-        if (motion?.effect == null) throw new Error('Left column transition is missing')
-        motion.pause()
-        motion.currentTime = Number(motion.effect.getComputedTiming().duration) / 2
-        try {
-          // Cross both the Web fade and the frame's fallback timer while the actual track is still moving.
-          await new Promise(resolve => setTimeout(resolve, 650))
-          return {
-            before, during: measure(), clippedWidth: sidebar.getBoundingClientRect().width,
-            inert: sidebar.hasAttribute('inert'),
-            sameSession: port.querySelector('[data-row-key^="session:"]') === session,
-            focusedToggle: document.activeElement === button,
-            hasHeaderOpener: frame.querySelector('[data-sidebar-opener]') !== null,
-          }
-        } finally {
-          motion.finish()
-        }
+        const closed = measure()
+        const opener = frame.querySelector<HTMLButtonElement>('[data-sidebar-opener]')
+        const focused = document.activeElement === opener
+        opener?.click()
+        await new Promise(resolve => requestAnimationFrame(resolve))
+        return { before, closed, focused, reopened: measure() }
       })
       expect(sample.before.scrollTop).toBeGreaterThan(0)
-      expect(sample.before.sessionOpacity).toBe(1)
-      expect(sample.during).toEqual(sample.before)
-      expect(sample.clippedWidth).toBeGreaterThan(0)
-      expect(sample.clippedWidth).toBeLessThan(280)
-      expect(sample.inert).toBe(false)
-      expect(sample.sameSession).toBe(true)
-      expect(sample.focusedToggle).toBe(true)
-      expect(sample.hasHeaderOpener).toBe(false)
+      expect(sample.before).toMatchObject({ width: 280, inert: false, animating: false })
+      expect(sample.closed).toEqual({ ...sample.before, width: 0, inert: true })
+      expect(sample.focused).toBe(true)
+      expect(sample.reopened).toEqual(sample.before)
       const content = page.locator('[data-slot="sidebar"]')
-      await expect.poll(() => content.evaluate(node => node.parentElement!.getBoundingClientRect().width)).toBe(0)
-      await expect.poll(() => page.locator('[data-sidebar-opener]').evaluate(node => node === document.activeElement)).toBe(true)
-      expect(await content.evaluate(node => node.parentElement!.hasAttribute('inert'))).toBe(true)
-      await page.locator('[data-sidebar-opener]').click()
-      await expect.poll(() => content.evaluate(node => node.querySelector('[data-sidebar-scrollport]')?.scrollTop)).toBe(sample.before.scrollTop)
       await settled(page)
       await page.emulateMedia({ reducedMotion: 'reduce' })
       await toggle.click()

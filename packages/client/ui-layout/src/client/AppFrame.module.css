@@ -10,7 +10,7 @@
 
 /* Only left sidebar toggles and fold changes ease the tracks. The right panel
    and viewport resize move the tracks in the same layout pass. */
-.frame[data-animating]:where(:not([data-sidebar-slide])) {
+.frame[data-animating] {
   transition: grid-template-columns var(--ds-transition-duration-slow) var(--ds-ease-in-out);
 }
 
@@ -178,39 +178,6 @@
   border-left: 0.5px solid var(--dsw-alias-border-l3);
 }
 
-/* Only the panel needs the offset; do not restyle its descendants. */
-@property --dsh-center-countershift {
-  syntax: '<length>';
-  inherits: false;
-  initial-value: 0px;
-}
-
-/* The backing extends beyond the viewport during the slide. A focus reveal
-   must not scroll either the frame or the separator sideways. */
-.frame[data-sidebar-slide],
-.frame[data-sidebar-slide] .centerCol {
-  overflow: clip;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  :global([data-platform='darwin']) .frame[data-sidebar-slide] .sidebarCol {
-    transition:
-      transform var(--ds-transition-duration-slow) var(--ds-ease-in-out),
-      --dsh-sidebar-fullscreen-fill var(--ds-transition-duration) var(--ds-ease-in-out);
-  }
-
-  .frame[data-sidebar-slide] .centerCol,
-  .frame[data-sidebar-slide] .mainPanel {
-    transition: transform var(--ds-transition-duration-slow) var(--ds-ease-in-out);
-  }
-
-  .frame[data-sidebar-slide] .mainPanel {
-    --dsh-center-countershift: inherit;
-    translate: calc(-1 * var(--dsh-center-countershift));
-    transform: translateX(var(--dsh-center-countershift));
-  }
-}
-
 /* The right track paints the base ground on the transparent frame. */
 :global([data-platform='darwin']) .rightbarCol {
   background: var(--dsw-alias-bg-base);
@@ -222,12 +189,13 @@
   border-left: none;
 }
 
-/* Reserve the shell.leading seat as soon as the centre takes its closed
-   layout, before focus moves to it. The window chrome band runs from
+/* Published while the shell.leading seat is mounted (same condition as the
+   TSX mount: darwin with the sidebar collapsed — the collapse that hides the
+   column entirely): the inline band the window chrome occupies, measured from
    the frame's left edge — traffic lights to x 68, controls at x 88
    (28 + 8 + 28), then 8px of air. Main panels whose content reaches the
    top-left corner pad by this. */
-:global([data-platform='darwin']) .frame:is([data-sidebar-collapsed], [data-sidebar-closing]) {
+:global([data-platform='darwin']) .frame[data-sidebar-collapsed] {
   --dsh-frame-leading-clearance: 160px;
 }
 
@@ -236,7 +204,7 @@
    only the controls (12 + 28 + 8 + 28 + 8). The 12px start matches the
    expanded sidebar strip's inline padding (ui-sidebar .topStrip), so
    collapsing never shifts the toggle. */
-:global([data-platform='darwin'][data-fullscreen]) .frame:is([data-sidebar-collapsed], [data-sidebar-closing]) {
+:global([data-platform='darwin'][data-fullscreen]) .frame[data-sidebar-collapsed] {
   --dsh-frame-leading-clearance: 84px;
 }
 
@@ -287,7 +255,7 @@
 /* Rides the same curve as the tracks so the pill stays on the moving border
    during collapse/expand; instant at steady state (viewport-driven moves)
    and while dragging. */
-.frame[data-animating]:where(:not([data-sidebar-slide])) .handle {
+.frame[data-animating] .handle {
   transition: left var(--ds-transition-duration-slow) var(--ds-ease-in-out);
 }
 

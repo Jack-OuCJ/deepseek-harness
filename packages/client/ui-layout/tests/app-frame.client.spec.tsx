@@ -282,67 +282,29 @@ describe('AppFrame', () => {
     expect(frame.querySelector('[data-shell-leading-band]')).toBeNull()
   })
 
-  it('retains the darwin sidebar presentation until the column transition ends', () => {
+  it('switches the macOS sidebar and header controls immediately in both directions', () => {
     document.documentElement.dataset.platform = 'darwin'
     const { frame, instance, sidebarOwner, queryByTestId, getByTestId } = mountFrame()
     // The frame declares no window drag of its own: every chrome row owns its
     // run (ui-sidebar, ui-dockkit, ui-conversation, ui-plugin-manager).
     expect(frame.querySelector('[data-shell-leading-band]')).toBeNull()
     expect(queryByTestId('shell.leading-content')).toBeNull()
-    const before = sidebarOwner()
+    const content = getByTestId('sidebar-content')
     act(() => { instance.actions.toggleSidebar() })
     expect(tracks(frame)).toEqual([0, 0])
-    expect(sidebarOwner()).toBe(before)
-    expect(frame.hasAttribute('data-sidebar-collapsed')).toBe(false)
-    expect(getByTestId('sidebar-content').closest('[inert]')).toBeNull()
-    expect(queryByTestId('shell.leading-content')).toBeNull()
-    const column = getByTestId('sidebar-content').parentElement!
-    expect(column.style.width).toBe('280px')
-    act(() => { column.dispatchEvent(Object.assign(new Event('transitionend'), { propertyName: 'transform' })) })
-    expect(column.style.width).toBe('')
+    expect(frame.dataset.animating).toBeUndefined()
+    expect(frame.dataset.sidebarCollapsed).toBe('true')
     expect(sidebarOwner()).toEqual({ collapsed: true, width: 0, drawer: false, animating: false })
     expect(getByTestId('sidebar-content').closest('[inert]')).not.toBeNull()
     expect(frame.querySelector('[data-shell-leading]')).not.toBeNull()
     expect(queryByTestId('shell.leading-content')).toBeTruthy()
     act(() => { instance.actions.toggleSidebar() })
     expect(queryByTestId('shell.leading-content')).toBeNull()
-    expect(getByTestId('sidebar-content').closest('[inert]')).toBeNull()
-  })
-
-  it('ignores the cancelled macOS collapse when its replacement is still sliding', async () => {
-    document.documentElement.dataset.platform = 'darwin'
-    const { frame, instance, sidebarOwner, getByTestId, queryByTestId } = mountFrame()
-    const column = getByTestId('sidebar-content').parentElement!
-    const close = Promise.withResolvers<undefined>()
-    const reopen = Promise.withResolvers<undefined>()
-    let finished = close.promise
-    Object.defineProperty(column, 'getAnimations', { value: () => [{ transitionProperty: 'transform', finished }] })
-    act(() => { instance.actions.toggleSidebar() })
-    expect(column.style.transform).toBe('translateX(-280px)')
-    expect(sidebarOwner().collapsed).toBe(false)
-    finished = reopen.promise
-    act(() => { instance.actions.toggleSidebar() })
-    await act(async () => { close.reject(new DOMException('Cancelled', 'AbortError')) })
+    expect(getByTestId('sidebar-content')).toBe(content)
+    expect(content.closest('[inert]')).toBeNull()
     expect(tracks(frame)).toEqual([280, 0])
-    expect(column.style.transform).toBe('translateX(0px)')
-    expect(sidebarOwner().collapsed).toBe(false)
-    expect(queryByTestId('shell.leading-content')).toBeNull()
-    await act(async () => { reopen.resolve(undefined) })
-    expect(column.style.transform).toBe('')
     expect(frame.dataset.animating).toBeUndefined()
-  })
-
-  it('settles both macOS endpoints immediately when the browser creates no slide', () => {
-    document.documentElement.dataset.platform = 'darwin'
-    const { frame, instance, getByTestId } = mountFrame()
-    const column = getByTestId('sidebar-content').parentElement!
-    Object.defineProperty(column, 'getAnimations', { value: () => [] })
-    act(() => { instance.actions.toggleSidebar() })
-    expect(column.hasAttribute('inert')).toBe(true)
-    expect(frame.dataset.animating).toBeUndefined()
-    act(() => { instance.actions.toggleSidebar() })
-    expect(column.hasAttribute('inert')).toBe(false)
-    expect(frame.dataset.animating).toBeUndefined()
+    expect(sidebarOwner()).toEqual({ collapsed: false, width: 280, drawer: false, animating: false })
   })
 
   it('switches only the keyed main outlet when the active panel changes', () => {

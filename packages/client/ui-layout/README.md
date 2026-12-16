@@ -99,7 +99,7 @@ These limits define the current layout behavior. They are current package constr
 
 - **Saved widths belong to the browser origin** — each width is one frame-wide preference shared by every Session and tab of the origin, not a per-Session fact; the tab that changes a width last overwrites both saved widths. Reload does not restore a collapsed sidebar.
 - **Extremely narrow windows** — after the right panel closes, the center may still fall below 400px; browser drawers reserve no sidebar width below 768px.
-- **Only left sidebar toggles and fold changes animate the tracks** — the frame and sidebar use the same curve. Viewport changes, drags, and right panel changes take effect immediately, including a left collapse triggered by opening the right panel.
+- **Column transitions** — On macOS desktop, the sidebar column opens and closes immediately. Elsewhere, left sidebar toggles and fold changes ease the tracks. Viewport changes, drags, and right panel changes take effect immediately, including a left collapse triggered by opening the right panel.
 - **No scroll anchoring during squeeze reflow** — layout changes may move the reader's viewport.
 
 <a id="dev-note"></a>
