@@ -18,17 +18,17 @@
   en: 823e94910a15e2e1
   zh: c23e0b605f32f0bd
 /deepseek-ai-dsh-tool-jobs/use-this-package/the-three-tools:
-  en: 618467d160f47332
-  zh: f064a74fe4b08d3e
+  en: 0fce1150ae3676d6
+  zh: b03c9b1cca4e6f16
 /deepseek-ai-dsh-tool-jobs/use-this-package/completion-notices:
-  en: 99577924f3d65112
-  zh: 521dac5540f9c1b7
+  en: f83e6387a7f10869
+  zh: f73bb86d50271965
 /deepseek-ai-dsh-tool-jobs/use-this-package/minimal-configuration:
-  en: da2fb742af042b52
-  zh: 4afa3918b44b00b9
+  en: 29233677b6349b65
+  zh: 36c1c1c9a4f7b198
 /deepseek-ai-dsh-tool-jobs/use-this-package/what-can-go-wrong:
-  en: 177f79c7c446a5e1
-  zh: 3e9c1852f8046763
+  en: c91496bacb418a81
+  zh: 532fe2323cefedf2
 /deepseek-ai-dsh-tool-jobs/understand-the-implementation:
   en: 32a36a3fe388e2c1
   zh: f4bd2866fff6fa8d
@@ -41,6 +41,9 @@
 /deepseek-ai-dsh-tool-jobs/understand-the-implementation/output-capping:
   en: ca18e4bdfb12a1e2
   zh: 6592697c561c6e6d
+/deepseek-ai-dsh-tool-jobs/understand-the-implementation/observing-waits:
+  en: eeda9860b04c1121
+  zh: 2be9f2c4a9a32f15
 /deepseek-ai-dsh-tool-jobs/understand-the-implementation/notice-delivery-lanes:
   en: fa233a922bf44051
   zh: 1fa567b33d2b0513
@@ -81,8 +84,8 @@
   en: 8160e01d6bfc5e0c
   zh: 570dc95be7f13260
 /deepseek-ai-dsh-tool-jobs/model-experience/results-and-notices/what-the-model-sees:
-  en: fff929f198d39939
-  zh: d3a738483c542819
+  en: b42db343b0ff6b40
+  zh: da104b1f0924209a
 /deepseek-ai-dsh-tool-jobs/model-experience/results-and-notices/token-effect:
   en: 40aeb5a93409f4a4
   zh: 6f894bb247ffff14

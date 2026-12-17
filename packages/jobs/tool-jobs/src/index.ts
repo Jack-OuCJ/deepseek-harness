@@ -19,14 +19,36 @@ import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools'
 import type { GenericCallView, ToolDefinition, ToolExecution } from '@deepseek-ai/dsh-tools'
 import type { JobId } from '@deepseek-ai/dsh-jobs'
 import type { JobEvent, JobView, JobRead } from '@deepseek-ai/dsh-jobs'
-import type { Agent } from '@deepseek-ai/dsh-agent'
-import type {} from '@deepseek-ai/dsh-agent'
+import { agentCarrier, type Agent } from '@deepseek-ai/dsh-agent'
 import { publicJob, renderModelDelta, statusLine } from './render.ts'
 import type { PublicJobSnapshot } from './render.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
     'tool-jobs': { kind: 'tool-jobs' } & ContextFormed
+  }
+}
+
+/** Timing of one agent's `job_output` wait, without job output or inbox content. */
+interface JobWaitEvent {
+  readonly sessionId: Agent['id']
+  readonly callId: ToolExecution['callId']
+  readonly jobId: JobId
+  readonly requestedMs?: number
+  readonly budgetMs: number
+  readonly elapsedMs: number
+  readonly reason: 'terminal' | 'timeout' | 'interrupted' | 'cancelled' | 'error'
+}
+
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /**
+     * One live notification after an agent's wait and consuming read, including failed waits.
+     * Listener failures do not change the result.
+     * @param event - IDs, explicit timeout if supplied, effective budget, elapsed milliseconds and outcome.
+     * @mode emit
+     */
+    'tool-jobs/wait'(this: ReturnType<typeof agentCarrier>, event: JobWaitEvent): void
   }
 }
 
@@ -44,8 +66,15 @@ export type CompletionDelivery = 'quiet' | 'wakeup'
 export interface Config {
   /** Wait duration applied when `job_output` sets `wait` without `timeout_ms` (default 30s). */
   waitTimeoutMs?: number
-  /** Hard cap on any single wait; a larger model-supplied `timeout_ms` is clamped down to it (default 10min). */
+  /** Cap for waits without a relay policy, including calls without an agent (default 10min). */
   maxWaitTimeoutMs?: number
+  /** Opt in to relay interruption and a separate cap for explicit agent waits. */
+  relayWait?: {
+    /** Message source kind whose next-step `relay` messages also interrupt a wait. */
+    source: string
+    /** Cap in milliseconds for an agent's explicit `timeout_ms`; omitted timeouts still use `waitTimeoutMs`. */
+    maxTimeoutMs: number
+  }
   /** Whether a completion opens a turn on an idle owner (default `wakeup`). */
   completionDelivery?: CompletionDelivery
   /**
@@ -69,6 +98,11 @@ export interface Config {
 export const Config: z<Config> = z.object({
   waitTimeoutMs: z.number().min(1).default(30_000),
   maxWaitTimeoutMs: z.number().min(1).default(600_000),
+  // A bare object schema defaults to {}, which would require both fields even without opt-in.
+  relayWait: z.union([z.object({
+    source: z.string().pattern(/^\S+$/).required(),
+    maxTimeoutMs: z.number().step(1).min(1).max(2_147_483_647).required(),
+  })]),
   completionDelivery: z.union(['quiet', 'wakeup'] as const).default('wakeup'),
   maxConsecutiveWakes: z.number().min(1),
   inlineOutputBytes: z.natural().default(2048),
@@ -473,8 +507,13 @@ export function apply(ctx: Context, config: Config): void {
       // reason from the caller's signals.
       let endReleasedRead: (() => void) | undefined
       let releasedBy: string | undefined
+      let wait: { budgetMs: number; startedAt: number; reason: JobWaitEvent['reason'] } | undefined
       try {
         if (args.wait === true) {
+          const relayWait = agent === undefined ? undefined : config.relayWait
+          const cap = relayWait?.maxTimeoutMs ?? waitCap
+          const budgetMs = args.timeout_ms === undefined ? waitDefault : Math.min(args.timeout_ms, cap)
+          wait = { budgetMs, startedAt: performance.now(), reason: 'error' }
           const input = new AbortController()
           // FIXME: this treats an inbox insertion whose source is `user` as a
           // user steer, but the source only says who authored the message: hooks,
@@ -485,14 +524,12 @@ export function apply(ctx: Context, config: Config): void {
           // raised by the user-input entry points) should let waiters subscribe
           // and decide locally instead. Tracked in #5965.
           const checkInput = (): void => {
-            // Only a user-authored message releases the wait. Other current-step
-            // inputs — completion notices and injected context — stay queued for
-            // the next step instead of interrupting a wait the user did not.
-            if (agent === undefined || !agent.inbox.nextStep.some(message => message.source.kind === 'user')) return
-            if (endReleasedRead === undefined) {
-              endReleasedRead = beginReleasedRead(id)
-              releasedBy = 'user steered'
-            }
+            if (agent === undefined || input.signal.aborted) return
+            const steer = agent.inbox.nextStep.find(({ source }) => source.kind === 'user'
+              || (source.kind === relayWait?.source && 'form' in source && source.form === 'relay'))
+            if (steer === undefined) return
+            endReleasedRead = beginReleasedRead(id)
+            releasedBy = steer.source.kind === 'user' ? 'user steered' : 'relay received'
             input.abort()
           }
           // Subscribe before reading pending input; each parallel wait owns its
@@ -506,20 +543,13 @@ export function apply(ctx: Context, config: Config): void {
           })
           try {
             checkInput()
-            await jobs.wait(id, Math.min(args.timeout_ms ?? waitDefault, waitCap), agent?.id, AbortSignal.any([exec.signal, input.signal]))
+            await jobs.wait(id, budgetMs, agent?.id, AbortSignal.any([exec.signal, input.signal]))
           } catch (error) {
-            // The registry reports every abort as a cancellation. A wait this
-            // tool released with its own input controller ends the same way,
-            // so the abort reason is read from the caller's own signal here.
-            if (!input.signal.aborted) throw error
-            // An input released this wait, so the read below carries the
-            // current state; a cancellation leaves no consumer for that read,
-            // and the claim's release delivers the settlement it withheld.
-            if (exec.signal.aborted) {
-              const aborted = new Error('wait aborted')
-              aborted.name = 'AbortError'
-              throw aborted
-            }
+            // Only an input abort leaves a reader. Caller cancellation takes
+            // precedence and releases any withheld notice without consuming it.
+            const aborted = error instanceof Error && error.name === 'AbortError'
+            if (aborted && exec.signal.aborted) wait.reason = 'cancelled'
+            if (!aborted || !input.signal.aborted || exec.signal.aborted) throw error
           } finally {
             unsubscribe()
           }
@@ -536,12 +566,29 @@ export function apply(ctx: Context, config: Config): void {
         }
         // The result, not the schema, explains an interruption: the model sees
         // why a running job came back early beside its unchanged progress line.
-        if (releasedBy !== undefined && (body.job.status === 'running' || body.job.status === 'stopping')) {
+        const live = body.job.status === 'running' || body.job.status === 'stopping'
+        if (releasedBy !== undefined && live) {
           body.job.detail = body.job.detail === undefined ? releasedBy : `${body.job.detail}; ${releasedBy}`
+        }
+        if (wait !== undefined) {
+          if (!live) wait.reason = 'terminal'
+          else wait.reason = releasedBy === undefined ? 'timeout' : 'interrupted'
         }
         return body
       } finally {
         endReleasedRead?.()
+        if (wait !== undefined && agent !== undefined) {
+          try {
+            ctx.emit(agentCarrier(agent), 'tool-jobs/wait', Object.freeze({
+              sessionId: agent.id, callId: exec.callId, jobId: id,
+              ...args.timeout_ms === undefined ? {} : { requestedMs: args.timeout_ms },
+              budgetMs: wait.budgetMs, elapsedMs: Math.round(performance.now() - wait.startedAt), reason: wait.reason,
+            }))
+          } catch (error) {
+            const failures: readonly unknown[] = error instanceof AggregateError ? error.errors : [error]
+            for (const failure of failures) ctx.logger.warn('tool-jobs/wait listener failed', failure)
+          }
+        }
       }
     },
     presentCall: args => presentJobCall(`Read output from background job ${args.job_id}`, 'read', args.job_id),

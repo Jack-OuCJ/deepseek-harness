@@ -33,6 +33,11 @@
   name: '@deepseek-ai/dsh-tool-jobs'
   config:
     completionDelivery: quiet
+    waitTimeoutMs: 5000
+    maxWaitTimeoutMs: 5000
+    relayWait:
+      source: wait-fixture
+      maxTimeoutMs: 300000
 
 - insert:
     - id: background-wait-steer-fixture

@@ -338,6 +338,8 @@ interface JobRead {
 
 ## 事件
 
+`tool-jobs/wait` 事件记录 Agent 的一次 `job_output` 等待，不代表后台任务的整个运行过程。用 `sessionId`、`jobId` 和 `callId` 匹配 `JobWaitEvent`，对照请求时长 `requestedMs`（使用默认值时省略）、生效预算 `budgetMs` 和实测耗时 `elapsedMs`。`reason` 区分读到终态（`terminal`）、超时或被输入打断时任务仍未结束（`timeout` 或 `interrupted`）、调用方取消等待（`cancelled`）和出错（`error`）。读到终态不代表命令成功。此实时事件不含输出或消息正文，也不写入会话记录。
+
 注册表通过一条带过滤的流宣布每次提交。生命周期事件携带其所宣布的提交之后的投影；`settled` 标出原因，完成播报方据此跳过 teardown；`output` 只携带 id 与新的 total，观察者从自己的游标读取，注册表从不推送负载。
 
 ```ts type-equiv
@@ -562,4 +564,28 @@ abstract attachController(name: string): () => void
 Types: [SessionId](core.zh.md)
 
 Source: [`packages/jobs/jobs/src/index.ts`](../../packages/jobs/jobs/src/index.ts)
+
+<a id="tool-jobs-events"></a>
+
+### `tool-jobs/*` events
+
+<a id="tool-jobswait--emit"></a>
+
+#### `tool-jobs/wait` — emit
+
+One live notification after an agent's wait and consuming read, including failed waits. Listener failures do not change the result.
+
+```ts cordis-catalog
+/**
+ * One live notification after an agent's wait and consuming read, including failed waits.
+ * Listener failures do not change the result.
+ * @param event - IDs, explicit timeout if supplied, effective budget, elapsed milliseconds and outcome.
+ * @mode emit
+ */
+'tool-jobs/wait'(this: ReturnType<typeof agentCarrier>, event: JobWaitEvent): void
+```
+
+Types: [agentCarrier](core.zh.md)
+
+Source: [`packages/jobs/tool-jobs/src/index.ts`](../../packages/jobs/tool-jobs/src/index.ts)
 <!-- END GENERATED cordis-surface -->

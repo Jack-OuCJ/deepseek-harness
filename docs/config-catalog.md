@@ -5798,8 +5798,15 @@ export interface Config {
 export interface Config {
   /** Wait duration applied when `job_output` sets `wait` without `timeout_ms` (default 30s). */
   waitTimeoutMs?: number
-  /** Hard cap on any single wait; a larger model-supplied `timeout_ms` is clamped down to it (default 10min). */
+  /** Cap for waits without a relay policy, including calls without an agent (default 10min). */
   maxWaitTimeoutMs?: number
+  /** Opt in to relay interruption and a separate cap for explicit agent waits. */
+  relayWait?: {
+    /** Message source kind whose next-step `relay` messages also interrupt a wait. */
+    source: string
+    /** Cap in milliseconds for an agent's explicit `timeout_ms`; omitted timeouts still use `waitTimeoutMs`. */
+    maxTimeoutMs: number
+  }
   /** Whether a completion opens a turn on an idle owner (default `wakeup`). */
   completionDelivery?: CompletionDelivery
   /**

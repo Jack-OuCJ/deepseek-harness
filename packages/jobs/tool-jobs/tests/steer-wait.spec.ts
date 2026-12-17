@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm/types'
-import LlmRuntime, { createUserMessage, type StreamChunk } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { createUserMessage, type ContextFormed, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { type SessionId } from '@deepseek-ai/dsh-session'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
@@ -19,6 +19,17 @@ import type { JobId, JobOutcome } from '@deepseek-ai/dsh-jobs'
 import * as ToolJobs from '@deepseek-ai/dsh-tool-jobs'
 import { ScriptedAdapter, type ScriptedCall } from './scripted-adapter.ts'
 
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    'test-relay': { kind: 'test-relay' } & ContextFormed
+  }
+}
+
+const relayConfig = {
+  waitTimeoutMs: 5_000, maxWaitTimeoutMs: 5_000,
+  relayWait: { source: 'test-relay', maxTimeoutMs: 300_000 },
+}
+const relay = () => createUserMessage({ content: [{ type: 'text', text: 'forwarded input' }], source: { kind: 'test-relay', form: 'relay' } })
 const message = (text: string) => createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
 
 /** One complete text response. */
@@ -43,7 +54,7 @@ function toolCallChunks(callId: string, name: string, args: object): StreamChunk
   ]
 }
 
-async function setup(build?: (id: JobId) => ScriptedCall[]) {
+async function setup(build?: (id: JobId) => ScriptedCall[], config: Pick<ToolJobs.Config, 'waitTimeoutMs' | 'maxWaitTimeoutMs' | 'relayWait'> = {}) {
   const ctx = new Context()
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
@@ -55,10 +66,12 @@ async function setup(build?: (id: JobId) => ScriptedCall[]) {
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(AgentLoop, {})
   await ctx.plugin(LocalJobRegistry)
-  await ctx.plugin(ToolJobs, { completionDelivery: 'quiet' })
+  await ctx.plugin(ToolJobs, { ...config, completionDelivery: 'quiet' })
   // The job's id is opaque, and the scripted model call must name it, so the
   // script is appended once the registry has issued it.
   const adapter = new ScriptedAdapter([])
+  const waits: unknown[] = []
+  ctx.on('tool-jobs/wait', (event) => { waits.push(event) })
   ctx.llm.registerAdapter(['mock'], adapter)
   const handle = await ctx.agents.create({ sessionId: brandString<SessionId>('steer-wait'), agentOptions: { provider: 'mock', model: 'mock' } })
   const agent = handle.agent
@@ -72,17 +85,17 @@ async function setup(build?: (id: JobId) => ScriptedCall[]) {
     toolCallChunks('wait', 'job_output', { job_id: id, wait: true, timeout_ms: 600_000 }),
     textChunks('input handled'),
   ])
-  const registered = Promise.withResolvers<undefined>()
+  const registered = Promise.withResolvers<AbortSignal>()
   const released = Promise.withResolvers<undefined>()
   const originalWait = ctx.jobs.wait.bind(ctx.jobs)
   vi.spyOn(ctx.jobs, 'wait').mockImplementation((...args) => {
     const pending = originalWait(...args)
     // LocalJobRegistry registers synchronously before returning this promise.
-    registered.resolve(undefined)
+    registered.resolve(args[3]!)
     void pending.then(() => { released.resolve(undefined) }, () => { released.resolve(undefined) })
     return pending
   })
-  return { ctx, agent, adapter, id, done, cancel, registered, released, async dispose() {
+  return { ctx, agent, adapter, id, done, cancel, registered, released, waits, async dispose() {
     done.resolve({ status: 'completed' })
     agent.cancel({ kind: 'user' })
     await handle.dispose()
@@ -91,6 +104,14 @@ async function setup(build?: (id: JobId) => ScriptedCall[]) {
 }
 
 describe('next-step input during a background result wait', () => {
+  it('requires the relay source and finite timer cap together', () => {
+    expect(ToolJobs.Config({}).relayWait).toBeUndefined()
+    for (const relayWait of [{ source: 'test-relay' }, { maxTimeoutMs: 5000 },
+      { source: ' ', maxTimeoutMs: 5000 }, { source: 'test-relay', maxTimeoutMs: Infinity }]) {
+      expect(() => ToolJobs.Config({ relayWait } as ToolJobs.Config)).toThrow()
+    }
+  })
+
   it('releases a registered wait before producer settlement and admits steering after step end', async () => {
     const h = await setup()
     try {
@@ -133,15 +154,137 @@ describe('next-step input during a background result wait', () => {
     } finally { await h.dispose() }
   })
 
-  it('does not release a wait for next-turn queue input', async () => {
-    const h = await setup(id => [
-      toolCallChunks('wait', 'job_output', { job_id: id, wait: true }),
-      textChunks('original done'), textChunks('queued handled'),
-    ])
+  it('yields an extended wait only to the configured next-step relay and preserves its source', async () => {
+    const h = await setup(undefined, relayConfig)
+    try {
+      h.agent.followup(message('start'))
+      const signal = await h.registered.promise
+      const input = relay()
+      h.agent.inject(createUserMessage({ content: [], source: { kind: 'test-relay', form: 'notice', summary: 'update' } }))
+      h.agent.steer(createUserMessage({ content: [], source: { kind: 'tool-jobs', form: 'relay' } }))
+      expect(signal.aborted).toBe(false)
+      h.agent.steer(input)
+      expect(signal.aborted).toBe(true)
+      await h.agent.whenIdle()
+      expect(h.adapter.requests).toHaveLength(2)
+      expect(JSON.stringify(h.adapter.requests[1]?.messages)).toContain('[status: running, relay received]')
+      expect(h.agent.session.snapshotEvents().find(e => e.type === 'user/message' && e.data.id === input.id)?.data).toEqual(input)
+      expect(h.waits).toMatchObject([{ reason: 'interrupted', budgetMs: 300_000 }])
+      expect(h.cancel).not.toHaveBeenCalled()
+    } finally { await h.dispose() }
+  })
+
+  it('waits past the ordinary cap for a terminal nonzero exit with an explicit relay budget', async () => {
+    const h = await setup(undefined, relayConfig)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
     try {
       h.agent.followup(message('start'))
       await h.registered.promise
-      h.agent.followup(message('UNIQUE_QUEUE_5965'))
+      await vi.advanceTimersByTimeAsync(12_000)
+      h.done.resolve({ status: 'completed', detail: 'exit code: 7', result: 'final output' })
+      await h.agent.whenIdle()
+      expect(JSON.stringify(h.adapter.requests[1]?.messages)).toContain('final output\\n[status: completed, exit code: 7]')
+      expect(h.agent.inbox.nextStep).toHaveLength(0)
+      expect(h.waits).toStrictEqual([{
+        sessionId: h.agent.id, callId: 'wait', jobId: h.id,
+        requestedMs: 600_000, budgetMs: 300_000, elapsedMs: 12_000, reason: 'terminal',
+      }])
+    } finally {
+      vi.useRealTimers()
+      await h.dispose()
+    }
+  })
+
+  it.each([
+    { config: relayConfig, args: {}, budgetMs: 5_000 },
+    { config: relayConfig, args: { timeout_ms: 25 }, budgetMs: 25 },
+    { config: { waitTimeoutMs: 5_000, maxWaitTimeoutMs: 5_000 }, args: { timeout_ms: 300_000 }, budgetMs: 5_000 },
+  ])('times out after $budgetMs ms for $args without claiming the later settlement', async ({ config, args, budgetMs }) => {
+    const h = await setup(id => [
+      toolCallChunks('wait', 'job_output', { job_id: id, wait: true, ...args }), textChunks('continue'),
+    ], config)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      h.agent.followup(message('start'))
+      await h.registered.promise
+      if (!('relayWait' in config)) h.agent.steer(relay())
+      await vi.advanceTimersByTimeAsync(budgetMs)
+      await h.agent.whenIdle()
+      expect(h.waits).toStrictEqual([{
+        sessionId: h.agent.id, callId: 'wait', jobId: h.id, budgetMs, elapsedMs: budgetMs, reason: 'timeout',
+        ...'timeout_ms' in args ? { requestedMs: args.timeout_ms } : {},
+      }])
+      const notice = Promise.withResolvers<undefined>()
+      h.ctx.on('agent/inbox/inserted', ({ message }) => {
+        if (message.source.kind === 'tool-jobs') notice.resolve(undefined)
+      })
+      h.done.resolve({ status: 'completed', result: 'late answer' })
+      await notice.promise
+      expect(h.agent.inbox.nextStep).toHaveLength(1)
+      expect(JSON.stringify(h.agent.inbox.nextStep)).toContain('late answer')
+    } finally {
+      vi.useRealTimers()
+      await h.dispose()
+    }
+  })
+
+  it('contains observer failures and only reports attempts that reach the wait', async () => {
+    const h = await setup(undefined, relayConfig)
+    const warn = vi.spyOn(h.ctx.logger, 'warn').mockImplementation(() => {})
+    try {
+      const failures = [new Error('observer failure'), new TypeError('second failure')]
+      for (const failure of failures) h.ctx.on('tool-jobs/wait', () => { throw failure }, { prepend: true })
+      const run = (args: object) => executeToolFixture(h.ctx, {
+        name: 'job_output', callId: brandString<ToolCallId>('lookup'), arguments: args,
+        agent: h.agent, signal: new AbortController().signal,
+      })
+      await run({ job_id: h.id })
+      await run({ job_id: h.id, wait: true, timeout_ms: 0 })
+      h.agent.inbox.append('next-step', relay())
+      expect(await run({ job_id: 'absent', wait: true })).toMatchObject({
+        isError: true, error: { info: { name: 'JobError', code: 'JOB_NOT_FOUND' } },
+      })
+      expect(h.waits).toMatchObject([{ callId: 'lookup', jobId: 'absent', reason: 'error' }])
+      for (const failure of failures) expect(warn).toHaveBeenCalledWith('tool-jobs/wait listener failed', failure)
+    } finally {
+      warn.mockRestore()
+      await h.dispose()
+    }
+  })
+
+  it('keeps a terminal read when event dispatch itself fails before invoking observers', async () => {
+    const h = await setup()
+    const warn = vi.spyOn(h.ctx.logger, 'warn').mockImplementation(() => {})
+    const failure = new Error('dispatcher unavailable')
+    const emit = h.ctx.events.emit.bind(h.ctx.events)
+    const dispatch = vi.spyOn(h.ctx.events, 'emit').mockImplementation((...args: unknown[]) => {
+      if (args[1] === 'tool-jobs/wait') throw failure
+      emit(...args)
+    })
+    try {
+      h.agent.followup(message('start'))
+      await h.registered.promise
+      h.done.resolve({ status: 'completed', result: 'still delivered' })
+      await h.agent.whenIdle()
+      expect(JSON.stringify(h.adapter.requests[1]?.messages)).toContain('still delivered')
+      expect(warn).toHaveBeenCalledWith('tool-jobs/wait listener failed', failure)
+    } finally {
+      dispatch.mockRestore()
+      warn.mockRestore()
+      await h.dispose()
+    }
+  })
+
+  it.each(['user', 'relay'])('keeps waiting through a next-turn %s message', async (source) => {
+    const h = await setup(id => [
+      toolCallChunks('wait', 'job_output', { job_id: id, wait: true }),
+      textChunks('original done'), textChunks('queued handled'),
+    ], source === 'relay' ? relayConfig : {})
+    try {
+      h.agent.followup(message('start'))
+      await h.registered.promise
+      const queued = source === 'user' ? message('UNIQUE_QUEUE_5965') : relay()
+      h.agent.followup(queued)
       let released = false
       void h.released.promise.then(() => { released = true })
       await setImmediate()
@@ -149,8 +292,8 @@ describe('next-step input during a background result wait', () => {
       expect(h.adapter.requests).toHaveLength(1)
       h.done.resolve({ status: 'completed' })
       await h.agent.whenIdle()
-      expect(JSON.stringify(h.adapter.requests[1]?.messages)).not.toContain('UNIQUE_QUEUE_5965')
-      expect(JSON.stringify(h.adapter.requests[2]?.messages)).toContain('UNIQUE_QUEUE_5965')
+      expect(h.adapter.requests[1]?.messages).not.toContainEqual(queued)
+      expect(h.adapter.requests[2]?.messages).toContainEqual(queued)
       expect(h.agent.session.snapshotEvents().filter(e => e.type === 'turn/start')).toHaveLength(2)
       expect(h.cancel).not.toHaveBeenCalled()
     } finally { await h.dispose() }
@@ -184,14 +327,14 @@ describe('next-step input during a background result wait', () => {
     } finally { await h.dispose() }
   })
 
-  it('releases both parallel waits but drains ordinary work before admitting edited input', async () => {
+  it.each(['user', 'relay'])('releases parallel waits on %s but drains ordinary work before admitting edits', async (source) => {
     const h = await setup((id) => {
       const first = toolCallChunks('wait-a', 'job_output', { job_id: id, wait: true })
       const second = toolCallChunks('wait-b', 'job_output', { job_id: id, wait: true })
       const ordinary = toolCallChunks('ordinary', 'ordinary', {})
       const blocks = [first, second, ordinary].flatMap((chunks, index) => chunks.filter(chunk => chunk.type !== 'finish').map(chunk => 'index' in chunk ? { ...chunk, index } : chunk))
       return [[...blocks, { type: 'finish', reason: { kind: 'tool-calls' } }], textChunks('both inputs handled')]
-    })
+    }, source === 'relay' ? relayConfig : {})
     const entered = Promise.withResolvers<AbortSignal>()
     const drain = Promise.withResolvers<undefined>()
     const bothRegistered = Promise.withResolvers<undefined>()
@@ -222,6 +365,10 @@ describe('next-step input during a background result wait', () => {
       h.agent.followup(message('start'))
       const signal = await entered.promise
       await bothRegistered.promise
+      if (source === 'relay') {
+        h.agent.steer(relay())
+        await bothReleased.promise
+      }
       const removed = message('WITHDRAWN')
       const edited = message('ORIGINAL_EDIT')
       h.agent.steer(removed)
@@ -245,6 +392,11 @@ describe('next-step input during a background result wait', () => {
       expect(request).not.toContain('ORIGINAL_EDIT')
       const events = h.agent.session.snapshotEvents()
       expect(events.filter(e => e.type === 'tool/result')).toHaveLength(3)
+      expect(h.waits).toHaveLength(2)
+      expect(h.waits).toEqual(expect.arrayContaining([
+        expect.objectContaining({ callId: 'wait-a', reason: 'interrupted' }),
+        expect.objectContaining({ callId: 'wait-b', reason: 'interrupted' }),
+      ]))
       expect(events.filter(e => e.type === 'user/message' && e.data.id === replacement.id)).toHaveLength(1)
       expect(h.cancel).not.toHaveBeenCalled()
     } finally { drain.resolve(undefined); await h.dispose() }
@@ -261,6 +413,7 @@ describe('next-step input during a background result wait', () => {
       expect(h.agent.inbox.nextStep).toHaveLength(0)
       expect(h.cancel).not.toHaveBeenCalled()
       expect(JSON.stringify(h.agent.session.snapshotEvents())).toContain('wait aborted')
+      expect(h.waits).toMatchObject([{ reason: 'cancelled' }])
       // A queued input after the cancel must not reopen a claim on this job: a
       // leaked listener would open one here and suppress the notice below.
       h.agent.inbox.append('next-step', message('AFTER_CANCEL'))

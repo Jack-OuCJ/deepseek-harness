@@ -80,11 +80,10 @@ Before committing a documentation-site change, run:
 ```sh
 pnpm run test:docs
 pnpm run doc-sync
-pnpm run lint
 git diff --check
 ```
 
-Use [dsh-pre-push-checks](../../dsh-pre-push-checks/SKILL.md) before pushing. Report the canonical files changed, manifest entries added or removed, public routes affected, and the exact checks run.
+Apply [changed-file lint](../../dsh-pre-push-checks/SKILL.md#changed-file-lint). Use [dsh-pre-push-checks](../../dsh-pre-push-checks/SKILL.md) before pushing. Report the canonical files changed, manifest entries added or removed, public routes affected, and the exact checks run.
 
 ## Keep deployment separate
 
