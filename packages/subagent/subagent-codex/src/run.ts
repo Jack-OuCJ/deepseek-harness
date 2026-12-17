@@ -144,8 +144,8 @@ export interface CodexRunSpec {
   readonly model?: string
   /** Profile-selected native non-interactive permission mode. */
   readonly permissionMode: CodexPermissionMode
-  /** Explicit deployment/test environment layered after the shared scrub. */
-  readonly env: Record<string, string>
+  /** Deployment settings with local policy applied; undefined removes an inherited variable. */
+  readonly env: NodeJS.ProcessEnv
   /** Subprocess termination grace passed to the shared managed-range owner. */
   readonly disposeGraceMs: number
   /** Shared subprocess service spawn operation. */

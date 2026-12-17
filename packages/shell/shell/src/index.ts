@@ -7,6 +7,7 @@
 
 import { Context, Service } from '@deepseek-ai/cordis'
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
+import { SubprocessError } from '@deepseek-ai/dsh-subprocess'
 import type { ShellExecRequest, ShellExecSpec, ShellExecution, ShellProgram } from './types.ts'
 
 export { DSH_ENV_PREFIX } from './types.ts'
@@ -66,6 +67,36 @@ declare module '@deepseek-ai/cordis' {
 export abstract class ShellExecutor extends Service {
   constructor(ctx: Context) {
     super(ctx, 'shell')
+  }
+
+  /**
+   * Whether the executor and its current process provider apply local execution policies.
+   * @returns false unless both providers opt in. Callers must treat an unsupported target as remote.
+   */
+  get supportsLocalExecutionEnv(): boolean {
+    return false
+  }
+
+  /**
+   * Recheck the target after asynchronous preparation and merge explicit launch variables.
+   * @param spec - resolved command whose local policy must not reach a remote provider.
+   * @param defaults - terminal overrides, below caller entries and both trusted snapshots.
+   * @returns the overrides and removals the subprocess provider applies after its parent scrub.
+   */
+  protected spawnEnvironment(spec: ShellExecSpec, defaults: Readonly<Record<string, string>>): NodeJS.ProcessEnv {
+    if (spec.executionEnv === undefined) return { ...defaults, ...spec.env, ...spec.dshEnv }
+    if (!this.supportsLocalExecutionEnv) {
+      throw new SubprocessError('The command requires a local process provider.', 'SUBPROCESS_ENV_UNSUPPORTED')
+    }
+    // A spread preserves the first position of a repeated key, which can let a later
+    // case variant override the policy when Windows merges the environment.
+    const entries = new Map<string, [string, string | undefined]>()
+    for (const layer of [defaults, spec.env, spec.executionEnv, spec.dshEnv]) {
+      for (const [key, value] of Object.entries(layer ?? {})) {
+        entries.set(process.platform === 'win32' ? key.toUpperCase() : key, [key, value])
+      }
+    }
+    return Object.fromEntries(entries.values())
   }
 
   /**

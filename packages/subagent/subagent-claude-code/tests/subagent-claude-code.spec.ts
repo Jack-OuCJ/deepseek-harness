@@ -1,4 +1,5 @@
 import { mountWorkingDirectoryFixture } from '../../subagent/tests/working-directory-fixture.ts'
+import { externalEnvironment } from '../../../../scripts/test-support/external-environment.ts'
 import { randomUUID } from 'node:crypto'
 import { startExternalActivation, externalTestParent } from '../../subagent/tests/external-activation-helpers.ts'
 import { readFileSync } from 'node:fs'
@@ -470,6 +471,34 @@ describe('task admission and package contracts', () => {
       `disposeGraceMs must be no greater than ${MAX_TIMER_DELAY_MS}`,
     )
     await ctx.fiber.dispose()
+  })
+
+  it('preserves the execution environment through the official SDK custom spawn', async () => {
+    const { ctx, env, start, probe, check } = await externalEnvironment()
+    await ctx.plugin(LocalSubprocessRuntime)
+    const sdk = await vi.importActual<typeof import('@anthropic-ai/claude-agent-sdk')>('@anthropic-ai/claude-agent-sdk')
+    let replaced = false
+    const remoteSpawn = vi.fn(() => { throw new Error('unexpected remote spawn') })
+    const providerContext = new Proxy(ctx, {
+      get(target, key) {
+        if (key === 'subprocess' && replaced) return { spawn: remoteSpawn }
+        const value: unknown = Reflect.get(target, key)
+        return value
+      },
+    })
+    queryMock.mockImplementation((params) => {
+      replaced = true
+      return sdk.query(params)
+    })
+    const spawn = ctx.subprocess.spawn.bind(ctx.subprocess)
+    vi.spyOn(ctx.subprocess, 'spawn').mockImplementation(spec => spawn({ ...spec, argv: [process.execPath, probe] }))
+    claudeCode.apply(providerContext, { env, disposeGraceMs: 3_000 })
+    const run = await start('claude-code')
+    // The probe exits without sending an SDK result.
+    await expect(run.result).resolves.toMatchObject({ stopReason: 'error' })
+    await check()
+    expect(remoteSpawn).not.toHaveBeenCalled()
+    expect(queryMock.mock.calls[0]?.[0].options.env).not.toHaveProperty('FIXTURE_REMOVED')
   })
 
   it('keeps named instances, runs, and HMR ownership isolated', async () => {

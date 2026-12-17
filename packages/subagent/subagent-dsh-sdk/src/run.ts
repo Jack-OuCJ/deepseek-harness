@@ -23,7 +23,7 @@ import {
 import type { ContentBlock, ModelSpeed, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { SessionId, TurnEndReason } from '@deepseek-ai/dsh-session'
 import type { SubagentResult, SubagentRun, SubagentStartRequest, SubagentStopReason } from '@deepseek-ai/dsh-subagent'
-import { AssistantOutputFold, settleRunResult, subprocessRunHandle } from '@deepseek-ai/dsh-subagent'
+import { AssistantOutputFold, completeSubagentEnvironment, settleRunResult, subprocessRunHandle } from '@deepseek-ai/dsh-subagent'
 import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
 
 /** Resolved spawn spec for an SDK runtime child process (no defaults — see Config). */
@@ -57,6 +57,8 @@ export interface SdkRunSpec {
    * current `DSH_*` fact survives while ambient namesakes never leak.
    */
   env: Record<string, string>
+  /** Optional Host policy applied after the configured environment. */
+  executionEnv?: Readonly<NodeJS.ProcessEnv> | undefined
   /** Bound (ms) on the protocol `shutdown` exchange during dispose. */
   shutdownTimeoutMs: number
   /** Grace period (ms) for the child's EOF-driven quiesce on dispose. */
@@ -243,7 +245,7 @@ export async function startSdkRun(request: SubagentStartRequest, spec: SdkRunSpe
     patches: spec.patches,
     dshHome: spec.dshHome,
     processCwd: spec.cwd,
-    env: { ...scrubbedParentEnv(), ...spec.env },
+    env: completeSubagentEnvironment({ ...scrubbedParentEnv(), ...spec.env }, spec.executionEnv),
     shutdownTimeoutMs: spec.shutdownTimeoutMs,
     disposeEofGraceMs: spec.disposeEofGraceMs,
     disposeGraceMs: spec.disposeGraceMs,

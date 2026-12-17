@@ -14,9 +14,16 @@ import {
   assertUsableCwd,
   NO_START_CAPABILITIES,
   settleRunResult,
+  subagentEnvironment,
   subprocessRunHandle,
 } from '../src/index.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
+
+it('removes all case aliases before applying Windows subagent overrides', () => {
+  using _platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
+  expect(subagentEnvironment({ Path: 'old', PATH: 'config', Other: 'old' }, { PATH: 'new', OTHER: undefined }))
+    .toStrictEqual({ PATH: 'new', OTHER: undefined })
+})
 
 describe('NO_START_CAPABILITIES', () => {
   it('advertises nothing and is frozen (shared by every out-of-process backend)', () => {

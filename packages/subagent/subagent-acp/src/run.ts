@@ -40,15 +40,11 @@ export interface AcpRunSpec {
   /** How to auto-answer the child's permission prompts. */
   permission: PermissionPolicy
   /**
-   * Extra environment variables to ADD for the child (e.g. the child harness's
-   * `DEEPSEEK_API_KEY`). Merged on top of the subprocess seam's scrubbed
-   * parent env. A value here is forwarded even if its name matches the
-   * credential-scrub pattern (an explicit opt-in for the child's own creds).
-   * Explicit `DSH_*` entries are deployment-owned facts for the child harness
-   * (e.g. `DSH_PERMISSION_MODE`); they simply merge after the scrub that
-   * dropped their stale ambient namesakes.
+   * Configured entries with local policy applied. Strings override the scrubbed
+   * parent environment, including explicit child credentials and `DSH_*` facts;
+   * undefined removes an inherited variable.
    */
-  env: Record<string, string>
+  env: NodeJS.ProcessEnv
   /**
    * Grace period (ms) for the child's EOF-driven quiesce in
    * {@link SubagentRun.dispose} — the window to flush persistence and tear down

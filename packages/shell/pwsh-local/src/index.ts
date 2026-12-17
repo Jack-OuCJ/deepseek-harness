@@ -155,6 +155,10 @@ export class PwshLocalExecutor extends ShellExecutor {
     this.resolvedPwshPath = resolvePwshPath(this.declaredPwshPath)
   }
 
+  override get supportsLocalExecutionEnv(): boolean {
+    return this.ctx.subprocess.supportsLocalExecutionEnv === true
+  }
+
   /** Commands run through the configured or resolved PowerShell executable. */
   override get program(): ShellProgram {
     return { dialect: 'pwsh', executable: this.pwshPath }
@@ -184,6 +188,7 @@ export class PwshLocalExecutor extends ShellExecutor {
       ...request.signal ? { signal: request.signal } : {},
       ...request.stdin !== undefined ? { stdin: request.stdin } : {},
       ...request.env !== undefined ? { env: request.env } : {},
+      ...request.executionEnv !== undefined ? { executionEnv: request.executionEnv } : {},
       ...request.dshEnv !== undefined ? { dshEnv: request.dshEnv } : {},
       sandboxPolicy: request.sandboxPolicy,
     }
@@ -218,7 +223,7 @@ export class PwshLocalExecutor extends ShellExecutor {
       },
       graceMs: this.config.graceMs.get(),
       signal,
-      env: { ...ENV_OVERRIDES, ...spec.env, ...spec.dshEnv },
+      env: this.spawnEnvironment(spec, ENV_OVERRIDES),
     }
   }
 

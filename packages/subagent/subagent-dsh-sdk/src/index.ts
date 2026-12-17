@@ -100,6 +100,7 @@ function resolveConfiguredFile(field: string, value: string): string {
 const SDK_START_CAPABILITIES: SubagentCapabilities = Object.freeze({
   ...NO_START_CAPABILITIES,
   agentOptions: true,
+  executionEnv: true,
 })
 
 /** Merge the request's supported route fields over this provider instance's defaults. */
@@ -155,6 +156,7 @@ class SdkSubagentProvider implements SubagentProvider {
       ...route,
       ...speed === undefined ? {} : { speed },
       env: this.config.env,
+      executionEnv: request.executionEnv,
       shutdownTimeoutMs: this.config.shutdownTimeoutMs,
       disposeEofGraceMs: this.config.disposeEofGraceMs,
       disposeGraceMs: this.config.disposeGraceMs,

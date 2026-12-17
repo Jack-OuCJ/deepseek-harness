@@ -36,7 +36,8 @@ interface Lookup {
 /**
  * Observe completed foreground Bash calls while tools and shell services exist.
  * Queries use the same shell service, cwd, managed environment, and standing
- * sandbox policy as the call. A call inside a program, which carries a
+ * sandbox policy as the call. Each lookup resolves the caller's current
+ * execution policy before launch. A call inside a program, which carries a
  * `parent` token, queues its query until the root call that encloses it
  * settles, so the query runs under that root call's cancellation after the
  * program's dispatch events are logged. Failed lookups leave bindings
@@ -116,11 +117,14 @@ export function observeReferences(
 
     async function resolve(lookup: Lookup, signal: AbortSignal): Promise<void> {
       signal.throwIfAborted()
+      const local = lookup.exec.host === undefined && scope.shell.supportsLocalExecutionEnv
+      const executionEnv = scope.shellEnv.executionEnv(lookup.exec.agent, local ? 'local' : 'remote')
       const spec = scope.shell.resolve({
         command: lookup.command,
         workdir: lookup.cwd,
         timeoutMs,
         signal,
+        ...executionEnv !== undefined ? { executionEnv } : {},
         dshEnv: scope.shellEnv.collect(lookup.exec),
         sandboxPolicy: scope.get('sandboxPolicy')?.resolve({ session: lookup.session }),
       })

@@ -65,6 +65,7 @@ afterEach(() => {
  * handle.
  */
 class FakeBash extends ShellExecutor {
+  override get supportsLocalExecutionEnv(): boolean { return true }
   requests: ShellExecRequest[] = []
   specs: ShellExecSpec[] = []
   startCalls = 0
@@ -435,6 +436,24 @@ describe('argument validation', () => {
 })
 
 describe('execution through the bash seam', () => {
+  it.each([false, true])('selects the local policy from the calling agent, not tool arguments (background: %s)', async (background) => {
+    const { ctx, bash } = await setupWithJobs()
+    onTestFinished(() => ctx.fiber.dispose())
+    const agent = await registerFakeAgent(ctx, 'policy-owner')
+    const resolve = vi.fn(() => ({ FIXTURE_ACCOUNT: 'managed', GIT_PAGER: undefined }))
+    ctx.shellEnv.registerExecutionEnv({ name: 'fixture', resolve })
+    const result = await call(ctx, 'pwsh', {
+      command: 'Write-Output ok', description: 'Run the command', run_in_background: background,
+      env: { FIXTURE_ACCOUNT: 'forged' }, executionEnv: { GIT_PAGER: 'forged' }, dshEnv: { DSH_SESSION_ID: 'forged' },
+    }, agent)
+    expect(result.isError).toBe(false)
+    expect(resolve).toHaveBeenCalledTimes(1)
+    expect(resolve).toHaveBeenCalledWith(agent, 'local')
+    expect(bash.requests[0]?.env).toBeUndefined()
+    expect(bash.requests[0]?.executionEnv).toStrictEqual({ FIXTURE_ACCOUNT: 'managed', GIT_PAGER: undefined })
+    expect(bash.requests[0]?.dshEnv?.['DSH_SESSION_ID']).toBe('policy-owner')
+  })
+
   it('forwards command, session cwd, timeout, and managed DSH_* environment', async () => {
     const dshHome = mkdtempSync(join(tmpdir(), 'dsh-tool-pwsh-home-'))
     tempDirs.push(dshHome)

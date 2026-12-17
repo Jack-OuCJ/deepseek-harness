@@ -5054,9 +5054,26 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
   },
   {
     key: 'shellEnv',
-    summary: 'Registry (`ctx.shellEnv`) for trusted, per-execution `DSH_*` variables.',
-    description: 'Registry (`ctx.shellEnv`) for trusted, per-execution `DSH_*` variables. The namespace is rebuilt for every model shell call: ambient `DSH_*` values are discarded by the executor, then the registry\'s current snapshot is injected. Built-in shell facts remain owned by the registry itself while plugins can register additional, enumerable facts with effect-scoped disposal.',
+    summary: 'Registry (`ctx.shellEnv`) for trusted execution policies and managed shell facts.',
+    description: 'Registry (`ctx.shellEnv`) for trusted execution policies and managed shell facts. Consumers apply ordinary overrides and removals after the credential scrub and ordinary options. Shell tools inject the current `DSH_*` facts last, never inheriting that namespace from the Host.',
     methods: [
+      {
+        signature: 'requireExecutionEnv(name: string, sessionId: SessionId): void',
+        description: 'Prevent a managed Session and its subagents from falling back to the default environment. This requirement survives contributor disposal for the registry lifetime; it retains no plugin code or variables.',
+        parameters: [{ name: 'name', description: 'policy that must supply an overlay for each launch.' }, { name: 'sessionId', description: 'Session to protect, including across Agent recreation.' }],
+      },
+      {
+        signature: 'registerExecutionEnv(contributor: ExecutionEnvContributor): () => void',
+        description: 'Register trusted Host code, scoped to the registering plugin. Names must be unique.',
+        parameters: [{ name: 'contributor', description: 'policy evaluated synchronously for each launch.' }],
+        returns: 'the disposer that unregisters this policy.',
+      },
+      {
+        signature: 'executionEnv(agent: ToolExecution[\'agent\'], target: ExecutionEnvTarget): ExecutionEnv | undefined',
+        description: 'Resolve ordinary variables before applying managed shell facts. Never pass a local snapshot to a remote target.',
+        parameters: [{ name: 'agent', description: 'caller with its Session, or undefined for an agentless launch.' }, { name: 'target', description: 'execution location selected by the Host.' }],
+        returns: 'a frozen overlay with explicit removals, or undefined if no policy applies.',
+      },
       {
         signature: 'register(contributor: BashEnvContributor): () => void',
         description: 'Register one environment contributor. Names and keys are unique; built-in keys are reserved. Registration is disposed with the calling plugin fiber.',
@@ -5483,6 +5500,11 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     summary: 'Abstract subprocess service.',
     description: 'Abstract subprocess service. Subclass, implement spawn, and load the subclass as a plugin — it registers as `ctx.subprocess` (one implementation per context; loading a second throws, which is cordis\' standard duplicate-service behavior).\n\nImplementations must honor these semantics:\n\n- Executable paths belong to one execution world shared with the mounted filesystem provider.\n- spawn returns a live handle synchronously. Target identity remains provider-private; `done` resolves with the spawned command\'s exit facts and may reject for spawn or provider failures.\n- Collect-mode readers are offset-based and non-consuming, so independent readers never consume one another\'s output; lossy reads report truncation and the spill file holding the complete stream when one exists. Piped streams are handed to the caller raw and never buffered here.\n- SubprocessHandle.terminate (and the spec\'s abort signal) starts the provider\'s documented procedure against its managed range. SubprocessHandle.waitForExit observes that same range so a consumer-owned teardown ladder can hold each tier on real quiescence; each provider documents its signalling and observability limits.\n- Disposal of the service terminates all still-running managed processes and awaits their exit.\n- spawnTerminal owns terminal allocation, text transport, foreground groups, signalling, and whole-session quiescence behind one awaited termination method; readiness and persistent-shell policy stay in the PTY consumer. Its output stream ends after queued terminal output when the top-level process exits.',
     methods: [
+      {
+        signature: 'readonly supportsLocalExecutionEnv?: boolean',
+        description: 'Only true when child processes share the Host\'s executable paths and accept local environment overrides and removals.',
+        parameters: [],
+      },
       {
         signature: 'abstract resolveExecutable( command: string, env?: Readonly<Record<string, string>>, signal?: AbortSignal, ): Promise<string>',
         description: 'Resolve one configured executable in this provider\'s execution world. Absolute paths are verified; bare names use the provider\'s scrubbed PATH plus explicit environment overrides. Relative paths containing separators are rejected: the resolution base is undefined, so providers fail loud instead of guessing.',
@@ -9101,8 +9123,20 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type ExecHostValue = undefined | null | boolean | number | bigint | string | object;',
   },
   {
+    name: 'ExecutionEnv',
+    declaration: 'export type ExecutionEnv = Readonly<Record<string, string | undefined>>;',
+  },
+  {
+    name: 'ExecutionEnvContributor',
+    declaration: 'export interface ExecutionEnvContributor {\n    readonly name: string;\n    resolve(agent: ToolExecution[\'agent\'], target: ExecutionEnvTarget): ExecutionEnv | undefined;\n}',
+  },
+  {
     name: 'ExecutionEnvironmentSnapshot',
     declaration: 'export interface ExecutionEnvironmentSnapshot {\n    readonly shellImpl?: ShellImplementation;\n    readonly shellVersion?: string;\n    readonly sandboxMode?: SandboxMode;\n    readonly sandboxRunner?: SandboxRunner;\n    readonly sandboxEnforcement?: SandboxEnforcement;\n}',
+  },
+  {
+    name: 'ExecutionEnvTarget',
+    declaration: 'export type ExecutionEnvTarget = \'local\' | \'remote\' | \'subagent\';',
   },
   {
     name: 'FeedbackCategory',
@@ -11690,7 +11724,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ResolvedSubagentStartRequest',
-    declaration: 'export interface ResolvedSubagentStartRequest extends SubagentStartRequest {\n    readonly cwd: string;\n}',
+    declaration: 'export interface ResolvedSubagentStartRequest extends SubagentStartRequest {\n    readonly cwd: string;\n    readonly executionEnv?: Readonly<Record<string, string | undefined>>;\n}',
   },
   {
     name: 'RestartReason',
@@ -12794,11 +12828,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ShellExecRequest',
-    declaration: 'export interface ShellExecRequest {\n    command: string;\n    workdir?: string | undefined;\n    timeoutMs?: number | undefined;\n    onExpiry?: ShellExpiryPolicy | undefined;\n    stdoutMaxBytes?: number | undefined;\n    signal?: AbortSignal | undefined;\n    stdin?: string | undefined;\n    env?: Record<string, string> | undefined;\n    dshEnv?: DshEnvironment | undefined;\n    sandboxPolicy?: SandboxExecutionPolicy | undefined;\n}',
+    declaration: 'export interface ShellExecRequest {\n    command: string;\n    workdir?: string | undefined;\n    timeoutMs?: number | undefined;\n    onExpiry?: ShellExpiryPolicy | undefined;\n    stdoutMaxBytes?: number | undefined;\n    signal?: AbortSignal | undefined;\n    stdin?: string | undefined;\n    env?: Record<string, string> | undefined;\n    executionEnv?: Readonly<Record<string, string | undefined>> | undefined;\n    dshEnv?: DshEnvironment | undefined;\n    sandboxPolicy?: SandboxExecutionPolicy | undefined;\n}',
   },
   {
     name: 'ShellExecSpec',
-    declaration: 'export interface ShellExecSpec {\n    command: string;\n    workdir: string;\n    timeoutMs: number;\n    onExpiry: ShellExpiryPolicy;\n    stdoutMaxBytes: number;\n    signal?: AbortSignal | undefined;\n    stdin?: string | undefined;\n    env?: Record<string, string> | undefined;\n    dshEnv?: DshEnvironment | undefined;\n    sandboxPolicy: SandboxExecutionPolicy | undefined;\n}',
+    declaration: 'export interface ShellExecSpec {\n    command: string;\n    workdir: string;\n    timeoutMs: number;\n    onExpiry: ShellExpiryPolicy;\n    stdoutMaxBytes: number;\n    signal?: AbortSignal | undefined;\n    stdin?: string | undefined;\n    env?: Record<string, string> | undefined;\n    executionEnv?: ShellExecRequest[\'executionEnv\'];\n    dshEnv?: DshEnvironment | undefined;\n    sandboxPolicy: SandboxExecutionPolicy | undefined;\n}',
   },
   {
     name: 'ShellExecution',
@@ -13082,7 +13116,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SubagentCapabilities',
-    declaration: 'export interface SubagentCapabilities {\n    readonly agentOptions: boolean;\n    readonly agentPreset: boolean;\n    readonly outputSchema: boolean;\n    readonly depthLimit: boolean;\n    readonly cwd?: true;\n    readonly role?: true;\n}',
+    declaration: 'export interface SubagentCapabilities {\n    readonly agentOptions: boolean;\n    readonly agentPreset: boolean;\n    readonly outputSchema: boolean;\n    readonly depthLimit: boolean;\n    readonly cwd?: true;\n    readonly role?: true;\n    readonly executionEnv?: true;\n}',
   },
   {
     name: 'SubagentCapacity',

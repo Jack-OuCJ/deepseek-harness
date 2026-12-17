@@ -1,13 +1,14 @@
 import { mountWorkingDirectoryFixture } from '../../subagent/tests/working-directory-fixture.ts'
 import { startExternalActivation } from '../../subagent/tests/external-activation-helpers.ts'
+import { externalEnvironment } from '../../../../scripts/test-support/external-environment.ts'
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { PassThrough, type Readable } from 'node:stream'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
@@ -218,6 +219,37 @@ describe('acpContentText / toAcpPrompt', () => {
 })
 
 describe('child env layering (through the subprocess seam)', () => {
+  it('does not send a local execution environment to a non-local process owner', async () => {
+    const { ctx, env, start } = await externalEnvironment()
+    await ctx.plugin(LocalSubprocessRuntime)
+    Object.defineProperty(ctx.subprocess, 'supportsLocalExecutionEnv', { value: false })
+    const spawn = vi.spyOn(ctx.subprocess, 'spawn').mockImplementation(() => { throw new Error('unexpected spawn') })
+    await ctx.plugin(acp, { providerName: 'acp', command: 'fixture', args: [], permission: 'reject', env })
+    await expect(start('acp')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' })
+    expect(spawn).not.toHaveBeenCalled()
+  })
+
+  it('isolates the execution environment of two parents using the same ACP provider', async () => {
+    const { ctx, root, env, start, probe, check, createParent } = await externalEnvironment()
+    await ctx.plugin(LocalSubprocessRuntime)
+    const hold = join(root, 'hold')
+    writeFileSync(hold, '', { flag: 'wx' })
+    await ctx.plugin(acp, {
+      providerName: 'acp', command: process.execPath,
+      args: ['--import', pathToFileURL(probe).href, mockServer], permission: 'reject',
+      env: { ...env, MOCK_PROMPT_HOLD: hold },
+    })
+    const ordinary = await createParent('ordinary-parent')
+    const runs = await Promise.all([start('acp'), start('acp', ordinary)])
+    try {
+      await check()
+      await check('ordinary')
+    } finally {
+      unlinkSync(hold)
+    }
+    for (const run of runs) await expect(run.result).resolves.toMatchObject({ stopReason: 'completed' })
+  })
+
   it('drops credential-shaped ambient vars but keeps the explicit extras', async () => {
     process.env.ACP_TEST_AMBIENT_SECRET_TOKEN = 'leak-me'
     try {
@@ -1557,10 +1589,11 @@ describe('dsh-subagent-acp', () => {
     }
   })
 
-  it('advertises no start-time capabilities (out-of-process child)', async () => {
+  it('advertises only local execution environment support', async () => {
     const ctx = await setup()
     const provider = ctx.subagents.getProvider('acp')!
     expect(provider.capabilities).toEqual({
+      executionEnv: true,
       agentOptions: false,
       agentPreset: false,
       outputSchema: false,

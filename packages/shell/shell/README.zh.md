@@ -49,7 +49,9 @@ seam 只有两种到期策略，没有任何移交协议。`'kill'` 在 deadline
 
 ### 请求与已解析 spec
 
-每次执行都从带可选字段的 `ShellExecRequest` 开始；执行器的 `resolve()` 在任何东西运行之前，把它变成默认值与上限都已显式填好的 `ShellExecSpec`。这一请求/spec 拆分正是仓库在包边界显式解析的模板：调用方绝不依赖 `execute` 内部隐藏的默认值。`resolve()` 从执行器配置与请求填充工作目录、超时与到期策略（默认 `'kill'`）、对每次调用的覆盖值设上限，并按原样携带可选输入——`stdin`、普通 `env` 与受信任的 `DSH_*` 快照。
+每次执行都从带可选字段的 `ShellExecRequest` 开始；执行器的 `resolve()` 在任何东西运行之前，把它变成默认值与上限都已显式填好的 `ShellExecSpec`。这一请求/spec 拆分正是仓库在包边界显式解析的模板：调用方绝不依赖 `execute` 内部隐藏的默认值。`resolve()` 从执行器配置与请求填充工作目录、超时与到期策略（默认 `'kill'`）、对每次调用的覆盖值设上限，并按原样传递 `stdin` 和各层可选的环境变量。
+
+代 agent 执行命令时，每次启动前解析一次[执行策略](../shell-env/README.zh.md)。只有 `ctx.shell.supportsLocalExecutionEnv` 为真且命令在本机运行时才传 `local`，否则传 `remote`，使需要本地策略的命令无法启动。本地执行器先应用调用方的 `env`，再应用策略返回的 `executionEnv`，最后应用受管的 `dshEnv`。值为 `undefined` 表示移除变量，空字符串表示设为空值。没有命中策略时省略 `executionEnv`。
 
 ### 选择并组合一个执行器
 

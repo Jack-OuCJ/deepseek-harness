@@ -4,6 +4,7 @@ import { HarnessError } from '@deepseek-ai/dsh-error'
 
 /**
  * Every {@link SubprocessError} code:
+ * - `SUBPROCESS_ENV_UNSUPPORTED` — the selected provider cannot apply a required local environment.
  * - `SUBPROCESS_INVALID_ARGV` — the request names no program; the caller fixes its argv.
  * - `SUBPROCESS_EXECUTABLE_NOT_FOUND` — executable lookup found no executable file.
  * - `SUBPROCESS_SPAWN_NOT_FOUND` — the platform reported `ENOENT` for the program or the working directory.
@@ -13,6 +14,7 @@ import { HarnessError } from '@deepseek-ai/dsh-error'
  * - `SUBPROCESS_PTY_UNAVAILABLE` — the host cannot load its terminal implementation.
  */
 export const SUBPROCESS_ERROR_CODES = [
+  'SUBPROCESS_ENV_UNSUPPORTED',
   'SUBPROCESS_INVALID_ARGV',
   'SUBPROCESS_EXECUTABLE_NOT_FOUND',
   'SUBPROCESS_SPAWN_NOT_FOUND',

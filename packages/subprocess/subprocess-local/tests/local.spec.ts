@@ -70,6 +70,7 @@ describe('LocalSubprocessRuntime', () => {
       syncBuiltinESMExports()
       const ctx = new Context()
       fiber = await ctx.plugin(LocalSubprocessRuntime)
+      expect(ctx.subprocess.supportsLocalExecutionEnv).toBe(true)
       const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
       restorePlatform = () => { platform.mockRestore() }
       vi.stubEnv('SHELL', '/environment/shell')

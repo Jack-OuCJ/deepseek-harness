@@ -13,7 +13,8 @@ import { Context } from '@deepseek-ai/cordis'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { externalEnvironment } from '../../../../scripts/test-support/external-environment.ts'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
@@ -280,13 +281,14 @@ describe('dsh-subagent-dsh-sdk provider', () => {
       const records = readFileSync(recordFile, 'utf8').trim().split('\n')
         .map(line => JSON.parse(line) as Record<string, unknown>)
         .sort((left, right) => String(left.provider).localeCompare(String(right.provider)))
+      const sessionId: unknown = expect.stringMatching(/^session-[a-f0-9]{32}$/)
       expect(records).toEqual([
         {
           cwd: process.cwd(),
           provider: 'provider-a',
           model: 'model-a',
           reasoningEffort: 'high',
-          initialSessionSpeed: { sessionId: expect.stringMatching(/^session-[a-f0-9]{32}$/), speed: 'fast' },
+          initialSessionSpeed: { sessionId, speed: 'fast' },
           maxTokens: 111,
         },
         {
@@ -294,7 +296,7 @@ describe('dsh-subagent-dsh-sdk provider', () => {
           provider: 'provider-b',
           model: 'model-b',
           reasoningEffort: 'max',
-          initialSessionSpeed: { sessionId: expect.stringMatching(/^session-[a-f0-9]{32}$/), speed: 'ultrafast' },
+          initialSessionSpeed: { sessionId, speed: 'ultrafast' },
           maxTokens: 222,
         },
       ])
@@ -302,6 +304,21 @@ describe('dsh-subagent-dsh-sdk provider', () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true })
     }
+  })
+
+  it('passes a complete execution environment to the SDK without deleted names', async () => {
+    const { ctx, root, env, start, probe, check } = await externalEnvironment()
+    const launch = vi.fn(defaultCreateHarness)
+    runInternals.createHarness = launch
+    await ctx.plugin(sdk, {
+      providerName: 'dsh-sdk', profile: 'sdk', dshHome: root, patches: [], dshBin: fakeRuntime,
+      provider: 'fake-provider', model: 'fake-model',
+      env: { ...env, NODE_OPTIONS: `--import=${pathToFileURL(probe).href}` },
+    })
+    const run = await start('dsh-sdk')
+    await expect(run.result).resolves.toMatchObject({ stopReason: 'completed' })
+    await check()
+    expect(launch.mock.calls[0]?.[0].env).not.toHaveProperty('FIXTURE_REMOVED')
   })
 
   it('scrubs ambient credentials but forwards explicit config env', async () => {
@@ -869,6 +886,7 @@ describe('dsh-subagent-dsh-sdk provider', () => {
     expect(ctx.subagents.getProvider('sdk-hmr')?.inheritsParentContext).toBe(false)
     expect(ctx.subagents.getProvider('sdk-hmr')?.capabilities).toEqual({
       agentOptions: true,
+      executionEnv: true,
       agentPreset: false,
       outputSchema: false,
       depthLimit: false,

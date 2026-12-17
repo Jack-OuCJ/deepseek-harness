@@ -117,7 +117,7 @@ This section explains the design decisions behind the tool and points at the cod
 ### Design philosophy
 
 - **Model-facing consumer of the shell seam.** The tool is the Consumer role of the bash capability: it registers the `bash` schema, renders results, and resolves per-call policy, while the executor seam owns process mechanics.
-- **Request from named args only.** The tool never exposes `stdin`, `env`, or `stdoutMaxBytes`; it builds each request from command/workdir/timeout/signal fields plus the registry-collected `dshEnv`, so model-supplied keys cannot replace managed values.
+- **Host-controlled environment.** The tool ignores model-supplied `stdin`, environment maps, and `stdoutMaxBytes`. It resolves `executionEnv` and managed `dshEnv` for the calling agent once per local launch, including jobs that outlive the foreground wait. If a local policy applies, the tool refuses remote or unsupported targets before dispatch.
 - **Non-zero exits are reported, not errored.** Only infrastructure failures (spawn errors, aborts) surface as tool errors; the model interprets exit codes and markers.
 - **Every local command belongs to the job runtime when one is composed.** A call registers its process handle with `ctx.jobs` as it starts, whether the model asked for the background or the tool waits on it; ids, ownership, completion notices, and disposal are the runtime's, and this tool only maps bash exit and sandbox facts into job output. A remote call joins the runtime only with `run_in_background`. Without a registry the tool is foreground-only, and it swaps between the two registrations as the registry comes and goes.
 

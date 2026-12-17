@@ -11,7 +11,7 @@ import z from '@deepseek-ai/schemastery'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import {
   assertPositiveFinite,
-  NO_START_CAPABILITIES,
+  subprocessCapabilities,
   assertUsableCwd,
   type ResolvedSubagentStartRequest,
   type SubagentCapabilities,
@@ -71,7 +71,9 @@ type ResolvedConfig = Omit<Required<Config>, 'model'> & Pick<Config, 'model'>
 /* jscpd:ignore-start -- Cordis registration and shared-seam plumbing mirror
  * the Codex sibling; each product's lifecycle remains package-private. */
 class ClaudeCodeProvider implements SubagentProvider {
-  readonly capabilities: SubagentCapabilities = NO_START_CAPABILITIES
+  get capabilities(): SubagentCapabilities {
+    return subprocessCapabilities(this.ctx.subprocess.supportsLocalExecutionEnv)
+  }
   readonly inheritsParentContext = false
 
   constructor(
@@ -97,13 +99,16 @@ class ClaudeCodeProvider implements SubagentProvider {
       )
       throw failure
     }
+    // The SDK callback must use the same local process owner even if a service reloads.
+    const subprocess = this.ctx.subprocess
     const spec: ClaudeCodeRunSpec = {
       cwd,
       ...this.config.model === undefined ? {} : { model: this.config.model },
       permissionMode: this.config.permissionMode,
       env: this.config.env,
+      executionEnv: request.executionEnv,
       disposeGraceMs: this.config.disposeGraceMs,
-      spawn: spawnSpec => this.ctx.subprocess.spawn(spawnSpec),
+      spawn: spawnSpec => subprocess.spawn(spawnSpec),
       onError: (error, stopReason) => {
         this.ctx.logger.warn(
           `subagent-claude-code "${this.name}": child run failed (${stopReason}): %o`,

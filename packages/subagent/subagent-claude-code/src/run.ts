@@ -19,6 +19,7 @@ import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import {
+  completeSubagentEnvironment,
   settleRunResult,
   subprocessRunHandle,
   type SubagentResult,
@@ -156,6 +157,8 @@ export interface ClaudeCodeRunSpec {
   readonly permissionMode: ClaudeCodePermissionMode
   /** Explicit deployment/test environment layered after shared scrubbing. */
   readonly env: Record<string, string>
+  /** Optional Host policy applied to both the SDK input and the CLI process. */
+  readonly executionEnv?: Readonly<NodeJS.ProcessEnv> | undefined
   /** Subprocess termination grace passed to the shared managed-range owner. */
   readonly disposeGraceMs: number
   /** Shared subprocess service spawn operation. */
@@ -326,7 +329,7 @@ export function claudeQueryOptions(
     abortController: controller,
     cwd: spec.cwd,
     ...spec.model === undefined ? {} : { model: spec.model },
-    env: { ...scrubbedParentEnv(), ...spec.env },
+    env: completeSubagentEnvironment({ ...scrubbedParentEnv(), ...spec.env }, spec.executionEnv),
     persistSession: false,
     disallowedTools: spec.permissionMode === 'plan'
       ? ['AskUserQuestion', 'ExitPlanMode']
@@ -368,7 +371,7 @@ export function claudeQueryOptions(
     },
     supportedDialogKinds: SUPPORTED_UNATTENDED_DIALOG_KINDS,
     spawnClaudeCodeProcess: (options: SpawnOptions) => {
-      const child = spec.spawn(claudeSpawnSpec(options, spec.disposeGraceMs))
+      const child = spec.spawn(claudeSpawnSpec(options, spec.disposeGraceMs, spec.executionEnv))
       const process = new ManagedClaudeCodeProcess(child)
       capture(child, process)
       return process

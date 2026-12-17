@@ -1,4 +1,5 @@
 import { mountWorkingDirectoryFixture } from '../../subagent/tests/working-directory-fixture.ts'
+import { externalEnvironment } from '../../../../scripts/test-support/external-environment.ts'
 import { randomUUID } from 'node:crypto'
 import { startExternalActivation, externalTestParent } from '../../subagent/tests/external-activation-helpers.ts'
 import { readFileSync } from 'node:fs'
@@ -457,6 +458,17 @@ describe('task admission and package contracts', () => {
     await expect(ctx.plugin(codex, { disposeGraceMs: MAX_TIMER_DELAY_MS + 1 }))
       .rejects.toThrow(`disposeGraceMs must be no greater than ${MAX_TIMER_DELAY_MS}`)
     await ctx.fiber.dispose()
+  })
+
+  it('applies the execution environment to the Codex process before initialization', async () => {
+    const { ctx, env, start, probe, check } = await externalEnvironment()
+    await ctx.plugin(LocalSubprocessRuntime)
+    const spawn = ctx.subprocess.spawn.bind(ctx.subprocess)
+    vi.spyOn(ctx.subprocess, 'spawn').mockImplementation(spec => spawn({ ...spec, argv: [process.execPath, probe] }))
+    await ctx.plugin(codex, { env })
+    // The probe exits rather than answering the app-server handshake.
+    await expect(start('codex')).rejects.toThrow('stage: initialize')
+    await check()
   })
 
   it('keeps named instances, runs, and HMR ownership isolated', async () => {

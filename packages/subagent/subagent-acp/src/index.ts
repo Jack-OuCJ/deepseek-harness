@@ -1,7 +1,7 @@
 /**
  * Out-of-process ACP subagent backend. Each child has its own process, session, model, and
- * tools, so it shares no Cordis context and advertises no parent-enforced start capabilities;
- * the subagent service supplies the captured child working directory. This plugin uses
+ * tools, so it shares no Cordis context. The subagent service supplies the captured
+ * working directory and any local execution policy. This plugin uses
  * named exports only; a default would hide its
  * loader metadata (see `docs/postmortem/0001-acp-default-export-drops-inject.md`).
  * @module @deepseek-ai/dsh-subagent-acp
@@ -14,7 +14,7 @@ import type {
   SubagentCapabilities,
   SubagentProvider,
 } from '@deepseek-ai/dsh-subagent'
-import { assertUsableCwd } from '@deepseek-ai/dsh-subagent'
+import { assertUsableCwd, subagentEnvironment, subprocessCapabilities } from '@deepseek-ai/dsh-subagent'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { acpConfigurationFailure, type AcpRunSpec, DEFAULT_DISPOSE_EOF_GRACE_MS, DEFAULT_DISPOSE_GRACE_MS, type PermissionPolicy, startAcpRun } from './run.ts'
 
@@ -73,16 +73,11 @@ function assertPositiveFinite(name: string, value: number): void {
 type ResolvedConfig = Required<Config>
 
 /**
- * The ACP provider. Advertises NO start-time capabilities: an out-of-process
- * child cannot honor `agentOptions`/`agentPreset`/`outputSchema`/`maxDepth`.
- * The service rejects a request needing any before execution starts.
+ * ACP owns its own session options. Only a local subprocess can apply Host execution policy.
  */
 class AcpProvider implements SubagentProvider {
-  readonly capabilities: SubagentCapabilities = {
-    agentOptions: false,
-    agentPreset: false,
-    outputSchema: false,
-    depthLimit: false,
+  get capabilities(): SubagentCapabilities {
+    return subprocessCapabilities(this.ctx.subprocess.supportsLocalExecutionEnv)
   }
   // Context contract: an out-of-process ACP child starts fresh — no parent conversation crosses the process boundary.
   readonly inheritsParentContext = false
@@ -106,7 +101,7 @@ class AcpProvider implements SubagentProvider {
       args: this.config.args,
       cwd,
       permission: this.config.permission,
-      env: this.config.env,
+      env: subagentEnvironment(this.config.env, request.executionEnv),
       disposeEofGraceMs: this.config.disposeEofGraceMs,
       disposeGraceMs: this.config.disposeGraceMs,
       spawn: spec => this.ctx.subprocess.spawn(spec),

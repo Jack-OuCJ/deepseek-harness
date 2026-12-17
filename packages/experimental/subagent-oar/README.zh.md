@@ -92,6 +92,8 @@ kind: "package-reference"
 
 固定版本的 OAR 默认注册表包含 `antigravity`、`claude`、`codex`、`grok`、`kimi`、`opencode` 和 `pi`。提供方配置接受每个已注册的运行时 id。组合示例之外的运行时需要显式添加提供方和工具映射。内置 Pi SDK 通过 OAR 在 Host 进程中运行。
 
+对于原生安装探测和会话进程，父 Agent 的本机执行策略优先于 `env`。OAR 根据 Host 上的安装情况选择原生运行时可执行文件，不使用子进程的 `PATH` 选取。内置 Pi 仅对自带的 Bash 工具应用此策略，不覆盖 Host 进程、扩展或自行启动进程的附加工具。
+
 -----
 
 <a id="understand-the-implementation"></a>

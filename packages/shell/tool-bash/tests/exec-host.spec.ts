@@ -272,6 +272,18 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
+it.each([false, true])('rejects a local policy before connecting to an exec host (background: %s)', async (background) => {
+  ctx = await setup('through a daemon', { jobs: true })
+  const resolve = vi.fn(() => ({ PATH: '/private/fixture-bin' }))
+  ctx.shellEnv.registerExecutionEnv({ name: 'fixture', resolve })
+  const result = await callOnExecHost(ctx, { command: 'true', run_in_background: background }, dir)
+  expect(result.error).toMatchObject({ info: { name: 'ShellEnvError', code: 'SHELL_ENV_POLICY_UNAVAILABLE' } })
+  expect(text(result)).not.toContain('/private/fixture-bin')
+  expect(resolve).toHaveBeenCalledWith(undefined, 'remote')
+  expect(links).toHaveLength(0)
+  expect(ctx.jobs.list()).toHaveLength(0)
+})
+
 describe.each(['in process', 'through a daemon'] as const)('exec-host bash %s', (registry) => {
   it('runs with bash in the target directory and reports output and exit status', async () => {
     ctx = await setup(registry)

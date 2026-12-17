@@ -49,10 +49,8 @@ function normalizeSubagentDiagnostic(result: SubagentResult): SubagentResult {
 }
 
 /**
- * The capability advertisement of an out-of-process backend: NONE. A child in
- * another process cannot honor parent-enforced start features
- * (`agentOptions`/`agentPreset`/`outputSchema`/`maxDepth`), so the service rejects a
- * request needing any of them before `start` runs — never accepted-then-ignored.
+ * Base for external providers that support no optional start features.
+ * Providers opt into additional capabilities only when their transport can enforce them.
  */
 export const NO_START_CAPABILITIES: SubagentCapabilities = Object.freeze({
   agentOptions: false,
@@ -60,6 +58,48 @@ export const NO_START_CAPABILITIES: SubagentCapabilities = Object.freeze({
   outputSchema: false,
   depthLimit: false,
 })
+
+/**
+ * Advertise local environment support only for an explicitly local process owner.
+ * @param supported - the current subprocess provider's local environment capability.
+ * @returns the supported start options for an external CLI.
+ */
+export function subprocessCapabilities(supported: boolean | undefined): SubagentCapabilities {
+  if (supported !== true) return NO_START_CAPABILITIES
+  return { ...NO_START_CAPABILITIES, executionEnv: true }
+}
+
+/**
+ * Apply the Host policy last, removing Windows aliases that could revive an overridden name.
+ * @param base - configured child process entries, including explicit removals.
+ * @param policy - trusted local changes, or undefined to leave the provider's environment alone.
+ * @returns a subprocess overlay that keeps undefined tombstones until the process owner consumes them.
+ */
+export function subagentEnvironment<T extends string | null | undefined>(
+  base: Readonly<Record<string, T>>,
+  policy: Readonly<NodeJS.ProcessEnv> | undefined,
+): Record<string, T | string | undefined> {
+  if (policy === undefined) return base
+  const name = (key: string) => process.platform === 'win32' ? key.toUpperCase() : key
+  const keys = new Set(Object.keys(policy).map(name))
+  const retained = Object.entries(base).filter(([key]) => !keys.has(name(key)))
+  return { ...Object.fromEntries(retained), ...policy }
+}
+
+/**
+ * Materialize an SDK's complete child environment rather than an overlay.
+ * @param base - credential-scrubbed environment with provider configuration applied.
+ * @param policy - local changes and deletions, or undefined for the original SDK environment.
+ * @returns the child environment without deleted keys.
+ */
+export function completeSubagentEnvironment(
+  base: Record<string, string>,
+  policy: Readonly<NodeJS.ProcessEnv> | undefined,
+): Record<string, string> {
+  if (policy === undefined) return base
+  const entries = Object.entries(subagentEnvironment(base, policy))
+  return Object.fromEntries(entries.filter((entry): entry is [string, string] => entry[1] !== undefined))
+}
 
 /**
  * Assert a configured timing bound is a positive finite number (it bounds a

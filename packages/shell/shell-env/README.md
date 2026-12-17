@@ -52,6 +52,13 @@ export function apply(ctx: Context): void {
 
 Contributors must declare every key they return; returning an undeclared or non-string value fails the call with `ShellEnvError` (`SHELL_ENV_CONTRIBUTION_INVALID`). Registration is disposed with the registering plugin, so hot-reloading a plugin removes its facts.
 
+<a id="scoping-ordinary-variables-to-a-session"></a>
+### Scoping ordinary variables to a Session
+
+Trusted Host plugins use `registerExecutionEnv` to resolve overrides for the initiating Agent and execution target. Return `undefined` to leave a launch unchanged, an empty string to set a variable to empty, or an `undefined` entry to remove it. Consumers apply the snapshot after ordinary options and before managed `DSH_*` facts. Conflicting names, reserved keys, credential-shaped assignments and attempts to forward local settings to a remote target stop the launch.
+
+Call `requireExecutionEnv` with the policy name and Session ID before managed work starts. The requirement applies to subagents and survives plugin disposal for the registry lifetime. If the policy is missing, fails or supplies no entries, execution fails with `SHELL_ENV_POLICY_UNAVAILABLE`. The registry follows subagent parents through live Agents or persisted headers, including while a policy is unloaded. If it cannot verify the chain, retry Session recovery after restoring access to the parent records. Restoring plugins must reestablish requirements when a new registry starts.
+
 ### Choosing the Harness home
 
 The single config field picks the home directory exposed as `DSH_HOME`; the default resolution order is the `dshHome` config, then ambient `$DSH_HOME`, then `~/.dsh`.

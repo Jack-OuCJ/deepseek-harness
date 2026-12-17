@@ -52,6 +52,13 @@ export function apply(ctx: Context): void {
 
 contributor 必须声明它返回的每个键；返回未声明或非字符串的值会让该次调用以 `ShellEnvError`（`SHELL_ENV_CONTRIBUTION_INVALID`）失败。注册随注册插件的释放而释放，因此热重载插件会移除它的事实。
 
+<a id="scoping-ordinary-variables-to-a-session"></a>
+### 为会话指定普通环境变量
+
+受信任的宿主插件用 `registerExecutionEnv` 根据发起调用的 agent 和执行目标提供变量差异。返回 `undefined` 表示不干预本次启动；将某项设为字符串空值表示保留该项并清空值，设为 `undefined` 表示移除该项。调用方先应用普通参数，再应用这份快照，最后写入受管的 `DSH_*` 变量。名称冲突、使用保留键、给疑似凭据的变量赋值或向远端转发本地配置都会阻止启动。
+
+在受管工作开始前，调用 `requireExecutionEnv` 指定策略名和会话 ID。此要求也适用于 subagent，插件卸载后仍生效，直至注册表销毁。若策略缺失、解析失败或未提供任何变量，执行会以 `SHELL_ENV_POLICY_UNAVAILABLE` 失败。即使策略已卸载，注册表仍会通过活动 agent 或持久化的会话头追溯 subagent 的父链。若无法确认归属，请恢复对父会话记录的访问，再重试会话恢复。注册表重新创建时，恢复会话的插件必须重新声明这些要求。
+
 ### 选择 Harness 主目录
 
 唯一配置字段决定暴露为 `DSH_HOME` 的主目录；默认解析顺序为 `dshHome` 配置、环境变量 `$DSH_HOME`，然后是 `~/.dsh`。
