@@ -10,6 +10,7 @@
 
 ## 目录
 
+- [macOS 侧栏呈现](#sidebar-presentation)
 - [故障报告验证](#verification-diagnostics)
 - [更新弹窗主题](#verification-theme)
 - [原生浮层可见性](#verification-overlay)
@@ -17,6 +18,24 @@
 - [真实安装升级专项手测](#verification-installed)
 - [验证证据](#verification-evidence)
 - [待验证事项](#verification-open)
+
+<a id="sidebar-presentation"></a>
+
+## macOS 侧栏呈现
+
+在仓库根目录使用 Node 24，先安装依赖，取得当前版本的 `build:artifacts` 产物和 Desktop 主运行时（可用 `DSH_DESKTOP_PRIMARY_RUNTIME_DIR` 指向匹配的现有运行时）。先暂存新增文件。保持测试窗口可见，测试期间不要修改工作树或构建产物，也不要运行其他重型任务。[运行器](performance/run.perf.ts) 启动独立的未打包 Electron 和 Host，不使用日常配置。它在新工作区生成 100 轮合成会话，不发送提示词。重新读取日志和索引、打开末轮回复和读取卡片并检查滚动后，才输出 `ready`。`readyMs` 从创建临时配置目录开始计时，不含构建和首次指纹计算。
+
+```sh
+perf() { node --experimental-transform-types apps/desktop/tests/performance/run.perf.ts "$@"; }
+perf quick
+perf quick empty-right 1
+```
+
+先跑 `quick`（双向各三次），对照同场景基线检查首帧延迟、横向裁切、滚动偏移和两张 PNG，再决定是否跑 `perf formal`（各十次）。两种模式都可选 `long`（默认）或 `empty`，可依次追加 `-right` 和 `-wide`，最后指定每个方向的次数。每次运行排除一组预热开合。轨迹将鼠标释放与 Chromium 呈现反馈关联，不把动画回调当作呈现。单帧没有帧间隔或帧率。滚轮另测。退出码 2 表示稳定后横向溢出超过一个 CSS 像素；阶段失败或缺失呈现不能算作样本。
+
+输出目录仅供本地使用。`perf compare "$before/report.json" "$after/report.json"` 从条件一致的两组样本重算统计，拒绝轮数、事件数、格式、压缩方式或夹具源码不同的组合。双态 GIF 展示真实静止画面，不代表切换耗时。`perf verify "$dir/manifest.json" "$scenario"` 核对当前版本、客户端产物、目标场景字符串（含环境）和附件摘要。仅在确认差异只有 `*.spec.ts` 或 `*.spec.tsx` 中的测试断言且条件等效后，才可加 `--assertions-only --equivalence "$reason"` 复用画面，检查仍需重跑。产品改动后重新构建和采集。
+
+运行器不发布附件。分享前逐件检查并取得授权。另行上传后用 `perf upload MANIFEST FILE URL` 登记，再从该永久 HTTPS 地址独立下载，用 `perf readback MANIFEST FILE URL DOWNLOAD` 核对。串行更新可信的本地清单。`publicationValid` 要求所有附件回读一致，不能证明审阅者有访问权。用完后删除证据目录。
 
 <a id="verification-diagnostics"></a>
 

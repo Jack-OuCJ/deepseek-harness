@@ -10,6 +10,7 @@ Installed qualification can opt into `DSH_DESKTOP_UPDATE_JOURNAL_DIR`, an absolu
 
 ## Table of Contents
 
+- [Sidebar presentation on macOS](#sidebar-presentation)
 - [Fault-report verification](#verification-diagnostics)
 - [Update dialog themes](#verification-theme)
 - [Native overlay visibility](#verification-overlay)
@@ -17,6 +18,24 @@ Installed qualification can opt into `DSH_DESKTOP_UPDATE_JOURNAL_DIR`, an absolu
 - [Manual installed-upgrade testing](#verification-installed)
 - [Evidence](#verification-evidence)
 - [Open verification](#verification-open)
+
+<a id="sidebar-presentation"></a>
+
+## Sidebar presentation on macOS
+
+From the repository root, use Node 24, installed dependencies, current `build:artifacts` output and a prepared Desktop primary runtime (`DSH_DESKTOP_PRIMARY_RUNTIME_DIR` can point to an existing matching payload). Stage new files first. Keep the test window visible, the checkout and build unchanged, and other heavy jobs stopped. The [runner](performance/run.perf.ts) starts its own unpackaged Electron and Host, not your daily profile. It seeds 100 synthetic turns in a fresh workspace without sending prompts. `ready` follows a fresh log and index read, opening the last reply and read card, and a scroll check. `readyMs` starts at profile creation, excluding the build and initial fingerprint.
+
+```sh
+perf() { node --experimental-transform-types apps/desktop/tests/performance/run.perf.ts "$@"; }
+perf quick
+perf quick empty-right 1
+```
+
+Start with `quick` (three samples each way). Review first-frame latency, horizontal clipping, scroll drift and both PNGs against a matching baseline before choosing `perf formal` (ten each way). Both modes accept `long` (default) or `empty`, optionally followed by `-right` and then `-wide`, and a final repetition count per direction. Each run excludes one warm-up pair. The trace correlates mouse release with Chromium presentation feedback, not animation callbacks. A single presented frame has no interval or FPS. The wheel check runs separately. Exit 2 flags settled horizontal overflow above one CSS pixel; a failed stage or missing presentation is not a sample.
+
+Keep the printed directories private. `perf compare "$before/report.json" "$after/report.json"` recomputes summaries from matched runs and rejects changes to the turn or event count, format, compression or fixture source. The two-state GIF shows actual resting states, not transition timing. `perf verify "$dir/manifest.json" "$scenario"` checks the current revision, built client bytes, intended scenario string (including environment) and attachment digests. Only after confirming an assertions-only diff confined to `*.spec.ts` or `*.spec.tsx` and equivalent conditions may you add `--assertions-only --equivalence "$reason"` to reuse captures; rerun the checks. Rebuild after product changes and record again.
+
+The runner does not publish. Inspect each attachment and obtain authorization before sharing. After uploading separately, record `perf upload MANIFEST FILE URL`, then `perf readback MANIFEST FILE URL DOWNLOAD` with an independent download from that permanent HTTPS URL. Serialize updates to the trusted local manifest. `publicationValid` requires a matching readback for every attachment; it does not establish reviewer access. Delete the evidence directory when finished.
 
 <a id="verification-diagnostics"></a>
 

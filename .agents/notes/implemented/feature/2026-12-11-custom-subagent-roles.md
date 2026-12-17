@@ -16,7 +16,7 @@ The child descriptor stores the instructions and permission mode resolved at dis
 
 ## Alternatives considered
 
-**Restore arbitrary `persona` and `toolFilter` overrides.** This would let callers replace preset behavior on each request and reintroduce the competing composition path removed by the [preset-owned composition decision](../simplification/2026-10-09-preset-owned-subagent-composition.md). A role adds instructions and selects one of two fixed permission modes instead.
+**Restore arbitrary `persona` and `toolFilter` overrides.** This would let callers replace preset behavior on each request and reintroduce the competing composition path removed by the [preset-owned composition decision](../../archived/simplification/2026-10-09-preset-owned-subagent-composition.md). A role adds instructions and selects one of two fixed permission modes instead.
 
 **Ask the child to stay read-only in its prompt.** This would leave execution permissions unchanged. Tool admission rejects disallowed operations regardless of the model's response to the instructions.
 
