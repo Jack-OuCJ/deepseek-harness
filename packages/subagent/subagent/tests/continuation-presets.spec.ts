@@ -282,9 +282,10 @@ describe('local child roles', () => {
     const externalStart = vi.fn(() => Promise.reject(new Error('An external provider cannot apply a local role')))
     ctx.subagents.registerProvider({ name: 'external-role', capabilities, inheritsParentContext: false, start: externalStart })
     ctx.subagents.registerProvider({ name: 'inherited-role', capabilities, inheritsParentContext: true, continuable: true })
+    const message: unknown = expect.stringContaining('fresh local child')
     for (const provider of ['fork', 'external-role', 'inherited-role']) {
       await expect(ctx.subagents.startActivation({ ...startSpec(parent, undefined, provider), role }))
-        .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('fresh local child') })
+        .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message })
     }
     expect(externalStart).not.toHaveBeenCalled()
     expect(ctx.agents.list()).toEqual([parent])
@@ -321,7 +322,8 @@ describe('local child roles', () => {
     const ordinary = await ctx.tools.execute(input)
     expect(ordinary.results[0]?.result.isError).toBe(true)
     const alternate = await executeToolBatch(input, new ToolExecutionPipeline(ctx, { get: () => unmarkedRead }))
-    expect(alternate.results[0]?.result.content).toMatchObject([{ text: expect.stringContaining('read-only subagent') }])
+    const text: unknown = expect.stringContaining('read-only subagent')
+    expect(alternate.results[0]?.result.content).toMatchObject([{ text }])
     expect(execute).not.toHaveBeenCalled()
 
     unregisterReplacement()
@@ -374,9 +376,8 @@ describe('local child roles', () => {
       return { ...assembled, sections: assembled.sections.filter(section => section.name !== 'subagent:role') }
     })
 
-    await expect(continueChild(ctx, started.childId)).rejects.toMatchObject({
-      code: 'ROLE_PROMPT_UNAVAILABLE', message: expect.stringContaining('removed the subagent role instructions'),
-    })
+    const message: unknown = expect.stringContaining('removed the subagent role instructions')
+    await expect(continueChild(ctx, started.childId)).rejects.toMatchObject({ code: 'ROLE_PROMPT_UNAVAILABLE', message })
     stopRemoving()
     expect(published).toEqual([])
     expect(ctx.agents.get(started.childId)).toBeUndefined()

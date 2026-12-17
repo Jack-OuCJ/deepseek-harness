@@ -598,7 +598,7 @@ describe('custom role drafts', () => {
 
   it('saves allowlist and role changes in one fenced mutation, then only rewrites roles for a role-only edit', async () => {
     const { host, face, state, actions } = ready()
-    await vi.waitFor(() => expect(state().roleModels).toHaveLength(2))
+    await vi.waitFor(() => { expect(state().roleModels).toHaveLength(2) })
     const key = actions.add()!
     actions.edit(key, { id: role.id, description: role.description, instructions: role.instructions, permission: 'read-only' })
     actions.toggle(key)
@@ -614,7 +614,7 @@ describe('custom role drafts', () => {
     actions.selectModel(key, 'alpha\0fast')
     const saved = { ...role, enabled: false, permission: 'read-only', model: { ...fast, reasoningEffort: 'low' } }
     face.save()
-    await vi.waitFor(() => expect(state().dirty).toBe(false))
+    await vi.waitFor(() => { expect(state().dirty).toBe(false) })
     expect(host.mutate).toHaveBeenCalledExactlyOnceWith([
       { op: 'set', path: ['enabled'], value: true },
       { op: 'set', path: ['allowedModels'], value: [fast] },
@@ -628,7 +628,7 @@ describe('custom role drafts', () => {
     actions.selectEffort(key, 'low')
     actions.edit(key, { id: 'reviewer' })
     face.save()
-    await vi.waitFor(() => expect(state().dirty).toBe(false))
+    await vi.waitFor(() => { expect(state().dirty).toBe(false) })
     expect(host.mutate).toHaveBeenLastCalledWith([{ op: 'set', path: ['roles'], value: [
       { ...role, id: 'reviewer', enabled: false, permission: 'read-only' },
     ] }], 3)
@@ -636,7 +636,7 @@ describe('custom role drafts', () => {
 
     actions.remove(key)
     face.save()
-    await vi.waitFor(() => expect(state().dirty).toBe(false))
+    await vi.waitFor(() => { expect(state().dirty).toBe(false) })
     expect(host.mutate).toHaveBeenLastCalledWith([{ op: 'set', path: ['roles'], value: [] }], 3)
   })
 
@@ -653,25 +653,25 @@ describe('custom role drafts', () => {
     const { controller, face, state, host } = ready({ roles }, ctxWith({ models: { catalog: modelCatalog } }))
     const status = () => state().roles.map(row => row.bindingStatus)
     expect(status()).toEqual(['unverified', 'unverified'])
-    await vi.waitFor(() => expect(status()).toEqual(['unavailable', undefined]))
+    await vi.waitFor(() => { expect(status()).toEqual(['unavailable', undefined]) })
     face.toggleEnabled()
     expect(status()).toEqual(['unavailable', 'unavailable'])
     face.toggleEnabled()
     controller.refreshCatalog()
     expect(status()).toEqual(['unverified', 'unverified'])
     later.resolve({ ok: false, error: new RemoteError('gateway/internal', 'offline', {}) } as never)
-    await vi.waitFor(() => expect(state().catalogStatus).toBe('error'))
+    await vi.waitFor(() => { expect(state().catalogStatus).toBe('error') })
     expect(status()).toEqual(['unverified', 'unverified'])
     face.retryCatalog()
-    await vi.waitFor(() => expect(status()).toEqual(['unverified', undefined]))
+    await vi.waitFor(() => { expect(status()).toEqual(['unverified', undefined]) })
     controller.refreshCatalog()
-    await vi.waitFor(() => expect(status()).toEqual(['unavailable', 'unavailable']))
+    await vi.waitFor(() => { expect(status()).toEqual(['unavailable', 'unavailable']) })
     expect(state().roleModels).toEqual([])
     expect(state().roles.map(row => row.role)).toEqual(roles)
     expect(state().invalid).toBe(false)
     face.roleActions.edit(state().roles[1]!.key, { description: 'Research changes' })
     face.save()
-    await vi.waitFor(() => expect(state().dirty).toBe(false))
+    await vi.waitFor(() => { expect(state().dirty).toBe(false) })
     expect(host.scope.getSnapshot().value?.roles?.map(role => role.model)).toEqual(roles.map(role => role.model))
   })
 
@@ -686,7 +686,7 @@ describe('custom role drafts', () => {
     expect(state().roles.map(row => row.role)).toEqual([role])
     expect(state().invalid).toBe(false)
     face.save()
-    await vi.waitFor(() => expect(state().dirty).toBe(false))
+    await vi.waitFor(() => { expect(state().dirty).toBe(false) })
     expect(host.mutate).toHaveBeenCalledWith([{ op: 'set', path: ['roles'], value: [role] }], 3)
   })
 

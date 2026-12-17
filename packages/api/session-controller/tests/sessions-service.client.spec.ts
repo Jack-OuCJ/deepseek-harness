@@ -281,11 +281,12 @@ describe('scope tree', () => {
     }) })
     expect(active.binding.eventSource.getSnapshot().entries).toMatchObject([{ event }])
     expect(b.mock.log.requests(FOLLOW)).toHaveLength(1)
+    const error: unknown = expect.objectContaining({
+      code: failure.code, details: failure.details, message: failure.message,
+    })
     expect(log).toHaveBeenCalledWith(
       expect.stringMatching(/activation.*history.*check/i),
-      expect.objectContaining({ sessionId: id, outcome, error: expect.objectContaining({
-        code: failure.code, details: failure.details, message: failure.message,
-      }) }),
+      expect.objectContaining({ sessionId: id, outcome, error }),
     )
   })
 

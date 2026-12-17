@@ -264,7 +264,7 @@ describe('ui-workspace apply', () => {
       const stale = browser.preload(sid('one'))
       vi.advanceTimersByTime(400)
       expect(b.retain).toHaveBeenCalledWith('one', { source: 'sessionPreload', activate: false })
-      const first = b.retain.mock.results[0]!.value as SessionReference
+      const first = b.retain.mock.results[0]!.value as { release: () => void }
       const stop = browser.preload(sid('two'))
       expect(first.release).toHaveBeenCalledOnce()
       stale()
@@ -272,7 +272,7 @@ describe('ui-workspace apply', () => {
       expect(b.retain).toHaveBeenCalledTimes(2)
       expect(b.selectPanel).not.toHaveBeenCalled()
       expect(b.status.mark).not.toHaveBeenCalled()
-      const second = b.retain.mock.results[1]!.value as SessionReference
+      const second = b.retain.mock.results[1]!.value as { release: () => void }
       browser.open(sid('two'))
       expect(b.retain).toHaveBeenLastCalledWith('two', { source: 'mainView', facets: { conversation: true } })
       expect(b.retain.mock.invocationCallOrder.at(-1)).toBeLessThan(vi.mocked(second.release).mock.invocationCallOrder[0]!)
@@ -280,7 +280,7 @@ describe('ui-workspace apply', () => {
       stop()
       browser.preload(sid('one'))
       vi.advanceTimersByTime(400)
-      const last = b.retain.mock.results.at(-1)!.value as SessionReference
+      const last = b.retain.mock.results.at(-1)!.value as { release: () => void }
       await fiber.dispose()
       expect(last.release).toHaveBeenCalledOnce()
     } finally { vi.useRealTimers() }
@@ -305,7 +305,7 @@ describe('ui-workspace apply', () => {
       b.history.set({ openState: 'cold', subagent: null })
       browser.preload(sid('one'))
       vi.advanceTimersByTime(400)
-      const held = b.retain.mock.results[0]!.value as SessionReference
+      const held = b.retain.mock.results[0]!.value as { release: () => void }
       expect(held.release).not.toHaveBeenCalled()
       vi.advanceTimersByTime(15_000)
       expect(held.release).toHaveBeenCalledOnce()
@@ -336,13 +336,13 @@ describe('ui-workspace apply', () => {
         return reference
       })
       vi.advanceTimersByTime(180)
-      const superseded = b.retain.mock.results.at(-1)!.value as SessionReference
+      const superseded = b.retain.mock.results.at(-1)!.value as { release: () => void }
       expect(superseded.release).toHaveBeenCalledOnce()
       browser.preload(id)
       vi.advanceTimersByTime(180)
       b.history.set({ openState: 'error', subagent: null })
       await Promise.resolve()
-      const failed = b.retain.mock.results.at(-1)!.value as SessionReference
+      const failed = b.retain.mock.results.at(-1)!.value as { release: () => void }
       expect(failed.release).toHaveBeenCalledOnce()
       browser.open(id)
       expect(b.retain).toHaveBeenLastCalledWith(id, { source: 'mainView', facets: { conversation: true } })
