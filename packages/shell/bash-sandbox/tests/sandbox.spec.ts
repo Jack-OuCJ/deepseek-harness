@@ -105,6 +105,38 @@ function executionPolicy(mode: SandboxMode, workspaceRoot = resolve(process.cwd(
 }
 
 describe('the provider hand-off', () => {
+  it('applies the execution policy after ordinary entries without bypassing the parent scrub or sandbox', async (t) => {
+    const { ctx, bash, calls } = await setup({ mode: 'read-only' })
+    t.onTestFinished(async () => { await ctx.fiber.dispose() })
+    vi.stubEnv('FIXTURE_TOKEN', 'private')
+    vi.stubEnv('FIXTURE_ACCOUNT', 'ordinary')
+    t.onTestFinished(() => { vi.unstubAllEnvs() })
+    const spec = bash.resolve({
+      command: 'printf "[%s]" "${FIXTURE_TOKEN+present}" "${FIXTURE_ACCOUNT-unset}" "${PAGER-unset}" "${MODE-unset}" "$DSH_SESSION_ID"',
+      env: { FIXTURE_ACCOUNT: 'caller', MODE: 'caller', DSH_SESSION_ID: 'caller' },
+      executionEnv: { FIXTURE_ACCOUNT: 'managed', PAGER: undefined, MODE: '' },
+      dshEnv: { DSH_SESSION_ID: 'current' },
+    })
+    const result = await run(bash, spec)
+    expect(calls).toHaveLength(1)
+    expect(result.sandbox).toMatchObject({ mode: 'read-only', denied: false })
+    expect(result.stdout.text).toBe('[][managed][unset][][current]')
+    expect(process.env.FIXTURE_ACCOUNT).toBe('ordinary')
+  })
+
+  it('refuses the local snapshot if the process provider loses support during confinement', async (t) => {
+    const { ctx, bash } = await setup({ mode: 'read-only' }, (argv) => {
+      Object.defineProperty(ctx.subprocess, 'supportsLocalExecutionEnv', { value: false })
+      return passthrough(argv)
+    })
+    t.onTestFinished(async () => { await ctx.fiber.dispose() })
+    const spawn = vi.spyOn(ctx.subprocess, 'spawn')
+    expect(bash.supportsLocalExecutionEnv).toBe(true)
+    const spec = bash.resolve({ command: 'true', executionEnv: { GIT_PAGER: undefined } })
+    await expect(run(bash, spec)).rejects.toMatchObject({ name: 'SubprocessError', code: 'SUBPROCESS_ENV_UNSUPPORTED' })
+    expect(spawn).not.toHaveBeenCalled()
+  })
+
   it('reports caller cancellation when a failed launch result is read after abort', async () => {
     const { ctx, bash } = await setup({}, () => passthrough(['node']))
     const controller = new AbortController()

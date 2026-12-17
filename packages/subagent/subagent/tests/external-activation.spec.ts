@@ -7,6 +7,7 @@ import { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import * as shellEnv from '@deepseek-ai/dsh-shell-env'
 import SubagentRuntime from '../src/index.ts'
 import { TestSessionQuery } from './test-session-query.ts'
 import type { SubagentStartRequest, SubagentCapabilities, SubagentResult, SubagentRun } from '../src/types.ts'
@@ -56,6 +57,22 @@ const completed: SubagentResult = {
 }
 
 describe('external subagent activations', () => {
+  it('rejects a required execution environment before an unsupported provider starts or publishes', async () => {
+    const start = vi.fn(async () => { throw new Error('unexpected provider start') })
+    const { ctx, parent, start: activate, records } = await setup(start)
+    const executionEnv = vi.fn(() => ({ PRIVATE_MARKER: 'not-for-diagnostics' }))
+    await ctx.plugin(shellEnv)
+    ctx.shellEnv.registerExecutionEnv({ name: 'fixture', resolve: executionEnv })
+    await expect(activate('parent')).rejects.toMatchObject({
+      name: 'SubagentError', code: 'UNSUPPORTED_CAPABILITY',
+      message: 'subagent provider "external" does not support the required local execution environment',
+    })
+    expect(executionEnv).toHaveBeenCalledExactlyOnceWith(parent, 'subagent')
+    expect(start).not.toHaveBeenCalled()
+    expect(records()).toEqual([])
+    expect(ctx.subagents.capacityOf(parent).running).toBe(0)
+  })
+
   it('keeps startup cancellation attached until unpublished resources finish cleanup', async () => {
     const entered = Promise.withResolvers<AbortSignal>()
     const cancelled = Promise.withResolvers<undefined>()

@@ -1,6 +1,6 @@
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createLiveSession, MemorySessionDataService, provideWorkingDirectoryFixture, registerTestAgent } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1412,6 +1412,65 @@ describe('the model-facing bash tool builds its request from named args only (no
     const { ctx } = await setupRecording()
     const description = ctx.tools.get('bash')?.description ?? ''
     expect(description).toContain('$DSH_*')
+  })
+
+  it.each([false, true])('keeps the launch policy across overlapping sessions (explicit background: %s)', async (background) => {
+    const ctx = await setupWithJobs()
+    try {
+      vi.stubEnv('FIXTURE_ACCOUNT', 'ordinary')
+      vi.stubEnv('FIXTURE_INHERITED', 'inherited')
+      const owner = await registerFakeAgent(ctx, 'managed')
+      const other = await registerFakeAgent(ctx, 'ordinary')
+      const resolve = vi.fn((agent: Agent | undefined) => {
+        if (agent !== owner) return undefined
+        return { FIXTURE_ACCOUNT: 'managed', GIT_PAGER: undefined, FIXTURE_INHERITED: undefined }
+      })
+      const dispose = ctx.shellEnv.registerExecutionEnv({ name: 'fixture', resolve })
+      ctx.shellEnv.requireExecutionEnv('fixture', owner.id)
+      const probe = 'printf "[%s]" "$FIXTURE_ACCOUNT" "${GIT_PAGER-unset}" "$DSH_SESSION_ID" "${FIXTURE_INHERITED-unset}"'
+      const args = {
+        description: 'Read the launch environment',
+        env: { FIXTURE_ACCOUNT: 'forged' },
+        executionEnv: { GIT_PAGER: 'forged' },
+        dshEnv: { DSH_SESSION_ID: 'forged' },
+      }
+      const dir = mkdtempSync(join(spillDir, 'sessions-'))
+      const result = await call(ctx, 'bash', {
+        ...args,
+        command: `while [ ! -f release ]; do sleep 0.02; done; ${probe}`,
+        workdir: dir,
+        ...background ? { run_in_background: true } : { timeoutMs: 250 },
+      }, owner)
+      expect(result.value).toMatchObject({ kind: background ? 'background' : 'promoted' })
+      expect(text(await call(ctx, 'bash', { ...args, command: probe }, other))).toBe('[ordinary][cat][ordinary][inherited]')
+      dispose()
+      const blocked = await call(ctx, 'bash', { ...args, command: probe, run_in_background: true }, owner)
+      expect(blocked.error).toMatchObject({ info: { name: 'ShellEnvError', code: 'SHELL_ENV_POLICY_UNAVAILABLE' } })
+      expect(ctx.jobs.list(owner.id)).toHaveLength(1)
+      ctx.shellEnv.registerExecutionEnv({ name: 'fixture', resolve: () => ({ FIXTURE_ACCOUNT: 'reloaded' }) })
+      expect(text(await call(ctx, 'bash', { ...args, command: probe }, owner))).toBe('[reloaded][cat][managed][inherited]')
+      const job = ctx.jobs.list(owner.id)[0]!
+      writeFileSync(join(dir, 'release'), '')
+      expect((await ctx.jobs.wait(job.id, 10_000, owner.id)).status).toBe('completed')
+      const output = ctx.jobs.readAt(job.id, 0, owner.id).chunks.map(chunk => chunk.text).join('')
+      expect(output).toBe('[managed][unset][managed][unset]')
+      expect(resolve).toHaveBeenCalledTimes(2)
+      expect(resolve).toHaveBeenNthCalledWith(1, owner, 'local')
+      expect(resolve).toHaveBeenNthCalledWith(2, other, 'local')
+    } finally {
+      vi.unstubAllEnvs()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('does not hand a local policy to an executor that has not opted in', async (t) => {
+    const { ctx, bash } = await setupRecording()
+    t.onTestFinished(async () => { await ctx.fiber.dispose() })
+    ctx.shellEnv.registerExecutionEnv({ name: 'fixture', resolve: () => ({ FIXTURE_ACCOUNT: undefined }) })
+    const result = await call(ctx, 'bash', { command: 'true', description: 'Check the command' })
+    expect(result.error).toMatchObject({ info: { name: 'ShellEnvError', code: 'SHELL_ENV_POLICY_UNAVAILABLE' } })
+    expect(bash.requests).toHaveLength(0)
+    expect(ctx.jobs.list()).toHaveLength(0)
   })
 
   it('injects built-ins and the stable session id into a foreground request', async () => {

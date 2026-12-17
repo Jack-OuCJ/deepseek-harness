@@ -1,13 +1,18 @@
 /** Environment removals preserve the shared credential policy across OAR's overlay API. */
 
+import { subagentEnvironment } from '@deepseek-ai/dsh-subagent'
 import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
 
 /**
  * Translate the shared scrub into OAR's inherited-environment overlay.
  * @param extra - explicit deployment entries; null removes an inherited value.
- * @returns only scrub removals, changed proxy values, and explicit settings, preserving native removals.
+ * @param policy - trusted local changes, or undefined for the deployment's original settings.
+ * @returns scrub removals, changed proxy values, and explicit settings, preserving native removals.
  */
-export function oarEnvironment(extra: Readonly<Record<string, string | null>>): Record<string, string | null> {
+export function oarEnvironment(
+  extra: Readonly<Record<string, string | null>>,
+  policy?: Readonly<NodeJS.ProcessEnv>,
+): Record<string, string | null> {
   const scrubbed = scrubbedParentEnv()
   const overlay: Record<string, string | null> = {}
   for (const key of Object.keys(process.env)) {
@@ -16,5 +21,6 @@ export function oarEnvironment(extra: Readonly<Record<string, string | null>>): 
   for (const [key, value] of Object.entries(scrubbed)) {
     if (process.env[key] !== value) overlay[key] = value
   }
-  return { ...overlay, ...extra }
+  const merged = subagentEnvironment({ ...overlay, ...extra }, policy)
+  return Object.fromEntries(Object.entries(merged).map(([key, value]) => [key, value ?? null]))
 }

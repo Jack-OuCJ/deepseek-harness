@@ -80,6 +80,8 @@ Client 查询在 `clientInspectTimeoutMs` 内接受首个有效页面响应。�
 
 ### 信任立场
 
+动态包可通过 `ctx.shellEnv` 注册、收集和列出受管 shell 事实。无论通过注入还是 `ctx.get('shellEnv')`，动态包都不能通过该接口访问宿主的执行策略。
+
 沙箱隔离全局变量，但不是安全边界：Node 全局变量不存在，或重定向到 Cordis 服务（`ctx.fs`、`ctx.web`、`ctx.bash` 与定时器 helper），host 半收到的是不含框架内部机制的 façade，但它声明的服务仍会触达存活运行时。沙箱提供的 `ctx.tools` façade 注册工具，并通过 `schemas()` 与 `get()` 读取 schema 视图；这两个方法跟随该包作用域下的 `ctx.tools.getAll()` 与 `get()`：在原生根注册表下列出每个工具，在 PTC 根注册表下只列出程序条目，没有根注册表时抛出 `ToolRegistryUnavailableError`。对待动态包要像对待 bash 访问一样，参见[自引用工具集 参考](README.zh.md)。
 
 -----

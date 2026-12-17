@@ -43,6 +43,8 @@ function execution(result: () => Promise<ShellRunResult>): ShellExecution {
 }
 
 class LookupShell extends ShellExecutor {
+  override get supportsLocalExecutionEnv(): boolean { return true }
+
   resolve(request: ShellExecRequest): ShellExecSpec {
     return {
       ...request,
@@ -89,6 +91,30 @@ async function fixture() {
 }
 
 describe('PR reference lookup', () => {
+  it('does not send a local lookup policy to an unsupported executor', async () => {
+    const f = await fixture()
+    vi.spyOn(f.ctx.shell, 'supportsLocalExecutionEnv', 'get').mockReturnValue(false)
+    f.ctx.shellEnv.registerExecutionEnv({ name: 'fixture', resolve: () => ({ PATH: '/local' }) })
+    f.emit()
+    await vi.waitFor(() => { expect(f.warn).toHaveBeenCalledTimes(1) })
+    expect(f.execute).not.toHaveBeenCalled()
+  })
+
+  it('resolves a fresh policy for each lookup and never retries with ambient credentials', async () => {
+    const f = await fixture()
+    const resolve = vi.fn(() => ({ FIXTURE_ACCOUNT: 'managed', GIT_AUTHOR_NAME: undefined }))
+    f.ctx.shellEnv.registerExecutionEnv({ name: 'fixture', resolve })
+    f.emit()
+    await vi.waitFor(() => { expect(f.records()).toHaveLength(1) })
+    expect(f.execute.mock.calls[0]?.[0].executionEnv).toStrictEqual({ FIXTURE_ACCOUNT: 'managed', GIT_AUTHOR_NAME: undefined })
+    expect(resolve).toHaveBeenCalledWith(f.agent, 'local')
+    resolve.mockImplementation(() => { throw new Error('private diagnostic') })
+    f.emit()
+    await vi.waitFor(() => { expect(f.warn).toHaveBeenCalledTimes(1) })
+    expect(f.warn.mock.calls[0]?.[0]).not.toContain('private diagnostic')
+    expect(f.execute).toHaveBeenCalledTimes(1)
+  })
+
   it('records the resolved URL with the caller cwd and environment, without restoring a dismissed binding', async () => {
     const f = await fixture()
     const resolve = vi.spyOn(f.ctx.shell, 'resolve')

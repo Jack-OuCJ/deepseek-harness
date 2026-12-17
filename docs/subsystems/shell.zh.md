@@ -10,6 +10,8 @@ shell 执行 seam 由 [dsh-shell](../../packages/shell/shell) 在 `ctx.shell` �
 
 `DSH_*` 变量是归 Harness 所有的子进程事实。面向模型的 bash 工具通过 `ctx.shellEnv` 收集它们，再经由 `ShellExecRequest.dshEnv` 传递；子进程服务在合并当前快照之前会移除继承而来的 `DSH_*` 名称。`DshEnvironmentKey`／`DshEnvironment` 词汇归[子进程 seam](subprocess.zh.md)所有，由 `dsh-shell` 重导出。
 
+受信任的宿主插件注册 `ExecutionEnvContributor`，为指定的 agent（智能体）和 `ExecutionEnvTarget`（`local`、`remote` 或 `subagent`）提供普通环境变量。`ExecutionEnv` 快照将变量名映射到字符串或明确的移除指令。[执行策略](../../packages/shell/shell-env/README.zh.md#scoping-ordinary-variables-to-a-session)不能覆盖受管事实或将本地值发往远端。
+
 ## 请求与规格：`resolve()` 拆分
 
 该 seam 将**面向模型/插件的请求**（`workdir`/`timeoutMs`/`stdoutMaxBytes` 可选，由配置或请求策略补全）与执行器实际使用的**完全解析后的 spec**（这些字段均为必填）分开。工具层在二者之间调用 `ctx.shell.resolve(request)`（仓库的「包边界处显式优于隐式」规则）；`ShellExecSpec` 携带的是已解析的值。
@@ -55,6 +57,12 @@ interface ShellExecRequest {
    */
   env?: Record<string, string> | undefined
   /**
+   * Trusted local policy for this command, applied after {@link env} and
+   * before {@link dshEnv}. An `undefined` entry removes a variable; `''`
+   * sets an empty value. Omit when no policy applies. Never read from tool arguments.
+   */
+  executionEnv?: Readonly<Record<string, string | undefined>> | undefined
+  /**
    * Harness-owned `DSH_*` variables for this execution (typed to managed
    * keys). Executors discard ambient `DSH_*` entries before merging this
    * snapshot last, so an unavailable current fact cannot inherit a stale
@@ -95,7 +103,9 @@ interface ShellExecSpec {
    * ordinary extra environment.
    */
   env?: Record<string, string> | undefined
-  /** Managed `DSH_*` snapshot (typed to managed keys); merges after {@link env}. */
+  /** Optional local policy snapshot; see {@link ShellExecRequest.executionEnv}. */
+  executionEnv?: ShellExecRequest['executionEnv']
+  /** Managed `DSH_*` snapshot (typed to managed keys); merges last. */
   dshEnv?: DshEnvironment | undefined
   /** Resolved sandbox policy; ignored by executors that do not confine. */
   sandboxPolicy: SandboxExecutionPolicy | undefined
@@ -302,9 +312,32 @@ Source: [`packages/shell/shell/src/index.ts`](../../packages/shell/shell/src/ind
 
 ### `ctx.shellEnv` — `ShellEnvRegistry`
 
-Registry (`ctx.shellEnv`) for trusted, per-execution `DSH_*` variables. The namespace is rebuilt for every model shell call: ambient `DSH_*` values are discarded by the executor, then the registry's current snapshot is injected. Built-in shell facts remain owned by the registry itself while plugins can register additional, enumerable facts with effect-scoped disposal.
+Registry (`ctx.shellEnv`) for trusted execution policies and managed shell facts. Consumers apply ordinary overrides and removals after the credential scrub and ordinary options. Shell tools inject the current `DSH_*` facts last, never inheriting that namespace from the Host.
 
 ```ts cordis-catalog
+/**
+ * Prevent a managed Session and its subagents from falling back to the default environment.
+ * This requirement survives contributor disposal for the registry lifetime; it retains no plugin code or variables.
+ * @param name - policy that must supply an overlay for each launch.
+ * @param sessionId - Session to protect, including across Agent recreation.
+ */
+requireExecutionEnv(name: string, sessionId: SessionId): void
+
+/**
+ * Register trusted Host code, scoped to the registering plugin. Names must be unique.
+ * @param contributor - policy evaluated synchronously for each launch.
+ * @returns the disposer that unregisters this policy.
+ */
+registerExecutionEnv(contributor: ExecutionEnvContributor): () => void
+
+/**
+ * Resolve ordinary variables before applying managed shell facts. Never pass a local snapshot to a remote target.
+ * @param agent - caller with its Session, or undefined for an agentless launch.
+ * @param target - execution location selected by the Host.
+ * @returns a frozen overlay with explicit removals, or undefined if no policy applies.
+ */
+executionEnv(agent: ToolExecution['agent'], target: ExecutionEnvTarget): ExecutionEnv | undefined
+
 /**
  * Register one environment contributor. Names and keys are unique; built-in
  * keys are reserved. Registration is disposed with the calling plugin fiber.
@@ -327,7 +360,7 @@ collect(execution: ToolExecution): DshEnvironment
 list(): BashEnvVariableInfo[]
 ```
 
-Types: [DshEnvironment](subprocess.zh.md) · [ToolExecution](tools.zh.md)
+Types: [DshEnvironment](subprocess.zh.md) · [SessionId](core.zh.md) · [ToolExecution](tools.zh.md)
 
 Source: [`packages/shell/shell-env/src/index.ts`](../../packages/shell/shell-env/src/index.ts)
 <!-- END GENERATED cordis-surface -->

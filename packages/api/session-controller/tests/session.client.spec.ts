@@ -104,9 +104,10 @@ describe('Session open', () => {
     await session.open(false)
     using log = vi.spyOn(console, 'error').mockImplementation(() => {})
     await session.open()
+    const error: unknown = expect.objectContaining({ code: 'gateway/internal', cause })
     await vi.waitFor(() => { expect(log).toHaveBeenCalledWith(
       expect.stringMatching(/activation.*unknown.*check/i),
-      expect.objectContaining({ sessionId: SID, outcome: 'unknown', error: expect.objectContaining({ code: 'gateway/internal', cause }) }),
+      expect.objectContaining({ sessionId: SID, outcome: 'unknown', error }),
     ) })
     expect(session.getSnapshot().openState).toBe('open')
   })

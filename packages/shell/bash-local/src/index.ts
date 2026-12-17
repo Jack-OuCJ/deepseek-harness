@@ -21,8 +21,8 @@ import { clampTimeout, deadline, MAX_TIMER_DELAY_MS, timeoutOf } from '@deepseek
  * Model-friendly environment overrides: disable colors, pagers, and
  * interactive terminal features that would garble tool output (the same set
  * Codex hardcodes; Claude Code achieves it via TERM=dumb). Bash-tool policy —
- * merged first into the spawn's explicit env, so a trusted caller's own entry
- * still wins; the subprocess service applies its credential scrub independently.
+ * merged before caller entries and execution policy; the subprocess service
+ * applies its credential scrub independently.
  */
 export const ENV_OVERRIDES = {
   NO_COLOR: '1',
@@ -110,6 +110,10 @@ export class LocalBashExecutor extends ShellExecutor {
     super(ctx)
   }
 
+  override get supportsLocalExecutionEnv(): boolean {
+    return this.ctx.subprocess.supportsLocalExecutionEnv === true
+  }
+
   /** Commands run through the declared PATH-resolved `bash` executable. */
   override get program(): ShellProgram {
     return { dialect: 'bash', executable: 'bash' }
@@ -139,10 +143,9 @@ export class LocalBashExecutor extends ShellExecutor {
       onExpiry: request.onExpiry ?? 'kill',
       stdoutMaxBytes,
       ...request.signal ? { signal: request.signal } : {},
-      // Carry stdin/ordinary env/trusted dshEnv through verbatim — optional,
-      // no config default. The subprocess service owns the scrub and merge order.
       ...request.stdin !== undefined ? { stdin: request.stdin } : {},
       ...request.env !== undefined ? { env: request.env } : {},
+      ...request.executionEnv !== undefined ? { executionEnv: request.executionEnv } : {},
       ...request.dshEnv !== undefined ? { dshEnv: request.dshEnv } : {},
       // Carry a sandbox policy through verbatim: this executor never
       // confines, so the field is inert here (the seam contract) — a
@@ -171,10 +174,7 @@ export class LocalBashExecutor extends ShellExecutor {
       },
       graceMs: this.config.graceMs.get(),
       signal,
-      // One explicit env map for the seam, layered so the trusted dshEnv
-      // snapshot beats both the caller's env and the terminal overrides; the
-      // subprocess service merges the whole map after its ambient scrub.
-      env: { ...ENV_OVERRIDES, ...spec.env, ...spec.dshEnv },
+      env: this.spawnEnvironment(spec, ENV_OVERRIDES),
     }
   }
 

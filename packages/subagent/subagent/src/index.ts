@@ -33,6 +33,7 @@ import type { Volatile } from '@deepseek-ai/cordis'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-working-directory'
+import type {} from '@deepseek-ai/dsh-shell-env'
 import type {} from '@deepseek-ai/dsh-attachment'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
@@ -314,9 +315,17 @@ export class SubagentRuntime extends TypertRemoteService {
     }
     // oxlint-disable-next-line typescript/no-non-null-assertion -- registerProvider requires start without the continuable declaration.
     const start = provider.start!.bind(provider)
-    return manager.startExternal(spec, (request) => {
+    return manager.startExternal(spec, ({ executionEnv: _ignored, ...request }) => {
       this.assertProviderCurrent(provider)
-      return start(request)
+      const executionEnv = this.ctx.get('shellEnv')?.executionEnv(request.parent, 'subagent')
+      if (executionEnv === undefined) return start(request)
+      if (provider.capabilities.executionEnv !== true) {
+        throw new SubagentError(
+          `subagent provider "${provider.name}" does not support the required local execution environment`,
+          'UNSUPPORTED_CAPABILITY',
+        )
+      }
+      return start({ ...request, executionEnv })
     })
   }
 

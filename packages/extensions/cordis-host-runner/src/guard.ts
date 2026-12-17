@@ -818,7 +818,11 @@ function sandboxContext(ctx: Context, reportFailure: (error: Error) => void): Co
     if (requireDeclaration && !declared.has(name)) return denyRead(name)
     const service = denyContext(ctx.get(name), name, reportFailure)
     if (service === null || (typeof service !== 'object' && typeof service !== 'function')) return service
-    return guardedService(service, name, reportFailure)
+    const guarded = guardedService(service, name, reportFailure)
+    if (name !== 'shellEnv') return guarded
+    // Dynamic packages may contribute managed facts, never set launch policy for other Sessions.
+    const { register, collect, list } = guarded as Record<string, unknown>
+    return { register, collect, list }
   }
   const get = (name: string): unknown => readService(name, false)
   // The browser half builds the same façade over its own Context

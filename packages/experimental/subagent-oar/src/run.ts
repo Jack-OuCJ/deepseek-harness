@@ -298,7 +298,7 @@ export async function startOarRun(
 
   let installation: InstallationSnapshot | undefined
   try {
-    installation = await spec.runtime.installation?.({ env: oarEnvironment(spec.env) })
+    installation = await spec.runtime.installation?.({ env: oarEnvironment(spec.env, request.executionEnv) })
   } catch (error: unknown) {
     const failure = stageFailure('installation', 'unknown', { cause: error })
     reportFailure(spec, failure)
@@ -318,7 +318,7 @@ export async function startOarRun(
       cwd,
       ...spec.model === undefined ? {} : { model: spec.model },
       ...spec.effort === undefined ? {} : { effort: spec.effort },
-      env: oarEnvironment(spec.env),
+      env: oarEnvironment(spec.env, request.executionEnv),
       launchArgs: spec.launchArgs,
     })
   } catch (error: unknown) {

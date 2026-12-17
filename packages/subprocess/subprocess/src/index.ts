@@ -122,6 +122,9 @@ declare module '@deepseek-ai/cordis' {
  *   when the top-level process exits.
  */
 export abstract class SubprocessRuntime extends Service {
+  /** Only true when child processes share the Host's executable paths and accept local environment overrides and removals. */
+  readonly supportsLocalExecutionEnv?: boolean
+
   constructor(ctx: Context) {
     super(ctx, 'subprocess')
   }

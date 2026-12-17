@@ -294,10 +294,11 @@ export class HarnessSdkJsonRpcServer {
       && (typeof params.reasoningEffort !== 'string' || params.reasoningEffort.length === 0)) {
       throw new TypeError('initialize reasoningEffort must be a non-empty string')
     }
+    // The JSON-RPC peer can send null or an unrecognized speed before this check.
     const { initialSessionSpeed } = params
-    if (initialSessionSpeed !== undefined && (typeof initialSessionSpeed?.sessionId !== 'string'
+    if (initialSessionSpeed !== undefined && (typeof (initialSessionSpeed as typeof initialSessionSpeed | null)?.sessionId !== 'string'
       || initialSessionSpeed.sessionId.length === 0
-      || (initialSessionSpeed.speed !== 'standard' && initialSessionSpeed.speed !== 'fast' && initialSessionSpeed.speed !== 'ultrafast'))) {
+      || (initialSessionSpeed.speed !== 'standard' && initialSessionSpeed.speed !== 'fast' && (initialSessionSpeed.speed as string) !== 'ultrafast'))) {
       throw new TypeError('initialize initialSessionSpeed requires a sessionId and a speed of standard, fast, or ultrafast')
     }
     if (params.maxTokens !== undefined

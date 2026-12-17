@@ -11,7 +11,8 @@ import z from '@deepseek-ai/schemastery'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import {
   assertPositiveFinite,
-  NO_START_CAPABILITIES,
+  subagentEnvironment,
+  subprocessCapabilities,
   assertUsableCwd,
   type ResolvedSubagentStartRequest,
   type SubagentCapabilities,
@@ -61,7 +62,9 @@ export const Config: z<Config> = z.object({
 type ResolvedConfig = Omit<Required<Config>, 'model'> & Pick<Config, 'model'>
 
 class CodexProvider implements SubagentProvider {
-  readonly capabilities: SubagentCapabilities = NO_START_CAPABILITIES
+  get capabilities(): SubagentCapabilities {
+    return subprocessCapabilities(this.ctx.subprocess.supportsLocalExecutionEnv)
+  }
   readonly inheritsParentContext = false
 
   constructor(
@@ -86,7 +89,7 @@ class CodexProvider implements SubagentProvider {
       cwd,
       ...this.config.model === undefined ? {} : { model: this.config.model },
       permissionMode: this.config.permissionMode,
-      env: this.config.env,
+      env: subagentEnvironment(this.config.env, request.executionEnv),
       disposeGraceMs: this.config.disposeGraceMs,
       spawn: spawnSpec => this.ctx.subprocess.spawn(spawnSpec),
       onError: (error, stopReason) => {

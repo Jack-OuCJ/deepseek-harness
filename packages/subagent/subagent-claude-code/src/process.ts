@@ -6,6 +6,7 @@
  */
 
 import { EventEmitter } from 'node:events'
+import { subagentEnvironment } from '@deepseek-ai/dsh-subagent'
 import type {
   SpawnedProcess,
   SpawnOptions,
@@ -41,11 +42,13 @@ export function sdkEnvironmentOverlay(
  * Translate one official SDK spawn request to the shared process owner.
  * @param options - command, arguments, workspace, environment, and forwarded signal from the SDK.
  * @param graceMs - managed-range termination grace.
+ * @param policy - local changes applied after SDK composition, or undefined to keep the SDK environment.
  * @returns the fully explicit shared subprocess request.
  */
 export function claudeSpawnSpec(
   options: SpawnOptions,
   graceMs: number,
+  policy?: Readonly<NodeJS.ProcessEnv>,
 ): SubprocessSpawnSpec {
   if (options.cwd === undefined || options.cwd.length === 0) {
     throw new Error('subagent-claude-code: SDK spawn request omitted its workspace')
@@ -56,7 +59,7 @@ export function claudeSpawnSpec(
     stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'inherit' },
     graceMs,
     signal: options.signal,
-    env: sdkEnvironmentOverlay(options.env),
+    env: subagentEnvironment(sdkEnvironmentOverlay(options.env), policy),
   }
 }
 

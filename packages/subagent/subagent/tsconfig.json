@@ -60,6 +60,9 @@
       "path": "../../session-query/session-query"
     },
     {
+      "path": "../../shell/shell-env"
+    },
+    {
       "path": "../../workspace/workspace"
     },
     {

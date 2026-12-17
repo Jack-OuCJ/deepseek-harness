@@ -49,7 +49,9 @@ The seam has two expiry policies and no hand-over protocol. `'kill'` stops the c
 
 ### Requests and resolved specs
 
-Every execution starts from a `ShellExecRequest` with optional fields; the executor's `resolve()` turns it into a fully-resolved `ShellExecSpec` with explicit defaults and caps before anything runs. This request/spec split is the repository's template for explicit resolution at package boundaries: callers never rely on hidden defaults inside `execute`. `resolve()` fills the working directory, timeout, and expiry policy (default `'kill'`) from the executor's configuration and the request, caps per-call overrides, and carries optional inputs — `stdin`, ordinary `env`, and the trusted `DSH_*` snapshot — through verbatim.
+Every execution starts from a `ShellExecRequest` with optional fields; the executor's `resolve()` turns it into a fully-resolved `ShellExecSpec` with explicit defaults and caps before anything runs. This request/spec split is the repository's template for explicit resolution at package boundaries: callers never rely on hidden defaults inside `execute`. `resolve()` fills the working directory, timeout, and expiry policy (default `'kill'`) from the executor's configuration and the request, caps per-call overrides, and passes through `stdin` and the optional environment layers.
+
+For commands issued on behalf of an agent, resolve the [execution policy](../shell-env/README.md) once per launch. Pass `local` only when `ctx.shell.supportsLocalExecutionEnv` is true and the command runs on this host. Otherwise pass `remote` so a required local policy stops the launch. Local executors apply the returned `executionEnv` after caller `env` and before managed `dshEnv`. An `undefined` entry removes a variable; an empty string sets it. With no matching policy, omit `executionEnv`.
 
 ### Choosing and composing an executor
 

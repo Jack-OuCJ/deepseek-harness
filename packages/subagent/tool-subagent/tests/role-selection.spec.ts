@@ -106,7 +106,7 @@ describe('role settings', () => {
   })
 
   it('validates roles after serialization through the settings wire', () => {
-    const roundTrip = (value: z) => new z(JSON.parse(JSON.stringify(value.toJSON())))
+    const roundTrip = (value: z) => new z(JSON.parse(JSON.stringify(value.toJSON())) as ReturnType<z['toJSON']>)
     const schema = roundTrip(roundTrip(SubagentRolesSchema))
     expect(z.resolve([], schema, {})[0]).toEqual([])
     expect(z.resolve([boundRole], schema, {})[0]).toEqual([boundRole])

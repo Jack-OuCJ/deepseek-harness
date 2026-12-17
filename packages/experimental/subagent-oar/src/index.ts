@@ -10,7 +10,7 @@ import z from '@deepseek-ai/schemastery'
 import { defaultRuntimes } from '@botiverse/oar'
 import {
   assertPositiveFinite,
-  NO_START_CAPABILITIES,
+  subprocessCapabilities,
   type SubagentProvider,
 } from '@deepseek-ai/dsh-subagent'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
@@ -22,6 +22,9 @@ export const name = 'experimental-subagent-oar'
 export const inject = ['subagents']
 
 const DEFAULT_PROVIDER_NAME = 'oar'
+
+// New runtime adapters must honor both overrides and removals before receiving local policy.
+const localEnvironmentRuntimes = new Set(['antigravity', 'claude', 'codex', 'grok', 'kimi', 'opencode', 'pi'])
 
 /** Native runtime selection and deployment settings for one provider instance. */
 export interface Config {
@@ -79,7 +82,7 @@ export function apply(ctx: Context, config: Config): void {
   }
   const provider: SubagentProvider = {
     name: providerName,
-    capabilities: NO_START_CAPABILITIES,
+    capabilities: subprocessCapabilities(localEnvironmentRuntimes.has(config.runtime)),
     inheritsParentContext: false,
     start: request => startOarRun(request, spec),
   }

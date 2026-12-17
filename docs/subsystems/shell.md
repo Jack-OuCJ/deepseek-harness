@@ -10,6 +10,8 @@ Source: [`packages/shell/shell/src/types.ts`](../../packages/shell/shell/src/typ
 
 `DSH_*` variables are Harness-owned child-process facts. The model-facing bash tool collects them through `ctx.shellEnv` and passes them through `ShellExecRequest.dshEnv`; the subprocess service removes inherited `DSH_*` names before merging the current snapshot. The `DshEnvironmentKey`/`DshEnvironment` vocabulary is owned by the [subprocess seam](subprocess.md) and re-exported by `dsh-shell`.
 
+A trusted Host plugin registers an `ExecutionEnvContributor` to supply ordinary variables for a particular Agent and `ExecutionEnvTarget` (`local`, `remote` or `subagent`). Its `ExecutionEnv` snapshot maps names to strings or explicit removals. [Execution policies](../../packages/shell/shell-env/README.md#scoping-ordinary-variables-to-a-session) cannot override managed facts or send local values to a remote target.
+
 ## Request vs. spec: the `resolve()` split
 
 The seam separates the **model-/plugin-facing request** (optional `workdir`/`timeoutMs`/`stdoutMaxBytes`, filled from config or request policy) from the **fully-resolved spec** the executor acts on (those fields required). The tool layer calls `ctx.shell.resolve(request)` between them (the repo's "explicit > implicit at package boundaries" rule); a `ShellExecSpec` carries resolved values.
@@ -55,6 +57,12 @@ interface ShellExecRequest {
    */
   env?: Record<string, string> | undefined
   /**
+   * Trusted local policy for this command, applied after {@link env} and
+   * before {@link dshEnv}. An `undefined` entry removes a variable; `''`
+   * sets an empty value. Omit when no policy applies. Never read from tool arguments.
+   */
+  executionEnv?: Readonly<Record<string, string | undefined>> | undefined
+  /**
    * Harness-owned `DSH_*` variables for this execution (typed to managed
    * keys). Executors discard ambient `DSH_*` entries before merging this
    * snapshot last, so an unavailable current fact cannot inherit a stale
@@ -95,7 +103,9 @@ interface ShellExecSpec {
    * ordinary extra environment.
    */
   env?: Record<string, string> | undefined
-  /** Managed `DSH_*` snapshot (typed to managed keys); merges after {@link env}. */
+  /** Optional local policy snapshot; see {@link ShellExecRequest.executionEnv}. */
+  executionEnv?: ShellExecRequest['executionEnv']
+  /** Managed `DSH_*` snapshot (typed to managed keys); merges last. */
   dshEnv?: DshEnvironment | undefined
   /** Resolved sandbox policy; ignored by executors that do not confine. */
   sandboxPolicy: SandboxExecutionPolicy | undefined
@@ -302,9 +312,32 @@ Source: [`packages/shell/shell/src/index.ts`](../../packages/shell/shell/src/ind
 
 ### `ctx.shellEnv` — `ShellEnvRegistry`
 
-Registry (`ctx.shellEnv`) for trusted, per-execution `DSH_*` variables. The namespace is rebuilt for every model shell call: ambient `DSH_*` values are discarded by the executor, then the registry's current snapshot is injected. Built-in shell facts remain owned by the registry itself while plugins can register additional, enumerable facts with effect-scoped disposal.
+Registry (`ctx.shellEnv`) for trusted execution policies and managed shell facts. Consumers apply ordinary overrides and removals after the credential scrub and ordinary options. Shell tools inject the current `DSH_*` facts last, never inheriting that namespace from the Host.
 
 ```ts cordis-catalog
+/**
+ * Prevent a managed Session and its subagents from falling back to the default environment.
+ * This requirement survives contributor disposal for the registry lifetime; it retains no plugin code or variables.
+ * @param name - policy that must supply an overlay for each launch.
+ * @param sessionId - Session to protect, including across Agent recreation.
+ */
+requireExecutionEnv(name: string, sessionId: SessionId): void
+
+/**
+ * Register trusted Host code, scoped to the registering plugin. Names must be unique.
+ * @param contributor - policy evaluated synchronously for each launch.
+ * @returns the disposer that unregisters this policy.
+ */
+registerExecutionEnv(contributor: ExecutionEnvContributor): () => void
+
+/**
+ * Resolve ordinary variables before applying managed shell facts. Never pass a local snapshot to a remote target.
+ * @param agent - caller with its Session, or undefined for an agentless launch.
+ * @param target - execution location selected by the Host.
+ * @returns a frozen overlay with explicit removals, or undefined if no policy applies.
+ */
+executionEnv(agent: ToolExecution['agent'], target: ExecutionEnvTarget): ExecutionEnv | undefined
+
 /**
  * Register one environment contributor. Names and keys are unique; built-in
  * keys are reserved. Registration is disposed with the calling plugin fiber.
@@ -327,7 +360,7 @@ collect(execution: ToolExecution): DshEnvironment
 list(): BashEnvVariableInfo[]
 ```
 
-Types: [DshEnvironment](subprocess.md) · [ToolExecution](tools.md)
+Types: [DshEnvironment](subprocess.md) · [SessionId](core.md) · [ToolExecution](tools.md)
 
 Source: [`packages/shell/shell-env/src/index.ts`](../../packages/shell/shell-env/src/index.ts)
 <!-- END GENERATED cordis-surface -->

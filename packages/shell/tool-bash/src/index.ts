@@ -340,6 +340,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   ) => {
     const standingPolicy = resolveSandboxPolicy(exec)
     validateBashArgs(args, standingPolicy?.mode, { escalation: escalationModes.length > 0, background: backgroundEnabled })
+    ctx.shellEnv.executionEnv(exec.agent, 'remote')
     const approvedMode = args.sandbox_permissions !== undefined && args.justification !== undefined
       ? await approveBashEscalation(
         args.sandbox_permissions, args.justification, exec, standingPolicy,
@@ -611,11 +612,14 @@ export function apply(ctx: Context, config: Config = {}): void {
           : { ...(standingPolicy as SandboxExecutionPolicy), mode: approvedMode }
         const cwd = exec.agent === undefined ? undefined : await ctx.workingDirectory.ensure(exec.agent, exec.signal)
         const workdir = resolveWorkdir(args.workdir, cwd)
+        const target = ctx.shell.supportsLocalExecutionEnv ? 'local' : 'remote'
+        const executionEnv = ctx.shellEnv.executionEnv(exec.agent, target)
         const dshEnv = ctx.shellEnv.collect(exec)
         const request: ShellExecRequest = {
           command: args.command,
           ...workdir !== undefined ? { workdir } : {},
           ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {},
+          ...executionEnv !== undefined ? { executionEnv } : {},
           dshEnv,
           ...policy !== undefined ? { sandboxPolicy: policy } : {},
         }

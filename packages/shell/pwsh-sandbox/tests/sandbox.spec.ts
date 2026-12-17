@@ -90,6 +90,27 @@ async function setup(
   return { ctx, executor: ctx.shell as SandboxPwshExecutor, calls }
 }
 
+it('passes local execution policy through PowerShell confinement to a background process', async (t) => {
+  // The runner reports its actual child environment even on hosts without pwsh.
+  const { ctx, executor, calls } = await setup(() => passthrough([
+    process.execPath, '-e',
+    'const e = process.env; process.stdout.write(JSON.stringify([e.FIXTURE_ACCOUNT, e.PAGER, e.MODE, e.DSH_SESSION_ID]))',
+  ]))
+  t.onTestFinished(async () => { await ctx.fiber.dispose() })
+  const spec = executor.resolve({
+    command: 'Write-Output probe',
+    env: { FIXTURE_ACCOUNT: 'caller', MODE: 'caller', DSH_SESSION_ID: 'caller', pager: 'alternate', dsh_session_id: 'alternate' },
+    executionEnv: { FIXTURE_ACCOUNT: 'managed', PAGER: undefined, MODE: '' },
+    dshEnv: { DSH_SESSION_ID: 'current' },
+  })
+  const proc = await start(executor, spec)
+  await proc.done
+  expect(calls[0]?.argv).toContain('-Command')
+  expect(proc.sandbox).toMatchObject({ mode: 'workspace-write', denied: false })
+  expect(proc.exitCode).toBe(0)
+  expect(proc.readOutput().delta).toBe('["managed",null,"","current"]')
+})
+
 describe('helpers (pure)', () => {
   const workdir = mkdtempSync(join(tmpdir(), 'dsh-pwsh-sandbox-helpers-'))
   afterAll(() => {

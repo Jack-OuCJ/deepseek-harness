@@ -39,6 +39,8 @@ interface SubagentCapabilities {
   readonly cwd?: true
   /** Fresh local children may receive a trusted role overlay; no parent history is accepted. */
   readonly role?: true
+  /** External provider can enforce the Host's execution environment on local child processes. */
+  readonly executionEnv?: true
 }
 ```
 
@@ -154,6 +156,8 @@ interface SubagentStartRequest {
 interface ResolvedSubagentStartRequest extends SubagentStartRequest {
   /** Absolute child directory captured from the parent or explicit request. */
   readonly cwd: string
+  /** Host policy applied after provider configuration; undefined entries remove names. Omitted without a policy. */
+  readonly executionEnv?: Readonly<Record<string, string | undefined>>
 }
 ```
 

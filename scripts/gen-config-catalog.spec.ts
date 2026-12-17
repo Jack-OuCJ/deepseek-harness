@@ -74,8 +74,9 @@ interface Settings {
 export function apply(ctx: unknown, config: Config): void {}
 `
     write('packages/test/provider/src/index.ts', source('string'))
+    const text: unknown = expect.stringContaining('type Materialized<T>')
     expect(collectConfigCatalog(root).find(entry => entry.pkg === '@test/provider')?.pastes)
-      .toEqual(expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining('type Materialized<T>') })]))
+      .toEqual(expect.arrayContaining([expect.objectContaining({ text })]))
     write('packages/test/provider/src/index.ts', source('T'))
     expect(() => collectConfigCatalog(root)).toThrow("config declaration references 'T'")
   })

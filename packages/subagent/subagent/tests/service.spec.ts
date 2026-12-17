@@ -28,6 +28,7 @@ import SubagentRuntime, {
 } from '@deepseek-ai/dsh-subagent'
 import { type SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import * as shellEnv from '@deepseek-ai/dsh-shell-env'
 
 function fakeParent(id = 'parent-1'): Agent {
   return { id: brandString<SessionId>(id) } as Agent
@@ -174,6 +175,33 @@ describe('SubagentRuntime', () => {
     }
   })
 
+  it('resolves the live parent execution environment after directory selection and rejects a missing policy', async () => {
+    const { ctx, subagents } = await service()
+    await ctx.plugin(shellEnv)
+    const provider = new StubProvider('local-cli', { ...NO_CAPS, executionEnv: true })
+    subagents.registerProvider(provider)
+    const { agent } = await ctx.agents.create({
+      sessionId: brandString<SessionId>('policy-owner'), agentOptions: { provider: 'mock', model: 'mock' },
+    })
+    ctx.shellEnv.requireExecutionEnv('fixture', agent.id)
+    const unregister = ctx.shellEnv.registerExecutionEnv({ name: 'fixture', resolve: () => ({ MODE: 'old' }) })
+    vi.spyOn(ctx.workingDirectory, 'ensure').mockImplementationOnce(async () => {
+      unregister()
+      return process.cwd()
+    })
+    const spec = {
+      ...baseRequest(), provider: provider.name, parent: agent, label: 'Local task', delivery: 'caller',
+    } as const
+    await expect(subagents.startActivation(spec)).rejects.toMatchObject({ code: 'SHELL_ENV_POLICY_UNAVAILABLE' })
+    expect(provider.startCount).toBe(0)
+    const resolve = vi.fn(() => ({ MODE: 'new', REMOVE: undefined }))
+    ctx.shellEnv.registerExecutionEnv({ name: 'fixture', resolve })
+    const run = await subagents.startActivation(spec)
+    await run.result
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(agent, 'subagent')
+    expect(provider.lastRequest).toMatchObject({ executionEnv: { MODE: 'new', REMOVE: undefined } })
+  })
+
   it('has no owned child work before the Agent service is mounted', async () => {
     const { subagents } = await service(false)
     await expect(subagents.waitForTreeWork(fakeParent())).resolves.toBe(false)
@@ -243,8 +271,10 @@ describe('SubagentRuntime', () => {
     const provider = new StubProvider('one-shot')
     subagents.registerProvider(provider)
     const request = baseRequest()
-    await start(subagents, 'one-shot', request)
+    const task = { ...request, executionEnv: { PATH: 'not-a-host-policy' } }
+    await start(subagents, 'one-shot', task)
 
+    expect(provider.lastRequest).not.toHaveProperty('executionEnv')
     expect(provider.lastRequest).toEqual({
       ...request,
       cwd: process.cwd(),

@@ -45,7 +45,7 @@ export function pinOrderSource(
       ...workspaces.map(workspace => [workspace.workspaceId, workspace.sessionIds] as const),
       [UNGROUPED_KEY, list.ids.filter(id => list.byId[id] !== undefined && !accounted.has(id))],
       [FLAT_SESSION_ORDER_KEY, flat],
-      ...(tasks.length === 0 ? [] : [[TASK_FLAT_ORDER_KEY, flat.filter(id => taskIds.has(id))]]),
+      ...(tasks.length === 0 ? [] : [[TASK_FLAT_ORDER_KEY, flat.filter(id => taskIds.has(id))] as const]),
     ]),
     summaries: list.byId,
     rowState,

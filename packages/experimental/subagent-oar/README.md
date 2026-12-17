@@ -92,6 +92,8 @@ The [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-exper
 
 OAR's pinned default registry includes `antigravity`, `claude`, `codex`, `grok`, `kimi`, `opencode`, and `pi`. Provider configuration accepts every registered runtime id. Runtimes outside the composition example need an explicit provider and tool mapping. The embedded Pi SDK runs in the Host through OAR.
 
+The parent Agent's local execution policy takes precedence over `env` for native installation probes and session processes. OAR selects the native runtime executable using the Host installation, not the child's `PATH`. For embedded Pi the policy applies to the built-in Bash tool, not to the Host process, extensions, or additional tools that launch their own processes.
+
 -----
 
 <a id="understand-the-implementation"></a>

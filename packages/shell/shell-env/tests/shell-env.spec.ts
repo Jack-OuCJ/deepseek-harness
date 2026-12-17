@@ -6,16 +6,17 @@
 
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, assert, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import { ShellEnvRegistry } from '@deepseek-ai/dsh-shell-env'
 import * as BashEnvPlugin from '@deepseek-ai/dsh-shell-env'
 import { brandString } from '@deepseek-ai/dsh-brand'
 
+const redacted: unknown = expect.not.stringContaining('private')
 const testToolSignal = new AbortController().signal
 
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks() })
@@ -41,6 +42,209 @@ function execution(sessionId?: string): ToolExecution {
 }
 
 describe('ShellEnvRegistry', () => {
+  it('isolates host policy snapshots by agent and target without publishing ordinary keys', () => {
+    const registry = new ShellEnvRegistry(new Context())
+    const managed = execution('managed').agent
+    const delta = { PATH: '/tools', GH_TOKEN: undefined, GIT_ASKPASS: '' }
+    const dispose = registry.registerExecutionEnv({
+      name: 'deployment',
+      resolve: (agent, target) => agent === managed && target === 'local' ? delta : undefined,
+    })
+    const first = registry.executionEnv(managed, 'local')
+    delta.PATH = '/next'
+    expect(first).toStrictEqual({ PATH: '/tools', GH_TOKEN: undefined, GIT_ASKPASS: '' })
+    expect(Object.isFrozen(first)).toBe(true)
+    expect(registry.executionEnv(managed, 'local')?.PATH).toBe('/next')
+    expect(registry.executionEnv(managed, 'subagent')).toBeUndefined()
+    expect(registry.executionEnv(execution('ordinary').agent, 'local')).toBeUndefined()
+    expect(registry.list()).toEqual([])
+    dispose()
+    expect(registry.executionEnv(managed, 'local')).toBeUndefined()
+  })
+
+  it.each(['dSh_FAKE', 'GH_TOKEN', 'apiKey', 'bad=name', 'bad\0name', ''])('rejects unsafe assignments to %s', (key) => {
+    const registry = new ShellEnvRegistry(new Context())
+    registry.registerExecutionEnv({ name: 'unsafe', resolve: () => ({ [key]: 'private' }) })
+    expect(() => registry.executionEnv(undefined, 'local')).toThrow(expect.objectContaining({
+      name: 'ShellEnvError', code: 'SHELL_ENV_CONTRIBUTION_INVALID', message: redacted,
+    }))
+  })
+
+  it('rejects conflicting overrides and removals in either order', () => {
+    const registry = new ShellEnvRegistry(new Context())
+    const set = { name: 'set', resolve: () => ({ PATH: '/bin' }) }
+    const remove = { name: 'remove', resolve: () => ({ PATH: undefined }) }
+    for (const pair of [[set, remove], [remove, set]]) {
+      const disposers = pair.map(policy => registry.registerExecutionEnv(policy))
+      expect(() => registry.executionEnv(undefined, 'local')).toThrow(/conflict/i)
+      for (const dispose of disposers) dispose()
+    }
+  })
+
+  it('checks names and Windows key aliases even when a policy requests removal', () => {
+    const registry = new ShellEnvRegistry(new Context())
+    const policy = { name: 'a', resolve: () => ({ Path: undefined }) }
+    registry.registerExecutionEnv(policy)
+    expect(() => registry.registerExecutionEnv(policy)).toThrow(/unique/)
+    expect(() => registry.registerExecutionEnv({ ...policy, name: '' })).toThrow(/non-empty/)
+    registry.registerExecutionEnv({ name: 'b', resolve: () => ({ PATH: '/tools' }) })
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
+    expect(() => registry.executionEnv(undefined, 'local')).toThrow(/conflict/i)
+  })
+
+  it('denies remote forwarding and redacts resolver failures', () => {
+    const registry = new ShellEnvRegistry(new Context())
+    registry.registerExecutionEnv({
+      name: 'deployment',
+      resolve: (_agent, target) => {
+        if (target === 'remote') return { PATH: '/private' }
+        throw new Error('private')
+      },
+    })
+    for (const target of ['remote', 'local'] as const) {
+      expect(() => registry.executionEnv(undefined, target)).toThrow(expect.objectContaining({
+        name: 'ShellEnvError', code: 'SHELL_ENV_POLICY_UNAVAILABLE', message: redacted,
+      }))
+    }
+  })
+
+  it('cancels and drains first-registration lookups before disposing the registry', async () => {
+    const ctx = new Context()
+    const agent = execution('existing').agent
+    assert.isDefined(agent)
+    Object.assign(agent.session.header, { origin: 'subagent', parentSession: 'middle' })
+    const release = Promise.withResolvers<undefined>()
+    const stat = vi.fn(async (id: string, _options: { signal?: AbortSignal }) => {
+      await release.promise
+      return { header: { id, parentSession: 'root' } }
+    })
+    ctx.reflect.provide('agents', { get: () => undefined, list: () => [agent] })
+    ctx.reflect.provide('sessionPersistence', { stat })
+    const fiber = await ctx.plugin(BashEnvPlugin)
+    ctx.shellEnv.requireExecutionEnv('deployment', brandString<SessionId>('root'))
+    const signal = stat.mock.calls[0]?.[1].signal
+    let disposed = false
+    const stopping = fiber.dispose().then(() => { disposed = true })
+    try {
+      await vi.waitFor(() => { expect(signal?.aborted).toBe(true) })
+      expect(disposed).toBe(false)
+    } finally {
+      release.resolve(undefined)
+      await stopping
+    }
+    expect(stat).toHaveBeenCalledTimes(1)
+    await ctx.fiber.dispose()
+  })
+
+  it('tracks existing Sessions when the first policy becomes mandatory and fails closed without storage', async () => {
+    const ctx = new Context()
+    const registry = new ShellEnvRegistry(ctx)
+    const agent = execution('restored').agent
+    assert.isDefined(agent)
+    Object.assign(agent.session.header, { origin: 'subagent', parentSession: 'unloaded' })
+    await ctx.serial('agent/created', { agent, source: 'resume' })
+    expect(registry.executionEnv(agent, 'local')).toBeUndefined()
+    const id = brandString<SessionId>('managed')
+    registry.requireExecutionEnv('first', id)
+    registry.requireExecutionEnv('second', id)
+    await ctx.serial('agent/created', { agent, source: 'resume', signal: testToolSignal })
+    expect(() => registry.executionEnv(agent, 'local')).toThrow(/pending/i)
+    await ctx.fiber.dispose()
+  })
+
+  it('blocks a cold nested recovery during disposal until the persisted chain is verified', async () => {
+    const ctx = new Context()
+    const registry = new ShellEnvRegistry(ctx)
+    const root = execution('root').agent
+    const child = execution('child').agent
+    const nested = execution('nested').agent
+    assert.isDefined(root)
+    assert.isDefined(child)
+    assert.isDefined(nested)
+    Object.assign(child.session.header, { parentSession: 'root', origin: 'subagent' })
+    Object.assign(nested.session.header, { parentSession: 'child', origin: 'subagent' })
+    registry.requireExecutionEnv('deployment', root.session.header.id)
+    const gate = Promise.withResolvers<undefined>()
+    ctx.reflect.provide('sessionPersistence', { stat: async (id: string) => {
+      await gate.promise
+      return { header: id === 'root' ? root.session.header : child.session.header }
+    } })
+    const creating = ctx.serial('agent/created', { agent: nested, source: 'resume', signal: testToolSignal })
+    try {
+      expect(() => registry.executionEnv(nested, 'local')).toThrow(/pending/i)
+    } finally { gate.resolve(undefined); await creating }
+    expect(() => registry.executionEnv(nested, 'subagent')).toThrow(/required/i)
+    await ctx.fiber.dispose()
+  })
+
+  it.each(['failed', 'mismatch', 'cycle'])('allows an ordinary retry after a %s lookup', async (reason) => {
+    const ctx = new Context()
+    const registry = new ShellEnvRegistry(ctx)
+    const first = execution('restored').agent
+    const retry = execution('restored').agent
+    const parent = execution('personal').agent
+    assert.isDefined(first)
+    assert.isDefined(retry)
+    assert.isDefined(parent)
+    registry.requireExecutionEnv('deployment', brandString<SessionId>('unrelated'))
+    let readable = false
+    ctx.reflect.provide('sessionPersistence', { stat: async () => {
+      if (readable) return { header: parent.session.header }
+      if (reason === 'failed') throw new Error('private')
+      if (reason === 'cycle') return { header: { ...parent.session.header, parentSession: 'restored' } }
+      return undefined
+    } })
+    for (const agent of [first, retry]) {
+      Object.assign(agent.session.header, { origin: 'subagent', parentSession: 'personal' })
+      await ctx.serial('agent/created', { agent, source: 'resume' })
+      if (!readable) expect(() => registry.executionEnv(agent, 'local')).toThrow(/pending/i)
+      else expect(registry.executionEnv(agent, 'local')).toBeUndefined()
+      readable = true
+    }
+    await ctx.fiber.dispose()
+  })
+
+  it('keeps required policies fail-closed across disposal, recovery and plugin replacement', async () => {
+    const ctx = new Context()
+    const registry = new ShellEnvRegistry(ctx)
+    const managed = execution('managed').agent
+    const child = execution('child').agent
+    assert.isDefined(managed)
+    assert.isDefined(child)
+    const parentSession = managed.session.header.id
+    Object.assign(child.session.header, { parentSession, origin: 'subagent' })
+    ctx.reflect.provide('agents', { get: () => managed, list: () => [managed, child] })
+    registry.requireExecutionEnv('deployment', parentSession)
+    expect(() => registry.executionEnv(child, 'local')).toThrow(/required/i)
+    await ctx.serial('agent/created', { agent: child, source: 'resume' })
+    const fiber = await ctx.plugin({
+      inject: ['shellEnv'],
+      apply(inner: Context) {
+        inner.shellEnv.registerExecutionEnv({ name: 'deployment', resolve: () => ({ PATH: '/first' }) })
+      },
+    })
+    expect(registry.executionEnv(child, 'local')).toEqual({ PATH: '/first' })
+    await fiber.dispose()
+    for (const agent of [managed, execution('managed').agent, child]) {
+      expect(() => registry.executionEnv(agent, 'subagent')).toThrow(expect.objectContaining({ code: 'SHELL_ENV_POLICY_UNAVAILABLE' }))
+    }
+    const side = execution('side').agent
+    assert.isDefined(side)
+    Object.assign(side.session.header, { parentSession, origin: 'side' })
+    expect(registry.executionEnv(side, 'local')).toBeUndefined()
+    Object.assign(side.session.header, { parentSession, origin: undefined })
+    await ctx.serial('agent/created', { agent: side, source: 'resume' })
+    expect(() => registry.executionEnv(side, 'local')).toThrow(/required/i)
+    const empty = registry.registerExecutionEnv({ name: 'deployment', resolve: () => ({}) })
+    expect(() => registry.executionEnv(managed, 'local')).toThrow(/required/i)
+    empty()
+    const skipped = registry.registerExecutionEnv({ name: 'deployment', resolve: () => undefined })
+    expect(() => registry.executionEnv(managed, 'local')).toThrow(/required/i)
+    skipped()
+    registry.registerExecutionEnv({ name: 'deployment', resolve: () => ({ PATH: '/second' }) })
+    expect(registry.executionEnv(managed, 'local')).toEqual({ PATH: '/second' })
+  })
+
   it('collects unconditional shell facts and the current agent session id', () => {
     const ctx = new Context()
     const registry = new ShellEnvRegistry(ctx, { dshHome: './test-dsh-home' })

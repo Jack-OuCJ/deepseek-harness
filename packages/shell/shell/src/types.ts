@@ -103,6 +103,12 @@ export interface ShellExecRequest {
    */
   env?: Record<string, string> | undefined
   /**
+   * Trusted local policy for this command, applied after {@link env} and
+   * before {@link dshEnv}. An `undefined` entry removes a variable; `''`
+   * sets an empty value. Omit when no policy applies. Never read from tool arguments.
+   */
+  executionEnv?: Readonly<Record<string, string | undefined>> | undefined
+  /**
    * Harness-owned `DSH_*` variables for this execution (typed to managed
    * keys). Executors discard ambient `DSH_*` entries before merging this
    * snapshot last, so an unavailable current fact cannot inherit a stale
@@ -141,7 +147,9 @@ export interface ShellExecSpec {
    * ordinary extra environment.
    */
   env?: Record<string, string> | undefined
-  /** Managed `DSH_*` snapshot (typed to managed keys); merges after {@link env}. */
+  /** Optional local policy snapshot; see {@link ShellExecRequest.executionEnv}. */
+  executionEnv?: ShellExecRequest['executionEnv']
+  /** Managed `DSH_*` snapshot (typed to managed keys); merges last. */
   dshEnv?: DshEnvironment | undefined
   /** Resolved sandbox policy; ignored by executors that do not confine. */
   sandboxPolicy: SandboxExecutionPolicy | undefined

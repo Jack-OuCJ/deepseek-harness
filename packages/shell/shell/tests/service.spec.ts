@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { ShellExecutor } from '@deepseek-ai/dsh-shell'
 import type { ShellExecRequest, ShellExecSpec, ShellExecution, ShellProcessRead } from '@deepseek-ai/dsh-shell'
@@ -72,6 +72,21 @@ describe('ShellExecutor service seam', () => {
     expect(proc.kill()).toBe(true)
     expect(proc.kill()).toBe(false) // already settled → no-op
     await proc.done
+  })
+
+  it('keeps one winning spelling per Windows environment variable', async () => {
+    class LocalExecutor extends StubExecutor {
+      override get supportsLocalExecutionEnv(): boolean { return true }
+      environment() {
+        const spec = this.resolve({ command: 'echo' })
+        return this.spawnEnvironment({ ...spec, env: { Path: 'caller', Other: 'caller' }, executionEnv: { PATH: 'managed', OTHER: undefined } }, { PATH: 'default' })
+      }
+    }
+    const ctx = new Context()
+    const executor = new LocalExecutor(ctx)
+    using _platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
+    expect(executor.environment()).toStrictEqual({ PATH: 'managed', OTHER: undefined })
+    await ctx.fiber.dispose()
   })
 
   it('reports no default sandbox mode or program from the task-free base seam', async () => {

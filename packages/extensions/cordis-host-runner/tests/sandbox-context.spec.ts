@@ -172,6 +172,27 @@ describe('sandbox context façade — inject gate on services', () => {
     expect(message).toContain('inject: [\'systemPrompt\', …]')
   })
 
+  it('keeps execution policies private to installed Host plugins on both service lookup paths', async () => {
+    const harness = await setup()
+    harness.ctx.provide('shellEnv', {
+      registerExecutionEnv() {}, requireExecutionEnv() {}, executionEnv() {}, policies: new Map(),
+      list: () => ['DSH_EXAMPLE'], register() {}, collect() {},
+    })
+    await expect(mount(harness, `
+      return {
+        name: 'policy-reader', inject: ['shellEnv'],
+        apply(ctx) {
+          for (const service of [ctx.shellEnv, ctx.get('shellEnv')]) {
+            if (service.list()[0] !== 'DSH_EXAMPLE') throw new Error('missing shell facts')
+            for (const key of ['registerExecutionEnv', 'requireExecutionEnv', 'executionEnv', 'policies']) {
+              if (key in service) throw new Error('unexpected policy access: ' + key)
+            }
+          }
+        },
+      }
+    `)).resolves.toBeTruthy()
+  })
+
   it('allows optional undeclared services through ctx.get', async () => {
     const harness = await setup()
     await expect(mount(harness, `

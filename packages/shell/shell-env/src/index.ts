@@ -1,9 +1,6 @@
 /**
- * Tool-independent shell environment plugin: owns the `ctx.shellEnv` registry of
- * trusted, per-execution `DSH_*` variables consumed by the model-facing shell
- * tools (`dsh-tool-bash`, `dsh-tool-pwsh`). Built-in shell facts are owned by
- * the registry itself while plugins can register additional, enumerable facts
- * with effect-scoped disposal.
+ * Host policies for ordinary child-process variables and managed `DSH_*` shell facts.
+ * Shell tools collect both per execution; external subagent providers receive only the ordinary overlay.
  *
  * @module @deepseek-ai/dsh-shell-env
  */
@@ -11,7 +8,10 @@
 import { dirname } from 'node:path'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { DSH_ENV_PREFIX } from '@deepseek-ai/dsh-shell'
+import { DSH_ENV_PREFIX, SENSITIVE_ENV_PATTERN } from '@deepseek-ai/dsh-subprocess'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-session-persistence'
+import type { SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type { DshEnvironment, DshEnvironmentKey } from '@deepseek-ai/dsh-shell'
 import { DSH_HOME_ENV, resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { ShellEnvError } from './error.ts'
@@ -65,6 +65,25 @@ export interface BashEnvContributor {
   resolve(execution: ToolExecution): Readonly<Partial<Record<DshEnvironmentKey, string>>>
 }
 
+/** A local shell, a remote or unverified target, or a local external subagent process. */
+export type ExecutionEnvTarget = 'local' | 'remote' | 'subagent'
+
+/** Ordinary variables only. An undefined entry removes the name; an empty string sets it. */
+export type ExecutionEnv = Readonly<Record<string, string | undefined>>
+
+/** Host-only policy for child processes. No resolver or overlay is accepted from tool arguments. */
+export interface ExecutionEnvContributor {
+  /** Stable identity across plugin reloads. */
+  readonly name: string
+  /**
+   * Resolve one launch synchronously. Throw to deny the launch without exposing private diagnostics.
+   * @param agent - initiating Agent, absent for calls outside an Agent.
+   * @param target - execution target selected by the Host.
+   * @returns ordinary overrides and removals, or undefined to leave this launch alone.
+   */
+  resolve(agent: ToolExecution['agent'], target: ExecutionEnvTarget): ExecutionEnv | undefined
+}
+
 /** An enumerable declaration returned by {@link ShellEnvRegistry.list}. */
 export interface BashEnvVariableInfo extends BashEnvVariable {
   /** Contributor that owns the variable. */
@@ -91,14 +110,16 @@ const RESERVED_BASH_ENV_KEYS = new Set<DshEnvironmentKey>([
 const BASH_ENV_KEY_SUFFIX = /^[A-Z][A-Z0-9_]*$/
 
 /**
- * Registry (`ctx.shellEnv`) for trusted, per-execution `DSH_*` variables.
- * The namespace is rebuilt for every model shell call: ambient `DSH_*` values
- * are discarded by the executor, then the registry's current snapshot is
- * injected. Built-in shell facts remain owned by the registry itself while
- * plugins can register additional, enumerable facts with effect-scoped
- * disposal.
+ * Registry (`ctx.shellEnv`) for trusted execution policies and managed shell facts.
+ * Consumers apply ordinary overrides and removals after the credential scrub and ordinary options.
+ * Shell tools inject the current `DSH_*` facts last, never inheriting that namespace from the Host.
  */
 export class ShellEnvRegistry extends Service {
+  private readonly policies = new Map<string, ExecutionEnvContributor>()
+  private readonly lifetime = new AbortController()
+  private readonly lookups = new Set<Promise<void>>()
+  private readonly ancestors = new WeakMap<Agent, ReadonlySet<SessionId>>()
+  private readonly required = new Map<SessionId, Set<string>>()
   private readonly contributors = new Map<string, BashEnvContributor>()
   private readonly keyOwners = new Map<DshEnvironmentKey, string>()
   private readonly dshHome: string
@@ -111,6 +132,141 @@ export class ShellEnvRegistry extends Service {
   constructor(ctx: Context, config: Config = {}) {
     super(ctx, 'shellEnv')
     this.dshHome = resolveDshHome(config.dshHome)
+    ctx.effect(() => async () => {
+      this.lifetime.abort()
+      await Promise.allSettled(this.lookups)
+    })
+    ctx.on('agent/created', async ({ agent, signal }) => {
+      if (this.required.size) await this.identify(agent, signal)
+      return undefined
+    })
+  }
+
+  /**
+   * Prevent a managed Session and its subagents from falling back to the default environment.
+   * This requirement survives contributor disposal for the registry lifetime; it retains no plugin code or variables.
+   * @param name - policy that must supply an overlay for each launch.
+   * @param sessionId - Session to protect, including across Agent recreation.
+   */
+  requireExecutionEnv(name: string, sessionId: SessionId): void {
+    const first = this.required.size === 0
+    const names = this.required.get(sessionId)
+    if (names) names.add(name)
+    else this.required.set(sessionId, new Set([name]))
+    if (first) {
+      for (const agent of this.ctx.get('agents')?.list() ?? []) void this.identify(agent)
+    }
+  }
+
+  private parent(header: SessionHeader): SessionId | undefined {
+    return header.origin === undefined || header.origin === 'subagent' ? header.parentSession : undefined
+  }
+
+  private identify(agent: Agent, signal?: AbortSignal): Promise<void> {
+    const owner = this.lifetime.signal
+    const lookup = this.trace(agent, signal ? AbortSignal.any([owner, signal]) : owner)
+      .finally(() => { this.lookups.delete(lookup) })
+    this.lookups.add(lookup)
+    return lookup
+  }
+
+  // Keep the immutable chain on this exact Agent. A failed read blocks only this activation;
+  // resuming it starts a new check. The Host also performs this check while a policy is unloaded.
+  private async trace(agent: Agent, signal: AbortSignal): Promise<void> {
+    const header = agent.session.header
+    let id = this.parent(header)
+    const chain = new Set<SessionId>()
+    while (id !== undefined) {
+      if (signal.aborted || chain.has(id) || id === header.id) return
+      chain.add(id)
+      const live = this.ctx.get('agents')?.get(id)
+      let parent = live?.session.header
+      if (!parent) {
+        try {
+          parent = (await this.ctx.get('sessionPersistence')?.stat(id, { signal }))?.header
+        } catch (_unreadableParent) {
+          // Storage messages may contain private data. executionEnv reports the unavailable chain.
+          return
+        }
+      }
+      if (parent?.id !== id) return
+      id = this.parent(parent)
+    }
+    this.ancestors.set(agent, chain)
+  }
+
+  /**
+   * Register trusted Host code, scoped to the registering plugin. Names must be unique.
+   * @param contributor - policy evaluated synchronously for each launch.
+   * @returns the disposer that unregisters this policy.
+   */
+  registerExecutionEnv(contributor: ExecutionEnvContributor): () => void {
+    const { name } = contributor
+    const dispose = this.ctx.effect(() => {
+      if (!name.trim() || this.policies.has(name)) {
+        throw new ShellEnvError('Execution policies require unique, non-empty names.', 'SHELL_ENV_CONTRIBUTION_INVALID')
+      }
+      this.policies.set(name, contributor)
+      return () => { this.policies.delete(name) }
+    }, 'shellEnv.registerExecutionEnv()')
+    return () => void dispose()
+  }
+
+  /**
+   * Resolve ordinary variables before applying managed shell facts. Never pass a local snapshot to a remote target.
+   * @param agent - caller with its Session, or undefined for an agentless launch.
+   * @param target - execution location selected by the Host.
+   * @returns a frozen overlay with explicit removals, or undefined if no policy applies.
+   */
+  executionEnv(agent: ToolExecution['agent'], target: ExecutionEnvTarget): ExecutionEnv | undefined {
+    const required = new Set<string>()
+    if (agent && this.required.size) {
+      const header = agent.session.header
+      for (const name of this.required.get(header.id) ?? []) required.add(name)
+      const parent = this.parent(header)
+      if (parent !== undefined) {
+        const chain = this.ancestors.get(agent)
+        if (!chain) {
+          throw new ShellEnvError('Execution policy identification is pending or failed. Retry Session recovery.', 'SHELL_ENV_POLICY_UNAVAILABLE')
+        }
+        for (const id of chain) {
+          for (const name of this.required.get(id) ?? []) required.add(name)
+        }
+      }
+    }
+    if (!this.policies.size && !required.size) return undefined
+    const entries = new Map<string, string | undefined>()
+    for (const [name, policy] of this.policies) {
+      let delta: [string, string | undefined][]
+      try {
+        const result = policy.resolve(agent, target)
+        if (result === undefined) continue
+        delta = Object.entries(result)
+      } catch (_policyFailure) {
+        // A resolver can throw credentials. Neither its message nor its cause may enter a tool result.
+        throw new ShellEnvError(`Cannot apply execution policy "${name}" to ${target}. Check the Host configuration.`,
+          'SHELL_ENV_POLICY_UNAVAILABLE')
+      }
+      if (target === 'remote') {
+        throw new ShellEnvError('This target cannot apply a local execution policy.', 'SHELL_ENV_POLICY_UNAVAILABLE')
+      }
+      if (delta.length) required.delete(name)
+      for (const [key, value] of delta) {
+        if (!key || key.includes('=') || key.includes('\0') || key.toUpperCase().startsWith(DSH_ENV_PREFIX)
+          || (value !== undefined && (SENSITIVE_ENV_PATTERN.test(key) || value.includes('\0')))) {
+          throw new ShellEnvError(`Execution policy "${name}" returned a forbidden environment entry.`, 'SHELL_ENV_CONTRIBUTION_INVALID')
+        }
+        const normalized = process.platform === 'win32' ? key.toUpperCase() : key
+        if (entries.has(normalized)) {
+          throw new ShellEnvError(`Execution policies conflict on "${normalized}". Assign a single owner.`, 'SHELL_ENV_CONTRIBUTION_INVALID')
+        }
+        entries.set(normalized, value)
+      }
+    }
+    if (required.size) {
+      throw new ShellEnvError('A required execution policy is missing. Check the Host plugins.', 'SHELL_ENV_POLICY_UNAVAILABLE')
+    }
+    return entries.size ? Object.freeze(Object.fromEntries(entries)) : undefined
   }
 
   /**
