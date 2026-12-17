@@ -16,7 +16,7 @@ Status: implemented
 
 ## 曾考虑的替代方案
 
-**恢复任意 `persona` 和 `toolFilter` 覆盖。** 这会让调用方逐次替换 preset 的行为，重新引入[由 preset 拥有组装的决策](../simplification/2026-10-09-preset-owned-subagent-composition.zh.md)已移除的另一套组装方式。角色只附加指令，权限模式固定为两种。
+**恢复任意 `persona` 和 `toolFilter` 覆盖。** 这会让调用方逐次替换 preset 的行为，重新引入[由 preset 拥有组装的决策](../../archived/simplification/2026-10-09-preset-owned-subagent-composition.md)已移除的另一套组装方式。角色只附加指令，权限模式固定为两种。
 
 **通过提示词要求子级保持只读。** 这不会改变工具执行权限。无论模型怎样响应指令，工具准入都会拒绝不获准的操作。
 
