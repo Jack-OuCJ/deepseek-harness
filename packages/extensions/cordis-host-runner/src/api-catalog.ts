@@ -7331,6 +7331,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'session', description: 'the session that owns the task.' }],
   },
   {
+    name: 'tool-jobs/wait',
+    mode: 'emit',
+    signature: '\'tool-jobs/wait\'(this: ReturnType<typeof agentCarrier>, event: JobWaitEvent): void',
+    summary: 'One live notification after an agent\'s wait and consuming read, including failed waits.',
+    description: 'One live notification after an agent\'s wait and consuming read, including failed waits. Listener failures do not change the result.',
+    parameters: [{ name: 'event', description: 'IDs, explicit timeout if supplied, effective budget, elapsed milliseconds and outcome.' }],
+  },
+  {
     name: 'tools/change',
     mode: 'emit',
     signature: '\'tools/change\'(): void',

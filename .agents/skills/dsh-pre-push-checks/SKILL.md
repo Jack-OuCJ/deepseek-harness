@@ -32,7 +32,7 @@ When the outgoing change adds or changes a resource-owning or asynchronous test,
 
 - **Package or script behavior:** run the owning Vitest file or focused test name. Add adjacent package tests when a shared contract changes; leave repository-wide coverage to CI unless the change is genuinely cross-cutting or the user requests it.
 - **Remote mock typing:** unbuilt `any` is an explicit local fallback, not strict evidence. Run `pnpm run typecheck` before handing off Remote/mock changes; rebuild missing, stale, or partial generated declarations before diagnosing remaining errors. Keep the exception in the [test proxy](../../../packages/test-support/remote-mock/README.md#remote-proxy), never in production Remote types, ambient flags, or copied signatures.
-- **Documentation, Agent Notes, catalogs, or doc-linked comments:** run `pnpm run doc-sync`; run full lint when the documentation workflow requires it.
+- **Documentation, skills, Agent Notes, catalogs, or doc-linked comments:** run `pnpm run doc-sync` and the applicable documentation checks. Use [changed-file lint](#changed-file-lint) for local lint.
 - **User-visible UI:** use the [UI change workflow](../dsh-client-ui-ux/SKILL.md#required-review-loop) and its [minimum checks](../dsh-client-ui-ux/SKILL.md#minimum-checks-for-affected-ui) to verify required inspection and new cumulative effects. Disclose missing checks; optional paperwork is not a substitute for inspecting the result. Reuse valid evidence; ordinary changes do not need a separate full-audit report at push time. Keep existing test, GUI GIF and designer/product approval requirements. Tests alone do not establish visual acceptance.
 - **Model-, editor-, CLI-, or terminal-visible output:** run the focused keyless snapshot or real runnable-example scenario that owns the output.
 - **Expected-output placement:** a test whose selected recorded Session generation is replay input and expected persisted output belongs under top-level `snapshots/`, with `snapshot.yml` naming its shipped `dsh` profile and composition/header pin. Canonical parent files are `session[.vN].jsonl`, children are `session.<ordinal>[.vN].jsonl`, and the harness selects the highest generation per role. ARIA, geometry, generator, CLI, and unit expectations without that Session round trip stay beside their owning test under `tests/expected/`; do not place them in `snapshots/` or give them a `*.snapshot.ts` owner. Use the owning `test:expected`, `test:web`, or `test` lane.
@@ -51,6 +51,12 @@ pnpm run test:snapshot snapshots/session/headless.snapshot.ts -t 'cordis-inspect
 ```
 
 This applies to these pnpm scripts; npm and other launchers retain their own argument-forwarding syntax. Check the reported selected test count before treating a filtered run as focused evidence.
+
+### Changed-file lint
+
+1. From the repository root, combine `git diff --diff-filter=AMR --name-only -z <mergeBaseSha> --` with the [scope report](#inspect-the-outgoing-change)'s untracked additions. Keep each existing regular file once: additions, modifications and rename destinations only. Check unchanged callers through tests or types, not by expanding lint.
+2. If there are candidates, run `pnpm exec tsx scripts/run-oxlint.ts --debug=files <paths...>` to check which files Oxlint selects. Pass each literal path as a separate quoted argument prefixed with `./`. Never pass directories, globs or an empty list. The root lint scripts include `.` even with extra arguments.
+3. If either list is empty, report lint skipped and why. Otherwise ensure host declarations are current (`pnpm exec tsx scripts/compile-referenced-projects.ts host-contracts` if needed), then run `pnpm exec tsx scripts/run-oxlint.ts <selected-paths...>` with only the selected files. Report the targets and result; selection errors or unexpected file counts require investigation, not a pass.
 
 ### Focus unit coverage on the affected source
 

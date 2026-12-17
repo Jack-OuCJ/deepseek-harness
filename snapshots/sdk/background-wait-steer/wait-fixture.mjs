@@ -18,9 +18,8 @@ const STEERED_RESULT = 'producer ready\n[status: running, user steered]'
 export function apply(ctx) {
   let owner
   let id
-  let steered = false
   let barrierError
-  let released
+  const releases = []
   const originalWait = ctx.jobs.wait.bind(ctx.jobs)
 
   /**
@@ -42,8 +41,12 @@ export function apply(ctx) {
   ctx.effect(() => {
     ctx.jobs.wait = (...args) => {
       const pending = originalWait(...args)
-      if (owner === undefined || steered) return pending
-      steered = true
+      if (owner === undefined || args[2] !== owner.id) return pending
+      if (args[1] !== 300_000) barrierError = new Error(`unexpected wait budget: ${args[1]}`)
+      if (releases.length === 1) {
+        owner.steer(createUserMessage({ content: [{ type: 'text', text: 'RELAY_WHILE_WAITING' }], source: { kind: 'wait-fixture', form: 'relay' } }))
+        return pending
+      }
       id = args[0]
       // The registry registers its waiter before returning this promise, so the
       // steer below always lands on a live wait rather than a settled job.
@@ -64,20 +67,22 @@ export function apply(ctx) {
 
   ctx.on('tools/result', (exec, result) => {
     if (exec.name !== 'job_output') return
-    released = {
+    releases.push({
       isError: result.isError === true,
       text: result.content.flatMap(block => block.type === 'text' ? [block.text] : []).join(''),
       producer: ctx.jobs.get(id, owner.id).status,
-    }
+    })
   })
 
   ctx.on('agent/turn-stopping', async ({ agent }) => {
     if (agent !== owner) return
     if (barrierError !== undefined) throw barrierError
-    if (released === undefined) throw new Error('the steered wait returned no result')
-    if (released.isError) throw new Error(`the steered wait failed: ${released.text}`)
-    if (released.text !== STEERED_RESULT) throw new Error(`the steered wait returned ${JSON.stringify(released.text)}`)
-    if (released.producer !== 'running') throw new Error('the released wait stopped the producer')
+    const expected = [STEERED_RESULT, '(no new output)\n[status: running, relay received]']
+    if (releases.length !== expected.length) throw new Error(`expected two wait results, got ${releases.length}`)
+    for (const [index, result] of releases.entries()) {
+      if (result.isError || result.text !== expected[index]) throw new Error(`wait ${index} returned ${JSON.stringify(result.text)}`)
+      if (result.producer !== 'running') throw new Error('the released wait stopped the producer')
+    }
     const input = agent.session.deriveMessages()
       .find(message => message.role === 'user' && JSON.stringify(message.content).includes(STEER_TEXT))
     if (input === undefined) throw new Error('steer was not admitted for the next step')

@@ -338,6 +338,8 @@ interface JobRead {
 
 ## Events
 
+A `tool-jobs/wait` event describes one agent's `job_output` wait, not the job's lifetime. Match `JobWaitEvent` by `sessionId`, `jobId` and `callId`. Compare `requestedMs` (absent for the default) with the effective `budgetMs` and measured `elapsedMs`. The `reason` distinguishes a terminal read (`terminal`), a live job after timeout or input (`timeout` or `interrupted`), caller cancellation (`cancelled`) and failure (`error`). A terminal read does not imply a successful command. This live event carries neither output nor message content and is not a Session record.
+
 The registry announces every commit through one filtered stream. Lifecycle events carry the projection after the commit they announce; `settled` names its cause so a completion reporter can skip a teardown; `output` carries only the id and the new total, so observers read from their own cursor and the registry never pushes payloads.
 
 ```ts type-equiv
@@ -562,4 +564,28 @@ abstract attachController(name: string): () => void
 Types: [SessionId](core.md)
 
 Source: [`packages/jobs/jobs/src/index.ts`](../../packages/jobs/jobs/src/index.ts)
+
+<a id="tool-jobs-events"></a>
+
+### `tool-jobs/*` events
+
+<a id="tool-jobswait--emit"></a>
+
+#### `tool-jobs/wait` — emit
+
+One live notification after an agent's wait and consuming read, including failed waits. Listener failures do not change the result.
+
+```ts cordis-catalog
+/**
+ * One live notification after an agent's wait and consuming read, including failed waits.
+ * Listener failures do not change the result.
+ * @param event - IDs, explicit timeout if supplied, effective budget, elapsed milliseconds and outcome.
+ * @mode emit
+ */
+'tool-jobs/wait'(this: ReturnType<typeof agentCarrier>, event: JobWaitEvent): void
+```
+
+Types: [agentCarrier](core.md)
+
+Source: [`packages/jobs/tool-jobs/src/index.ts`](../../packages/jobs/tool-jobs/src/index.ts)
 <!-- END GENERATED cordis-surface -->
