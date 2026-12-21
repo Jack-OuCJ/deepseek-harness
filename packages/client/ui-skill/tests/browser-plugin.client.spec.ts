@@ -177,6 +177,71 @@ describe('apply', () => {
     }])
   })
 
+  it('prioritizes matching skills on search and keeps the same-named command selectable', async () => {
+    const ctx = new Context()
+    const sessions = new TestSessions(async (action) => { await action() }, ctx)
+    onTestFinished(async () => {
+      await sessions.disposeScopes()
+      await ctx.fiber.dispose()
+    })
+    ctx.provide('sessions', sessions)
+    ctx.provide('sidebarRight', { openResource: vi.fn() })
+    providePresentation(ctx)
+    const name = 'ego-browser'
+    const skills = [name, 'route-ego'].map(skill => ({ name: skill, description: 'Browse', modelInvocable: true }))
+    new TestRemote(ctx, { skills: { list: listOk(skills) } })
+    await ctx.plugin(InputTriggerService).await()
+    const triggers = ctx.get('inputTriggers') as InputTriggerService
+    const claim = { name, token: '/ego-browser ', submit: async () => ({ kind: 'success' as const }) }
+    const matchEnter = vi.fn(async () => ({ claim }))
+    ctx.effect(() => triggers.registerSource({
+      trigger: '/', name: 'command', matchEnter,
+      candidates: (_, { query }) => Promise.resolve([name, 'route-ego', 'ego-browsers']
+        .filter(row => row.includes(query)).map(row => ({ name: row, hint: '<arguments>' }))),
+      onPick: ({ candidate }) => ({ claim: { ...claim, name: candidate.name } }),
+    }), 'test: command')
+    await ctx.plugin({ inject: [...inject], apply }).await()
+    await sessions.add({ id: 's1' })
+    sessions.retainFor(ctx, sid('s1'))
+    const scope = sessions.binding(sid('s1'))!.ctx
+    const claimed: string[] = []
+    scope.on('slash/input-begin-command', (req) => { claimed.push(req.claim.name); return true })
+    const inserted: string[] = []
+    scope.on('slash/input-insert-text', ({ text }) => { inserted.push(text); return true })
+    const controller = triggers.sessionOf(scope)
+    const search = async (draft: string, revision: number) => {
+      controller.track(draft, draft.length, { tier: 'plain' }, revision)
+      await vi.waitFor(() => expect(controller.menu.getSnapshot().groups.map(g => g.status)).toEqual(['ready', 'ready']))
+      return controller.menu.getSnapshot()
+    }
+    expect((await search('/', 1)).highlight?.source).toBe('command')
+    expect((await search('/ego', 2)).highlight?.source).toBe('skill')
+    expect((await search('/ego-browsers', 3)).highlight?.source).toBe('command')
+    const results = await search('/ego', 4)
+    expect(results.groups.map(g => g.source)).toEqual(['skill', 'command'])
+    expect(results.highlight).toEqual({ source: 'skill', index: 0 })
+    expect(controller.arbitrate('enter', false)).toBe('pick-highlighted')
+    expect(inserted).toEqual(['/ego-browser '])
+    expect(claimed).toEqual([])
+
+    const line = '/ego-browser open'
+    const submit = () => controller.adjudicate(line, new AbortController().signal, { attachments: 0 })
+    controller.track(line, line.length, { tier: 'plain' }, 5)
+    expect(await submit()).toBeUndefined()
+    expect(matchEnter).not.toHaveBeenCalled()
+    controller.track('', 0, { tier: 'plain' }, 6)
+    controller.track(line, line.length, { tier: 'plain' }, 7)
+    expect(await submit()).toEqual({ claim })
+
+    await search('/ego', 8)
+    controller.arbitrate('down', false)
+    expect(controller.menu.getSnapshot().highlight).toEqual({ source: 'skill', index: 1 })
+    controller.arbitrate('down', false)
+    expect(controller.arbitrate('tab', false)).toBe('pick-highlighted')
+    expect(claimed).toEqual([name])
+    expect(inserted).toHaveLength(1)
+  })
+
   it('registers the "/" skill source; disposal frees the name (HMR safety)', async () => {
     const ctx = new Context()
     onTestFinished(async () => { await ctx.fiber.dispose() })

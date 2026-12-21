@@ -163,6 +163,10 @@ export interface InputTriggerSource {
   readonly name: string
   /** Menu group display order (lower = higher in the list; default 0). */
   readonly order?: number
+  /** Menu order for a nonempty query. Defaults to `order`; does not affect command matching. */
+  readonly searchOrder?: number
+  /** A leading plain-text pick stays prompt text, not a command, until its token changes. */
+  readonly promptOnPick?: boolean
   /** Whether the menu renders the source-title row; defaults to true. */
   readonly showGroupTitle?: boolean
   candidates(session: ClientSessionContext, req: CandidateRequest): Promise<readonly InputTriggerCandidate[]>

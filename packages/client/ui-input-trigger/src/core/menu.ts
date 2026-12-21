@@ -40,6 +40,7 @@ export function seedGroups(
       items: [],
     })),
     highlight: null,
+    highlightMode: 'default',
   }
 }
 
@@ -79,6 +80,12 @@ function settledHighlight(highlight: MenuState['highlight'], groups: MenuState['
   return firstHighlight(groups)
 }
 
+function settleGroups(state: MenuState, groups: MenuState['groups']): MenuState {
+  const highlight = settledHighlight(state.highlight, groups)
+  if (highlight === state.highlight) return { ...state, groups }
+  return { ...state, groups, highlight, highlightMode: 'default' }
+}
+
 /** Flatten ready items into (source, index) positions in group order. */
 function positions(groups: MenuState['groups']): { source: string; index: number }[] {
   const out: { source: string; index: number }[] = []
@@ -111,6 +118,7 @@ export const menuReduce: MenuReduce = (state, ev) => {
     case 'hit': {
       if (ev.hit === null) return closed(state)
       return {
+        ...state,
         open: true,
         hit: ev.hit,
         generation: state.generation + 1,
@@ -131,16 +139,14 @@ export const menuReduce: MenuReduce = (state, ev) => {
       const groups = state.groups.map((g, i) =>
         i === idx ? { ...g, status: 'ready' as const, items } : g)
       if (allReadyEmpty(groups)) return closed(state)
-      const highlight = settledHighlight(state.highlight, groups)
-      return { ...state, groups, highlight }
+      return settleGroups(state, groups)
     }
     case 'source-failed': {
       if (!state.open || ev.generation !== state.generation) return state
       if (!state.groups.some(g => g.source === ev.source)) return state
       const groups = state.groups.filter(g => g.source !== ev.source)
       if (groups.length === 0 || allReadyEmpty(groups)) return closed(state)
-      const highlight = settledHighlight(state.highlight, groups)
-      return { ...state, groups, highlight }
+      return settleGroups(state, groups)
     }
     case 'move': {
       if (!state.open) return state
@@ -153,7 +159,7 @@ export const menuReduce: MenuReduce = (state, ev) => {
         : (at + ev.dir + pos.length) % pos.length]
       if (next === undefined) return state
       if (hl && next.source === hl.source && next.index === hl.index) return state
-      return { ...state, highlight: next }
+      return { ...state, highlight: next, highlightMode: 'manual' }
     }
     case 'hover': {
       if (!state.open) return state
@@ -161,7 +167,7 @@ export const menuReduce: MenuReduce = (state, ev) => {
       if (target === null) return state
       const hl = state.highlight
       if (hl && hl.source === target.source && hl.index === target.index) return state
-      return { ...state, highlight: target }
+      return { ...state, highlight: target, highlightMode: 'manual' }
     }
     case 'close':
       return closed(state)

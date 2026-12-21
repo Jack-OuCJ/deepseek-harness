@@ -42,6 +42,8 @@ export interface MenuState {
     readonly status: 'pending' | 'ready'
     readonly items: readonly InputTriggerCandidate[]
   }[]
+  /** Manual choices survive refinement; waiting prevents a reordered menu from submitting the draft. */
+  readonly highlightMode?: 'default' | 'manual' | 'waiting'
   readonly highlight: { readonly source: string; readonly index: number } | null
 }
 
