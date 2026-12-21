@@ -36,9 +36,13 @@ function dismissedHit(dismissed: DismissedHit, hit: TriggerHit): boolean {
     && dismissed.start === hit.span.start && dismissed.end === hit.span.end
 }
 
-/** Roster access the controller borrows from the root service (registration order preserved). */
+function leadingToken(text: string): string | undefined {
+  return text.match(/\S+/u)?.[0]
+}
+
+/** Trigger groups in menu order, or all sources in registration order. */
 export interface SourceRoster {
-  sources(trigger: string): readonly InputTriggerSource[]
+  sources(trigger: string, searching?: boolean): readonly InputTriggerSource[]
   all(): readonly InputTriggerSource[]
 }
 
@@ -96,6 +100,8 @@ export class InputTriggerController {
    * (a new query) or moving to another token clears it.
    */
   private dismissed: DismissedHit | null = null
+  /** An explicit menu choice, independent of the argument text that follows it. */
+  private promptToken: string | undefined
   /** Whether the open menu was reached by a drill pick; cleared with the menu. */
   private drilled = false
   private fetch: AbortController | null = null
@@ -125,6 +131,9 @@ export class InputTriggerController {
    */
   track(draft: string, caret: number, guard: TriggerGuard, draftRev: number): void {
     if (this.disposed) return
+    if (this.promptToken !== undefined && (guard.tier === 'claimed' || leadingToken(draft) !== this.promptToken)) {
+      this.promptToken = undefined
+    }
     const launched = this.launcher.getSnapshot() !== null
     this.clearLauncher()
     const raw = detectTrigger(draft, caret, guard)
@@ -162,14 +171,21 @@ export class InputTriggerController {
       && prev.hit.span.start === hit.span.start && prev.hit.span.end === hit.span.end
     this.hit = hit
     if (same) return
-    const roster = this.deps.roster.sources(hit.trigger)
+    const searching = hit.query !== ''
+    const roster = this.deps.roster.sources(hit.trigger, searching)
     if (roster.length === 0) {
       this.stopFetch()
       this.reduce({ type: 'close' })
       return
     }
     if (launched || !prev.open || prev.hit === null || prev.hit.trigger !== hit.trigger) {
-      this.menu.set(seedGroups(this.menu.getSnapshot(), roster))
+      this.menu.set(seedGroups(prev, roster))
+    } else if (roster.some(source => source.searchOrder !== undefined)) {
+      const reordered = searching !== Boolean(prev.hit.query)
+      const fallback = prev.highlight !== null && prev.highlight.source !== roster[0]?.name
+      if (reordered || (fallback && prev.highlightMode !== 'manual')) {
+        this.menu.set({ ...seedGroups(prev, roster), highlightMode: 'waiting' })
+      }
     }
     this.reduce({ type: 'hit', hit })
     this.refreshHeaders(hit, roster)
@@ -266,6 +282,7 @@ export class InputTriggerController {
     if (composing || this.disposed) return 'pass'
     const state = this.menu.getSnapshot()
     if (!state.open) return 'pass'
+    if (state.highlightMode === 'waiting' && (key === 'enter' || key === 'tab')) return 'consumed'
     switch (key) {
       case 'up': {
         this.reduce({ type: 'move', dir: -1 })
@@ -322,6 +339,7 @@ export class InputTriggerController {
     const hit = this.hit
     if (this.disposed || hit === null || hit.position !== 'leading') return false
     const token = hit.trigger + hit.query
+    if (token === this.promptToken) return false
     const projection = this.project()
     for (const src of this.deps.roster.sources(hit.trigger)) {
       if (src.matchSpace === undefined) continue
@@ -373,7 +391,7 @@ export class InputTriggerController {
   }
 
   /**
-   * Enter last adjudication: polls sources' matchEnter in registration
+   * Enter keeps explicit prompt picks as text. Otherwise it polls matchEnter in registration
    * order, first non-undefined wins. The outcome returns to the caller (the
    * input machine applies it inside the same submit attempt — no event).
    * @param line - trimmed draft; the leading char selects the trigger roster.
@@ -384,6 +402,10 @@ export class InputTriggerController {
    * the caller must not silently downgrade.
    */
   async adjudicate(line: string, signal: AbortSignal, envelope: SubmitEnvelope): Promise<PickOutcome> {
+    if (this.promptToken !== undefined && leadingToken(line) === this.promptToken) {
+      signal.throwIfAborted()
+      return undefined
+    }
     const projection = this.project()
     for (const src of this.deps.roster.all()) {
       if (signal.aborted) {
@@ -611,7 +633,13 @@ export class InputTriggerController {
     // a header off a draft nobody descended into — one that would name a
     // directory while hiding the locations its rows still need.
     this.drilled = action === 'drill'
-    if (!this.execute(outcome, hit.span)) this.drilled = false
+    if (!this.execute(outcome, hit.span)) {
+      this.drilled = false
+      return
+    }
+    if (hit.position === 'leading' && action === 'pick' && outcome && outcome !== 'handled' && 'text' in outcome) {
+      this.promptToken = src.promptOnPick ? leadingToken(outcome.text) : undefined
+    }
   }
 
   /** Re-poll every header-bearing source in the hit roster and publish their crumbs. */

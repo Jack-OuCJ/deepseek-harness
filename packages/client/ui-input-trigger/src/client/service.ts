@@ -21,10 +21,15 @@ import type { InputTriggerServiceContract } from './contract.ts'
  * field assignment on `this`.
  */
 interface LiveState {
-  /** Registration order = menu group order = matchSpace/matchEnter poll order. */
+  /** Registration order breaks ties between equal menu priorities. */
   readonly sources: InputTriggerSource[]
   /** Per-session controllers; entries are deleted by their scope disposer. */
   readonly controllers: WeakMapWithValues<SessionBinding, InputTriggerController>
+}
+
+function menuOrder(source: InputTriggerSource, searching: boolean): number {
+  if (searching && source.searchOrder !== undefined) return source.searchOrder
+  return source.order ?? 0
 }
 
 /** The `ctx.inputTriggers` trigger pipeline service (root registry + controller resolution). */
@@ -100,7 +105,8 @@ export class InputTriggerService extends Service implements InputTriggerServiceC
       actx: binding.ctx,
       sessionId: id,
       roster: {
-        sources: trigger => live.sources.filter(s => s.trigger === trigger).sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
+        sources: (trigger, searching = false) => live.sources.filter(s => s.trigger === trigger)
+          .sort((a, b) => menuOrder(a, searching) - menuOrder(b, searching)),
         all: () => live.sources,
       },
     })

@@ -574,6 +574,26 @@ describe('pick / scoped input events', () => {
     expect(controller.menu.getSnapshot().open).toBe(false)
   })
 
+  it.each([true, false])('reserves only a successfully inserted leading prompt token (applied: %s)', async (applied) => {
+    const prompt = readySource('/', 'reference', [{ name: 'open' }], () => ({ text: '/open ' }))
+    const { controller, actx } = controllerBench([
+      { ...prompt.source, promptOnPick: true },
+      { ...readySource('/', 'command', []).source, matchSpace: () => 'handled', matchEnter: async () => 'handled' },
+    ])
+    actx.on('slash/input-insert-text', () => applied ? true : undefined)
+    controller.track('/o', 2, { tier: 'plain' }, 1)
+    await tick()
+    controller.pick('reference', 0)
+    controller.track('/open', 5, { tier: 'plain' }, 2)
+    expect(controller.onSpace()).toBe(!applied)
+    const submit = (line: string) => controller.adjudicate(line, new AbortController().signal, { attachments: 0 })
+    expect(await submit('/open')).toBe(applied ? undefined : 'handled')
+    controller.track('/opener', 7, { tier: 'plain' }, 3)
+    expect(await submit('/opener')).toBe('handled')
+    controller.track('/open', 5, { tier: 'plain' }, 4)
+    expect(await submit('/open')).toBe('handled')
+  })
+
   it('forwards a continuing text outcome so a directory pick keeps completion open', async () => {
     const { controller, actx } = pickBench(() => ({ text: '@src/', continue: true }))
     const texts: Array<{ text: string; continue?: boolean }> = []
@@ -1075,6 +1095,33 @@ describe('arbitrate', () => {
     controller.track('/g', 2, { tier: 'plain' }, 1)
     expect(controller.arbitrate('enter', false)).toBe('pass')
     expect(controller.arbitrate('tab', false)).toBe('pass')
+  })
+
+  it('waits for reordered groups but preserves a manually selected command during search', async () => {
+    const { inputTriggers, mint } = await serviceBench()
+    const commands = deferredSource('/', 'command')
+    const skills = deferredSource('/', 'skill', { order: 2, searchOrder: -1 })
+    inputTriggers.registerSource(commands.source)
+    inputTriggers.registerSource(skills.source)
+    const controller = inputTriggers.sessionOf(mint('a').actx)
+    const rows = [{ name: 'open' }, { name: 'options' }]
+    controller.track('/', 1, { tier: 'plain' }, 1)
+    commands.pending[0]!.resolve(rows)
+    skills.pending[0]!.resolve([])
+    await tick()
+    controller.track('/o', 2, { tier: 'plain' }, 2)
+    commands.pending[1]!.resolve(rows)
+    await tick()
+    expect(controller.arbitrate('enter', false)).toBe('consumed')
+    skills.pending[1]!.resolve([])
+    await tick()
+    controller.arbitrate('down', false)
+    controller.track('/op', 3, { tier: 'plain' }, 3)
+    expect(controller.arbitrate('tab', false)).toBe('consumed')
+    commands.pending[2]!.resolve(rows)
+    skills.pending[2]!.resolve([])
+    await tick()
+    expect(controller.menu.getSnapshot().highlight).toEqual({ source: 'command', index: 1 })
   })
 
   it('enter during a pending refinement is consumed: no pick, no submit fallthrough', async () => {
