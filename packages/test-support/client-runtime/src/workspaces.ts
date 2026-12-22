@@ -1,7 +1,7 @@
 /** Test-owned workspaces face: the renderer standard-kit observable plus recorded actions. */
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type {
-  IWorkspaces, WorkspaceId, WorkspaceSnapshot, WorkspaceView,
+  IWorkspaces, WorkspaceArchiveIdleSessionsResult, WorkspaceArchiveTarget, WorkspaceId, WorkspaceSnapshot, WorkspaceView,
 } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -191,6 +191,23 @@ export class TestWorkspaces implements IWorkspaces {
       draft.pinnedSessionIds = draft.pinnedSessionIds.filter(id => !added.includes(id))
     })
     return added
+  }
+
+  /**
+   * Record one batch. Stub for active Sessions or stale selections.
+   * @param workspaces - confirmed titles and unarchived members.
+   * @returns the stub result or all supplied members as newly archived.
+   */
+  async archiveIdleSessions(workspaces: readonly WorkspaceArchiveTarget[]): Promise<WorkspaceArchiveIdleSessionsResult> {
+    this.calls.push({ method: 'archiveIdleSessions', args: [workspaces] })
+    const stub = this.stubs.get('archiveIdleSessions')
+    if (stub !== undefined) return await (stub(workspaces) as Promise<WorkspaceArchiveIdleSessionsResult>)
+    const added = new Set(workspaces.flatMap(target => target.sessionIds))
+    await this.update((draft) => {
+      draft.archivedSessionIds = [...draft.archivedSessionIds, ...added]
+      draft.pinnedSessionIds = draft.pinnedSessionIds.filter(id => !added.has(id))
+    })
+    return { newlyArchivedSessionIds: [...added], activeSessionIds: [], changedWorkspaceIds: [] }
   }
 
   /**

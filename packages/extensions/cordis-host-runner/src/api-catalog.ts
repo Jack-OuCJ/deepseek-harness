@@ -6426,6 +6426,13 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the complete resulting archive set and the Sessions this call archived.',
       },
       {
+        signature: '@Remote({ resources: { workspace: request => request.workspaces.map(target => target.workspaceId), session: request => request.workspaces.flatMap(target => target.sessionIds), }, }) async archiveIdleSessions(request: WorkspaceArchiveIdleSessionsRequest): Promise<WorkspaceArchiveIdleSessionsValue>',
+        description: 'Archive confirmed idle Sessions without stopping work or scheduling cleanup. Owner only.',
+        parameters: [{ name: 'request', description: 'Workspace titles and unarchived members at confirmation.' }],
+        returns: 'the batch outcome and the owner\'s complete archive and pin sets.',
+        throws: ['`workspace/archive-check-failed` if activity checks fail or `workspace/archive-write-failed` if storage rejects the batch.'],
+      },
+      {
         signature: '@Remote(\'pinSession\') pinSession(request: WorkspacePinSessionRequest): Promise<WorkspacePinValue>',
         description: 'Surface one known unarchived Session ahead of unpinned Sessions.',
         parameters: [{ name: 'request', description: 'Session identity to pin.' }],
@@ -6554,6 +6561,13 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Archive every unarchived Session the Workspace accounts, in one durable write that also drops those Sessions\' pins. Archived members, the Workspace itself, and every accounting slot stay as they are, so each Session can be unarchived individually back to its position. The `workspace/session-activity` waterfall is asked once per candidate; when any candidate is active the call rejects with WorkspaceActiveSessionsError and writes nothing. A later Workspace deletion leaves the archive set unchanged.',
         parameters: [{ name: 'workspaceId', description: 'The Workspace whose Sessions are archived.' }],
         returns: 'the newly archived Session ids in Workspace order (empty when none remained), or `undefined` when no Workspace has that id.',
+      },
+      {
+        signature: 'archiveIdleSessions(workspaces: readonly WorkspaceArchiveTarget[]): Promise<WorkspaceArchiveIdleSessionsResult>',
+        description: 'Archive idle members in one write without stopping work or admitting archive cleanup.',
+        parameters: [{ name: 'workspaces', description: 'confirmed Workspace titles and unarchived member sets.' }],
+        returns: 'the newly archived members, active members and skipped Workspaces.',
+        throws: ['`workspace/archive-check-failed` before writing if a provider fails, or `workspace/archive-write-failed` if the archive and pin write fails. Neither commits the batch.'],
       },
       {
         signature: 'unarchiveSession(sessionId: SessionId): Promise<void>',
@@ -7499,11 +7513,19 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'request', description: 'owner, requested path (null validates the current directory), and the access\'s cancellation.' }, { name: 'next', description: 'perform validation and commit.' }],
   },
   {
+    name: 'workspace/reserve-idle-sessions',
+    mode: 'waterfall',
+    signature: '\'workspace/reserve-idle-sessions\'( reservation: { includes(header: SessionHeader): boolean; exclude(header: SessionHeader): void }, next: () => Promise<WorkspaceArchiveIdleSessionsResult>, ): Promise<WorkspaceArchiveIdleSessionsResult>',
+    summary: 'Hold waking input across a batch archive write.',
+    description: 'Hold waking input across a batch archive write. Reserve before calling `next()` and release after it settles, without waiting for a turn.',
+    parameters: [{ name: 'reservation', description: 'Check a Session and its subagent ancestors; exclude any that cannot be held.' }, { name: 'next', description: 'Delegate to the remaining providers and the archive write.' }],
+  },
+  {
     name: 'workspace/session-activity',
     mode: 'waterfall',
     signature: '\'workspace/session-activity\'( request: SessionActivityRequest, next: () => Promise<readonly SessionActivity[]>, ): Promise<readonly SessionActivity[]>',
     summary: 'Ask the composed providers what still runs for a session before it is archived.',
-    description: 'Ask the composed providers what still runs for a session before it is archived. A listener prepends its own SessionActivity entries to the result of `next()`; the registry\'s innermost callback returns an empty list, so a composition without providers archives freely. Any non-empty result refuses the archive without a write.',
+    description: 'Ask the composed providers what still runs for a session before it is archived. A listener prepends its own SessionActivity entries to the result of `next()`; the registry\'s innermost callback returns an empty list, so a composition without providers archives freely. Any non-empty result excludes this Session from a batch or refuses the entire single-Session or single-Workspace archive.',
     parameters: [{ name: 'request', description: 'the session about to be archived.' }, { name: 'next', description: 'delegate to the remaining providers.' }],
   },
   {
@@ -14291,8 +14313,24 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface WorkspaceArchiveAllSessionsValue extends WorkspaceArchiveValue {\n    readonly newlyArchivedSessionIds: readonly SessionId[];\n}',
   },
   {
+    name: 'WorkspaceArchiveIdleSessionsRequest',
+    declaration: 'export interface WorkspaceArchiveIdleSessionsRequest {\n    readonly workspaces: readonly WorkspaceArchiveTarget[];\n}',
+  },
+  {
+    name: 'WorkspaceArchiveIdleSessionsResult',
+    declaration: 'export interface WorkspaceArchiveIdleSessionsResult {\n    readonly newlyArchivedSessionIds: readonly SessionId[];\n    readonly activeSessionIds: readonly SessionId[];\n    readonly changedWorkspaceIds: readonly WorkspaceId[];\n}',
+  },
+  {
+    name: 'WorkspaceArchiveIdleSessionsValue',
+    declaration: 'export interface WorkspaceArchiveIdleSessionsValue extends WorkspaceArchiveValue, WorkspacePinValue {\n    readonly result: WorkspaceArchiveIdleSessionsResult;\n}',
+  },
+  {
     name: 'WorkspaceArchiveSessionRequest',
     declaration: 'export interface WorkspaceArchiveSessionRequest {\n    readonly sessionId: SessionId;\n    readonly stopActivity?: boolean;\n}',
+  },
+  {
+    name: 'WorkspaceArchiveTarget',
+    declaration: 'export interface WorkspaceArchiveTarget {\n    readonly workspaceId: WorkspaceId;\n    readonly title: string;\n    readonly sessionIds: readonly SessionId[];\n}',
   },
   {
     name: 'WorkspaceArchiveValue',

@@ -6,9 +6,11 @@
  */
 
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { SessionActivity, WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
+import type {
+  SessionActivity, WorkspaceArchiveIdleSessionsResult, WorkspaceArchiveTarget, WorkspaceId,
+} from '@deepseek-ai/dsh-workspace/types'
 
-export type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
+export type { WorkspaceArchiveIdleSessionsResult, WorkspaceArchiveTarget, WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 export type {
   SessionActivity, SessionActivityItem, SessionActivityKind, SessionActivityKindMap,
 } from '@deepseek-ai/dsh-workspace/types'
@@ -157,6 +159,16 @@ export interface WorkspaceArchiveAllSessionsRequest {
 export interface WorkspaceArchiveAllSessionsValue extends WorkspaceArchiveValue {
   /** Sessions this call archived, in Workspace order; empty when every member was already archived. */
   readonly newlyArchivedSessionIds: readonly SessionId[]
+}
+
+/** One confirmed batch of Workspace selections. */
+export interface WorkspaceArchiveIdleSessionsRequest {
+  readonly workspaces: readonly WorkspaceArchiveTarget[]
+}
+
+/** Batch outcome and complete owner state after archive admission. */
+export interface WorkspaceArchiveIdleSessionsValue extends WorkspaceArchiveValue, WorkspacePinValue {
+  readonly result: WorkspaceArchiveIdleSessionsResult
 }
 
 /** Session requested for pinning ahead of unpinned Sessions on grouping surfaces. */

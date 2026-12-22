@@ -7,6 +7,7 @@
  */
 import { defineStore, type EngineStoreHandle } from '@deepseek-ai/dsh-client-store'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { WorkspaceSection } from './task-days.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { reconcileManualOrder, type ArchivedFilter, type SessionRowState } from './tree.ts'
@@ -40,6 +41,8 @@ type SectionView = {
 /** Existing v5 preferences belong to Projects. Tasks start with the default grouped view. */
 type WorkspaceViewState = SectionView & {
   tasks?: SectionView
+  /** Only empty task Workspaces lack a Session archive marker. Absent before the first such archive. */
+  archivedEmptyTasks?: WorkspaceId[]
   groupExpansion: Record<string, boolean>
   sectionOrder?: SidebarSection[]
   /** Section and calendar keys survive changes to Workspace membership. Recent keeps its loose-group key. */
@@ -69,6 +72,7 @@ type WorkspaceViewActions = {
     section?: WorkspaceSection,
   ) => void
   setGroupExpanded: (draft: WorkspaceViewState, key: string, expanded: boolean) => void
+  archiveEmptyTasks: (draft: WorkspaceViewState, ids: readonly WorkspaceId[]) => void
   retainAccountKeys: (draft: WorkspaceViewState, workspaceKeys: readonly string[]) => void
   syncSessionOrders: (
     draft: WorkspaceViewState,
@@ -144,8 +148,12 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
         d.orderBy = mode
       },
       setGroupExpanded: (d, key: string, expanded: boolean) => { d.groupExpansion[key] = expanded },
+      archiveEmptyTasks: (d, ids) => {
+        d.archivedEmptyTasks = [...new Set([...(d.archivedEmptyTasks ?? []), ...ids])]
+      },
       retainAccountKeys: (d, workspaceKeys: readonly string[]) => {
         const retained = new Set(workspaceKeys)
+        if (d.archivedEmptyTasks) d.archivedEmptyTasks = d.archivedEmptyTasks.filter(id => retained.has(id))
         d.groupExpansion = Object.fromEntries(
           Object.entries(d.groupExpansion).filter(([key]) => retained.has(key)),
         )

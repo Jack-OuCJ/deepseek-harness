@@ -30,6 +30,8 @@ Client 入口提供 `ClientWorkspaceModel` 和 `createWorkspaceStateStream()`。
 
 Client 为 `workspace/follow` 启用 [Gateway 首帧重试](../gateway/README.zh.md#client-service-clientremote-ctx-key-remote)。如果迟迟收不到基线，模型会保留已有工作区，直到新基线到达。后续增量没有等待时限。收到当前连接的 `connection/resume` 事件时，Client 会重开已收到首帧的订阅，补齐工作区归属、置顶和归档状态的变化。如果订阅仍在等待首帧，Client 会等首帧到达后，再为等待期间收到的所有恢复通知统一刷新一次。
 
+仅所有者可以调用 `workspaces.archiveIdleSessions(workspaces)`，传入确认时每个工作区的 id、存储的标题和完整的未归档会话列表（包括置顶会话）。一次 `workspace/archiveIdleSessions` 请求会更新客户端的归档与置顶集合，分别返回新归档的会话、活跃会话和跳过的工作区。[注册表](../../workspace/workspace/README.zh.md#api-behavior)不会为这次批量操作停止任务或安排清理。`WorkspaceArchiveError.rpcError.code` 区分活动检查失败（`workspace/archive-check-failed`）与归档和置顶状态写入失败（`workspace/archive-write-failed`）。这两种错误都不会提交本批次。如果响应丢失，请先检查刷新后的列表再决定是否重试。
+
 `workspaces.create({ path, title })` 中的可选标题仅用于新注册的工作区。Host 去除标题首尾空白后，若标题为空则拒绝请求。省略标题时，注册表使用目录名。如果规范路径已注册，则返回已有工作区，不修改标题。
 
 <a id="first-use-workspace"></a>

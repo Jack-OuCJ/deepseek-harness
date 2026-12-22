@@ -201,7 +201,8 @@ describe('WorkspaceRegistry lifecycle and bootstrap', () => {
   it('guards a Session and its subagents until the registering plugin unloads', async () => {
     const worker = header('worker')
     const child: SessionHeader = { ...header('child'), origin: 'subagent', parentSession: worker.id }
-    const { ctx, registry } = await harness({ sessions: [worker, child] })
+    const cycle: SessionHeader = { ...header('cycle'), origin: 'subagent', parentSession: header('cycle').id }
+    const { ctx, registry } = await harness({ sessions: [worker, child, cycle] })
     onTestFinished(() => ctx.fiber.dispose())
     const plugin = await ctx.plugin((pluginCtx) => {
       pluginCtx.effect(() => registry.registerSessionGuard(id => id === worker.id))
@@ -209,6 +210,8 @@ describe('WorkspaceRegistry lifecycle and bootstrap', () => {
     expect(ctx.bail('workspace/session-guard', worker)).toBe(true)
     expect(ctx.bail('workspace/session-guard', { ...child, id: header('grandchild').id, parentSession: child.id })).toBe(true)
     expect(ctx.bail('workspace/session-guard', { ...header('fork'), parentSession: worker.id })).toBeUndefined()
+    expect(ctx.bail('workspace/session-guard', cycle)).toBeUndefined()
+    expect(ctx.bail('workspace/session-guard', { ...child, parentSession: header('missing').id })).toBeUndefined()
     await registry.archiveSession(worker.id)
     await registry.unarchiveSession(worker.id)
     expect(ctx.bail('workspace/session-guard', worker)).toBe(true)
@@ -1372,6 +1375,216 @@ describe('archiving one Workspace\'s sessions', () => {
     await expect(result.registry.archiveAllSessions(result.registry.list()[0]!.id)).resolves.toEqual(['only'])
     expect(result.registry.archivedSessionIds).toEqual(['only'])
     expect(warn).toHaveBeenCalled()
+  })
+})
+
+describe('archiving idle Sessions across Workspaces', () => {
+  async function withStorage(sessions: SessionHeader[]) {
+    const backend = new MemoryStorageBackend()
+    const open = vi.spyOn(backend.kv, 'open')
+    const result = await harness({ sessions, backend, pool: backend.pool })
+    onTestFinished(() => result.ctx.fiber.dispose())
+    const call = open.mock.results[0]
+    if (call?.type !== 'return') throw new Error('Workspace storage did not open')
+    return { ...result, unit: await call.value }
+  }
+
+  it('archives only idle members in one write without stopping work or admitting cleanup', async () => {
+    const home = await makeDir('home')
+    const second = await makeDir('second')
+    const outside = await makeDir('outside')
+    const idle = header('idle', home)
+    const busy = header('busy', home)
+    const done = header('done', home)
+    const other = header('other', second)
+    const pinned = header('pinned', outside)
+    const { ctx, registry, list, changes, pool } = await harness({ sessions: [idle, busy, done, other, pinned] })
+    onTestFinished(() => ctx.fiber.dispose())
+    const first = (await registry.resolveByPath(home))!
+    const next = (await registry.resolveByPath(second))!
+    await registry.archiveSession(done.id)
+    for (const member of [idle, busy, pinned]) await registry.pinSession(member.id)
+    const stop = vi.fn()
+    const cleanup = vi.fn()
+    ctx.on('workspace/session-stop', stop)
+    ctx.on('workspace/session-archived', cleanup)
+    const checked: SessionId[] = []
+    ctx.on('workspace/session-activity', async ({ sessionId }, rest) => {
+      checked.push(sessionId)
+      const activity = await rest()
+      return sessionId === busy.id ? [{ kind: 'probe' }, ...activity] : activity
+    })
+    changes.length = 0
+    list.mockClear()
+    await expect(registry.archiveIdleSessions([
+      { workspaceId: first.id, title: first.title, sessionIds: [idle.id, busy.id] },
+      { workspaceId: next.id, title: next.title, sessionIds: [other.id] },
+    ])).resolves.toEqual({ newlyArchivedSessionIds: ['idle', 'other'], activeSessionIds: ['busy'], changedWorkspaceIds: [] })
+    expect(changes).toHaveLength(1)
+    expect(storedState(pool)).toMatchObject({ archivedSessionIds: ['done', 'idle', 'other'], pinnedSessionIds: ['pinned', 'busy'] })
+    expect(first.sessionIds).toEqual(['busy', 'done', 'idle'])
+    expect(checked.sort()).toEqual(['busy', 'idle', 'other'])
+    expect(list).not.toHaveBeenCalled()
+    expect(stop).not.toHaveBeenCalled()
+    expect(cleanup).not.toHaveBeenCalled()
+  })
+
+  it('lets racing work start during checks and guards only idle members until the write settles', async () => {
+    const dir = await makeDir('race')
+    const first = header('first', dir, 2)
+    const second = header('second', dir, 1)
+    const { ctx, registry, unit, pool } = await withStorage([first, second])
+    const workspace = registry.list()[0]!
+    const targets = [{ workspaceId: workspace.id, title: workspace.title, sessionIds: workspace.sessionIds }]
+    const starts = ctx.on('workspace/session-activity', ({ sessionId }, next) => {
+      if (sessionId === second.id) {
+        const child = { ...header('child'), origin: 'subagent' as const, parentSession: first.id }
+        expect(ctx.bail('workspace/session-guard', child)).toBeUndefined()
+      }
+      return next()
+    })
+    const vetoes: (true | undefined)[] = []
+    ctx.on('domain/changed', () => {
+      for (const member of [first, second]) vetoes.push(ctx.bail('workspace/session-guard', member))
+    })
+    await expect(registry.archiveIdleSessions(targets)).resolves.toEqual({
+      newlyArchivedSessionIds: ['second'], activeSessionIds: ['first'], changedWorkspaceIds: [],
+    })
+    expect(vetoes).toEqual([undefined, true])
+    expect(ctx.bail('workspace/session-guard', second)).toBeUndefined()
+    starts()
+    pool.failNextWrites = 1
+    const entered = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    const write = unit.setGlobal.bind(unit)
+    vi.spyOn(unit, 'setGlobal').mockImplementationOnce(async (value) => {
+      entered.resolve(undefined)
+      await release.promise
+      return write(value)
+    })
+    const pending = registry.archiveIdleSessions([{ ...targets[0]!, sessionIds: [first.id] }])
+    try {
+      await entered.promise
+      expect(ctx.bail('workspace/session-guard', first)).toBe(true)
+      expect(ctx.bail('workspace/session-guard', second)).toBeUndefined()
+      expect(registry.archivedSessionIds).toEqual(['second'])
+    } finally {
+      release.resolve(undefined)
+      await expect(pending).rejects.toMatchObject({
+        code: 'workspace/archive-write-failed', cause: { message: 'injected write failure' },
+      })
+    }
+    expect(ctx.bail('workspace/session-guard', first)).toBeUndefined()
+    expect(registry.archivedSessionIds).toEqual(['second'])
+  })
+
+  it.each(['before', 'after'])('reports actual storage state if a reservation fails %s delegation', async (when) => {
+    const member = header('only', await makeDir('reservation'))
+    const { ctx, registry, changes, pool } = await harness({ sessions: [member] })
+    onTestFinished(() => ctx.fiber.dispose())
+    const workspace = registry.list()[0]!
+    const failure = new Error('reservation failed')
+    ctx.on('workspace/reserve-idle-sessions', async (_reservation, next) => {
+      if (when === 'after') await next()
+      throw failure
+    })
+    const request = registry.archiveIdleSessions([{ workspaceId: workspace.id, title: workspace.title, sessionIds: [member.id] }])
+    if (when === 'before') {
+      await expect(request).rejects.toMatchObject({ code: 'workspace/archive-check-failed', cause: failure })
+      expect(changes).toHaveLength(0)
+    } else {
+      await expect(request).resolves.toMatchObject({ newlyArchivedSessionIds: [member.id] })
+      expect(changes).toHaveLength(1)
+    }
+    const expected = when === 'before' ? [] : [member.id]
+    expect(registry.archivedSessionIds).toEqual(expected)
+    expect(storedState(pool).archivedSessionIds).toEqual(expected)
+    expect(ctx.bail('workspace/session-guard', member)).toBeUndefined()
+  })
+
+  it('writes nothing on an activity check failure and serializes repeat confirmations', async () => {
+    const member = header('only', await makeDir('retry'))
+    const { ctx, registry, changes } = await harness({ sessions: [member] })
+    onTestFinished(() => ctx.fiber.dispose())
+    const workspace = registry.list()[0]!
+    const targets = [{ workspaceId: workspace.id, title: workspace.title, sessionIds: [member.id] }]
+    const failure = new Error('activity unavailable')
+    const remove = ctx.on('workspace/session-activity', async (_request, next) => {
+      await next()
+      throw failure
+    })
+    await expect(registry.archiveIdleSessions(targets)).rejects.toMatchObject({
+      code: 'workspace/archive-check-failed', cause: failure,
+    })
+    expect(changes).toHaveLength(0)
+    remove()
+    const [first, second] = await Promise.all([registry.archiveIdleSessions(targets), registry.archiveIdleSessions(targets)])
+    expect(first.newlyArchivedSessionIds).toEqual([member.id])
+    expect(second).toEqual({ newlyArchivedSessionIds: [], activeSessionIds: [], changedWorkspaceIds: [workspace.id] })
+    expect(changes).toHaveLength(1)
+  })
+
+  it('does not confirm an empty Workspace while its title write is pending', async () => {
+    const { registry, changes, unit } = await withStorage([])
+    const empty = await registry.create(await makeDir('pending'))
+    const entered = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    const put = unit.putRecord.bind(unit)
+    vi.spyOn(unit, 'putRecord').mockImplementationOnce(async (...args) => {
+      entered.resolve(undefined)
+      await release.promise
+      return put(...args)
+    })
+    changes.length = 0
+    const pending = empty.setTitle('renamed')
+    try {
+      await entered.promise
+      await expect(registry.archiveIdleSessions([
+        { workspaceId: empty.id, title: 'pending', sessionIds: [] },
+      ])).resolves.toEqual({ newlyArchivedSessionIds: [], activeSessionIds: [], changedWorkspaceIds: [empty.id] })
+      expect(changes).toHaveLength(0)
+    } finally {
+      release.resolve(undefined)
+      await pending
+    }
+  })
+
+  it('skips stale, missing and ambiguous selections, including changes during activity checks', async () => {
+    const names = ['renamed', 'gained', 'moved', 'repeat', 'done', 'changed', 'valid']
+    const sessions: SessionHeader[] = []
+    for (const name of names) sessions.push(header(name, await makeDir(name)))
+    const { ctx, registry, changes } = await harness({ sessions })
+    onTestFinished(() => ctx.fiber.dispose())
+    const target = (name: string) => {
+      const workspace = registry.list().find(row => row.title === name)!
+      return { workspaceId: workspace.id, title: name, sessionIds: workspace.sessionIds }
+    }
+    const empty = await registry.create(await makeDir('empty'))
+    const missing = brandString<WorkspaceId>('missing')
+    await registry.archiveSession(header('done').id)
+    const checked: SessionId[] = []
+    ctx.on('workspace/session-activity', async ({ sessionId }, next) => {
+      checked.push(sessionId)
+      if (sessionId === 'valid') {
+        await registry.get(target('changed').workspaceId)!.detachSession(header('changed').id)
+        await empty.setTitle('new')
+      }
+      return next()
+    })
+    changes.length = 0
+    const stale = [
+      { workspaceId: missing, title: 'missing', sessionIds: [] },
+      { ...target('renamed'), title: 'old' },
+      { ...target('gained'), sessionIds: [] },
+      { ...target('moved'), sessionIds: [header('renamed').id] },
+      target('repeat'), target('done'), target('changed'), target('empty'),
+    ]
+    const result = await registry.archiveIdleSessions([...stale, target('repeat'), target('valid')])
+    expect(result.newlyArchivedSessionIds).toEqual(['valid'])
+    expect([...result.changedWorkspaceIds].sort()).toEqual(stale.map(row => row.workspaceId).sort())
+    expect(checked).toEqual(['changed', 'valid'])
+    expect(registry.archivedSessionIds).toEqual(['done', 'valid'])
+    expect(changes.filter(change => change.table === '')).toHaveLength(1)
   })
 })
 

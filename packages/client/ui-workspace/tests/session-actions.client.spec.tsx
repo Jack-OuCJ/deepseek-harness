@@ -674,6 +674,22 @@ describe('RowActionToast', () => {
     expect(screen.getByRole('alert').textContent).toBe(text)
   })
 
+  it.each([
+    ['checkFailed', '无法核对会话活动，未归档这 2 个工作区。请稍后重试'],
+    ['writeFailed', '无法保存这 2 个工作区的归档状态，请刷新核对'],
+    ['denied', '没有权限归档这 2 个工作区'],
+  ] as const)('explains a task-day failure: %s', async (reason, text) => {
+    const { notify } = await toastSurface()
+    notify({ kind: 'taskDayArchiveFailed', reason, workspaces: 2 })
+    expect(screen.getByRole('alert').textContent).toBe(text)
+  })
+
+  it('explains task-day skips without assuming that every active Session is running a turn', async () => {
+    const { notify } = await toastSurface()
+    notify({ kind: 'taskDayArchived', workspaces: 2, sessions: 3, active: 1, changed: 4 })
+    expect(screen.getByRole('alert').textContent).toBe('已归档 2 个工作区、3 个会话 跳过了 1 个有活动任务或提醒的会话 跳过了 4 个无法核对清单的工作区')
+  })
+
   it('treats a view without a persisted filter as the hidden default and keeps the filter action', async () => {
     const { notify } = await toastSurface({})
     notify({ kind: 'archived', sessionId: sid('one') })
