@@ -65,7 +65,7 @@ Token 插件拥有供 API 调用方使用的 `GET /connect?token=...&interaction
 
 使用默认 Web 传输的非回环页面从后台或页面缓存返回时会检查 `navigator.onLine`。离线期间，页面还会每隔 `backoffMaxMs` 检查一次，以便漏掉 `online` 时恢复重试。网络恢复或连接循环停止后，定时检查随即停止。为应对漏掉 `offline` 的情况，单独收到 `online` 也可能触发已就绪的连接换代。若距上次 `online` 或页面恢复可见时确认在线还不到 `backoffBaseMs`，则不重复换代。将 `followBrowserNetwork` 设为 `false` 可禁用这些检查。
 
-如果页面返回时在线，且仍使用隐藏时已就绪的 generation，Connection 就发出一次本地 `connection/resume` 事件，不打断握手，也不替换后台新建的 generation。Session Controller 重开控制流以获取新的投影基线，保留已加载的历史页。同一远程 mux 上的控制流连续两次等待首帧超时后，可触发物理重连。
+如果隐藏的页面返回前台时在线且连接已就绪，Connection 就为当前 generation 发出一次本地 `connection/resume` 事件，包括在后台建立的 generation。若仍在握手，Connection 不打断握手。Session Controller 和 Workspace Controller 刷新会话列表及工作区归属，Session Controller 还会检查当前阅读的会话是否漏掉事件。同一远程 mux 上的控制流连续两次等待首帧超时后，可触发物理重连。
 
 可通过 Host Connection 行的 `config.recovery` 覆盖重试上限、增长因子、握手告警与取消时间，或浏览器网络报告是否暂停循环；[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-client-connection)列出接受的字段。`recovery` 通过插件的[同步配置](../modules/README.zh.md#synced-plugin-configuration)送达浏览器。Host 在插件加载时校验这些值。Client 在插件激活时读取一次。`installConnection` 为每个连接循环校验这些值并补齐默认值。仅当页面非回环、传输载体既不拥有 Host 也不提供 `openStream` 时，它才通过 `ctx.connection.recovery` 提供首读时限配置。显式传给 `start()` 的覆盖值仅对该次循环生效。增长因子必须是至少为一的有限数。若就绪、失败、取消或硬期限先于告警发生，该告警会被取消。修改在下次页面加载或插件重新激活时生效。
 

@@ -364,7 +364,7 @@ describe('connection client apply', () => {
     }
   })
 
-  it('preserves a remote handshake and any generation replaced while hidden', async () => {
+  it('resumes only the current generation when a handshake or reconnect finishes while hidden', async () => {
     const browser = stubBrowser()
     const ctx = new Context()
     const handle = await mount({ backoffBaseMs: 100 }, ctx)
@@ -379,9 +379,17 @@ describe('connection client apply', () => {
       await vi.advanceTimersByTimeAsync(0)
       browser.setVisibility('hidden')
       browser.setVisibility('visible')
+      expect(resumed).not.toHaveBeenCalled()
+      browser.setVisibility('hidden')
       source.releaseReady()
       await vi.advanceTimersByTimeAsync(0)
-      expect(handle.generation.getSnapshot()?.id).toBe(1)
+      const first = handle.generation.getSnapshot()
+      expect(first?.id).toBe(1)
+      expect(resumed).not.toHaveBeenCalled()
+      browser.setVisibility('visible')
+      browser.dispatchEvent(new Event('pageshow'))
+      expect.soft(resumed).toHaveBeenCalledExactlyOnceWith(first)
+      resumed.mockClear()
       expect(requested).not.toHaveBeenCalled()
 
       browser.setVisibility('hidden')
@@ -389,13 +397,17 @@ describe('connection client apply', () => {
       source.holdReady = false
       browser.setOnline(true)
       await vi.advanceTimersByTimeAsync(100)
-      expect(handle.generation.getSnapshot()?.id).toBe(2)
+      const replacement = handle.generation.getSnapshot()
+      expect(replacement?.id).toBe(2)
       browser.dispatchEvent(new Event('pagehide'))
       browser.dispatchEvent(new Event('pageshow'))
-      browser.setVisibility('visible')
-      expect(handle.generation.getSnapshot()?.id).toBe(2)
-      expect(requested).toHaveBeenCalledOnce()
       expect(resumed).not.toHaveBeenCalled()
+      browser.setVisibility('visible')
+      browser.dispatchEvent(new Event('pageshow'))
+      browser.setOnline(true)
+      expect(handle.generation.getSnapshot()).toBe(replacement)
+      expect(requested).toHaveBeenCalledOnce()
+      expect(resumed).toHaveBeenCalledExactlyOnceWith(replacement)
       expect(vi.getTimerCount()).toBe(0)
     } finally {
       loop.stop()

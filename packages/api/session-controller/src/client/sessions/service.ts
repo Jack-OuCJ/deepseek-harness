@@ -452,21 +452,31 @@ export class ClientSessions implements ISessions {
   }
 
   /**
-   * Check already-open windows with a connected reader, not background connections or cached views.
+   * Refresh catalog membership and check history only for windows with a connected reader.
    * @param generation - changing the Host invalidates all pending checks.
    */
   handleResume(generation: ConnectionHandle['generation']): void {
+    this.manager.handleResume()
     for (const record of this.scopes.values()) {
       if (record.readers === 0) continue
       record.check?.abort()
       const check = new AbortController()
       record.check = check
       const unsubscribe = generation.subscribe(() => { check.abort() })
+      const stopObservingRemoval = record.session.subscribe(() => {
+        if (record.session.getSnapshot().removed) check.abort()
+      })
       void record.session.checkHistory(check.signal).finally(() => {
+        stopObservingRemoval()
         unsubscribe()
         if (record.check === check) delete record.check
       })
     }
+  }
+
+  /** Withdraw the previous control baseline before the next handshake. */
+  handleDisconnected(): void {
+    this.manager.handleDisconnected()
   }
 
   /** Rebuild the Session baseline and every opened window after connection. */

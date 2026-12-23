@@ -116,7 +116,7 @@ export interface AssembledRemoteOptions {
   readonly welcomeAcknowledged?: boolean
   /** Hold the first list and omit the initial Workspace and Session snapshots; retries use the fixture. */
   readonly stalledFirstReads?: Promise<unknown>
-  /** Expose the last turn through passive state and subsequent follow snapshots, without a live push. */
+  /** Omit the last turn and a change of Workspace membership until the next baseline reads. */
   readonly missedLastTurn?: boolean
 }
 
@@ -136,6 +136,16 @@ export function createAssembledRemote(options: AssembledRemoteOptions = {}): Ass
   const fixture = JSON.parse(fixtureSource) as CapturedFixture
   const sessions = [...structuredClone(fixture.sessionList.value.items)]
   const workspaces = [...structuredClone(fixture.workspace.value.items)]
+  const changeMembership = (id: string, title: string): void => {
+    const row = sessions.find(item => item.sessionId === 'fx-gamma')
+    const workspace = workspaces.find(item => item.sessionIds.includes('fx-gamma'))
+    if (!row || !workspace) throw new Error('assembled fixture needs the fx-gamma Workspace member')
+    sessions.splice(sessions.indexOf(row), 1, {
+      ...row, sessionId: id, projections: { kind: 'cached', asOfSeq: 0, values: { title } },
+    })
+    workspace.sessionIds = workspace.sessionIds.map(member => member === 'fx-gamma' ? id : member)
+  }
+  if (options.missedLastTurn) changeMembership('fx-gamma', 'Before background')
   const records = new Map<string, EventRecord[]>([[
     'fx-alpha',
     structuredClone(fixture.follow.records) as EventRecord[],
@@ -240,6 +250,7 @@ export function createAssembledRemote(options: AssembledRemoteOptions = {}): Ass
       const snapshot = structuredClone(fixture.follow)
       if (omitTail) {
         omitTail = false
+        changeMembership('fx-new', 'Added while hidden')
         const lastTurn = snapshot.records.findLastIndex(row => row.event.type === 'turn/start')
         if (lastTurn <= 0) throw new Error('assembled fixture needs two turns')
         const records = snapshot.records.slice(0, lastTurn)

@@ -227,6 +227,8 @@ it('shows a missed turn on page restore without selecting the conversation again
   await waitFor(() => { expect(document.querySelector('[data-sample="bash"]')).not.toBeNull() })
   const missed = '问题 74：todo_write 样本。'
   expect(screen.queryByText(missed)).toBeNull()
+  within(tree).getByText('Before background')
+  expect(within(tree).queryByText('Added while hidden')).toBeNull()
   const before = mock.log.streams('session/follow').length
   // The injected RPC carrier has no browser network watcher. Deliver the same-generation notification directly.
   const connection = registry.ctx.get('connection') as TestClient['connection']
@@ -234,6 +236,10 @@ it('shows a missed turn on page restore without selecting the conversation again
   if (generation === undefined) throw new Error('expected a ready connection')
   await act(async () => { registry.ctx.emit('connection/resume', generation) })
   await screen.findByText(missed)
+  await within(tree).findByText('Added while hidden')
+  expect(within(tree).queryByText('Before background')).toBeNull()
+  expect(mock.log.calls('session/list')).toHaveLength(2)
+  expect(mock.log.streams('workspace/follow')).toHaveLength(2)
   expect(mock.log.requests('session/observeState')).toEqual([{ request: { sessionId: 'fx-alpha' } }])
   expect(mock.log.streams('session/follow')).toHaveLength(before + 1)
   expect(mock.log.streams('$events')).toHaveLength(1)

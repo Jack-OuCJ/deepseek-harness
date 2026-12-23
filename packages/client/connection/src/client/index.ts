@@ -29,10 +29,11 @@ declare module '@deepseek-ai/cordis' {
      */
     'connection/reset'(): void
     /**
-     * A remote Web page returned to the foreground on the same connection.
+     * Emitted once when a hidden remote Web page returns to the foreground
+     * online with a ready connection, even if it was established while hidden.
      * Consumers can refresh a baseline without replacing the physical carrier.
      * @mode emit
-     * @param generation - established generation still current when the page resumed.
+     * @param generation - current generation when the page resumed.
      */
     'connection/resume'(generation: ConnectionGeneration): void
   }
@@ -243,17 +244,18 @@ function watchBrowserNetwork(ctx: Context, controller: ConnectionController, rem
   }
   const offline = (): void => { setAvailable(false) }
   const page = remote === undefined ? undefined : browser.document
-  let hidden: { generation: ConnectionGeneration | undefined } | undefined
-  const hide = (): void => { hidden ??= { generation: remote?.getSnapshot() } }
+  let hidden = false
+  const hide = (): void => { hidden = true }
   const resume = (): void => {
     if (page?.visibilityState !== 'visible') return
-    const previous = hidden?.generation
-    hidden = undefined
+    const wasHidden = hidden
+    hidden = false
     const available = browser.navigator?.onLine
     if (available !== undefined) setAvailable(available)
     if (available === true) {
       nextOnlineRefresh = performance.now() + controller.config.backoffBaseMs
-      if (previous !== undefined && previous === remote?.getSnapshot()) ctx.emit('connection/resume', previous)
+      const generation = wasHidden ? remote?.getSnapshot() : undefined
+      if (generation !== undefined) ctx.emit('connection/resume', generation)
     }
   }
   const visibilityChanged = (): void => {

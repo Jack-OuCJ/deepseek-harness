@@ -18,7 +18,7 @@ import type {} from '@deepseek-ai/dsh-session-title/client'
 import { SessionManager } from '../src/client/sessions/manager.ts'
 import { ClientSessions } from '../src/client/sessions/service.ts'
 import type { SessionRemotes } from '../src/client/sessions/remotes.ts'
-import type { SessionProjectionHints } from '../src/types.ts'
+import type { SessionListScope, SessionProjectionHints } from '../src/types.ts'
 import { entries, plainTurn } from './event-script.client.ts'
 import { FOLLOW, err, followScript, sessionWorld } from './remote/session.client.ts'
 
@@ -1676,6 +1676,170 @@ describe('remaining branches', () => {
     expect(items.find(e => e.sessionId === S2)).toMatchObject({
       parentSessionId: S1, origin: 'subagent', depth: 1,
     })
+  })
+})
+
+describe('remote catalog recovery', () => {
+  const owner = 'catalog-a' as SessionListScope
+  const other = 'catalog-b' as SessionListScope
+  function baseline(manager: SessionManager, listScope?: SessionListScope): void {
+    manager.handleControlFrame({ type: 'baseline', value: { projections: {}, ...(listScope === undefined ? {} : { listScope }) } })
+  }
+
+  it('refreshes a warm list even with twelve socket replacements in fifteen minutes', async ({ mock, remote }) => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    const manager = makeManager(mock, remote, {
+      generationReadyTimeoutMs: 15_000, generationReadyWarnMs: 3_000, followBrowserNetwork: true,
+      backoffBaseMs: 500, backoffFactor: 2, backoffMaxMs: 10_000,
+    })
+    onTestFinished(() => manager.dispose())
+    baseline(manager, owner)
+    remote.session.list.mockResolvedValueOnce(ok({ listScope: owner, items: [summary(S1)] }))
+    await manager.refreshList()
+    remote.session.list.mockImplementation(async (_request, signal) => {
+      await new Promise<void>(resolve => setTimeout(resolve, 90_000))
+      signal?.throwIfAborted()
+      return ok({ listScope: owner, items: [summary(S2)] })
+    })
+    void manager.refreshList()
+    for (let cycle = 0; cycle < 12; cycle++) {
+      await vi.advanceTimersByTimeAsync(75_000)
+      manager.handleConnected()
+      baseline(manager, owner)
+      void manager.refreshList()
+    }
+    expect(manager.getListSnapshot().items.map(row => row.sessionId)).toEqual([S2])
+  })
+
+  it.for(['different controller', 'guest', 'wrong response', 'unscoped response', 'old failure'] as const)(
+    'does not publish a carried pull without matching current owner evidence (%s)', async (scenario, { mock, remote }) => {
+      const manager = recoveringManager(mock, remote)
+      const previous = Promise.withResolvers<Awaited<ReturnType<typeof remote.session.list>>>()
+      const current = Promise.withResolvers<Awaited<ReturnType<typeof remote.session.list>>>()
+      remote.session.list.mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise)
+      baseline(manager, owner)
+      const stale = manager.refreshList()
+      manager.handleConnected()
+      if (scenario === 'guest') baseline(manager)
+      else baseline(manager, scenario === 'different controller' ? other : owner)
+      const switched = scenario === 'different controller' || scenario === 'guest'
+      expect(remote.session.list.mock.calls[0]?.[1]?.aborted).toBe(switched)
+      if (scenario === 'old failure') previous.resolve(err(new RemoteError('gateway/bad-request', 'stale request', {})))
+      else if (scenario === 'unscoped response') previous.resolve(ok({ items: [summary(S1)] }))
+      else previous.resolve(ok({ listScope: scenario === 'wrong response' ? other : owner, items: [summary(S1)] }))
+      await stale
+      expect(manager.getListSnapshot()).toMatchObject({ phase: 'pending', state: 'loading', items: [] })
+      expect(remote.session.list).toHaveBeenCalledTimes(2)
+      current.resolve(ok({ items: [summary(S2)] }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(manager.getListSnapshot().items.map(row => row.sessionId)).toEqual([S2])
+    },
+  )
+
+  it.for(['confirm', 'timeout', 'dispose'] as const)(
+    'waits only within the original deadline if the carried list beats the new baseline (%s)', async (outcome, { mock, remote }) => {
+      const manager = recoveringManager(mock, remote)
+      const next = Promise.withResolvers<Awaited<ReturnType<typeof remote.session.list>>>()
+      remote.session.list.mockResolvedValueOnce(ok({ listScope: owner, items: [summary(S1)] })).mockReturnValue(next.promise)
+      baseline(manager, owner)
+      const first = manager.refreshList()
+      manager.handleConnected()
+      await vi.advanceTimersByTimeAsync(99)
+      expect(manager.getListSnapshot().phase).toBe('pending')
+      expect(remote.session.list).toHaveBeenCalledOnce()
+      if (outcome === 'confirm') {
+        baseline(manager, owner)
+        await first
+        expect(manager.getListSnapshot().items.map(row => row.sessionId)).toEqual([S1])
+      } else if (outcome === 'dispose') {
+        await manager.dispose()
+        await first
+        expect(remote.session.list).toHaveBeenCalledOnce()
+        expect(vi.getTimerCount()).toBe(0)
+      } else {
+        await vi.advanceTimersByTimeAsync(21)
+        await first
+        expect(manager.getListSnapshot().phase).toBe('pending')
+        expect(remote.session.list).toHaveBeenCalledTimes(2)
+      }
+      next.resolve(ok({ items: [] }))
+    },
+  )
+
+  it('replays current mutations on a carried list and takes a fresh cut after reconnect', async ({ mock, remote }) => {
+    const manager = recoveringManager(mock, remote)
+    const delayed = Promise.withResolvers<Awaited<ReturnType<typeof remote.session.list>>>()
+    const fresh = Promise.withResolvers<Awaited<ReturnType<typeof remote.session.list>>>()
+    remote.session.list.mockReturnValueOnce(delayed.promise).mockReturnValueOnce(fresh.promise)
+    baseline(manager, owner)
+    const inflight = manager.refreshList()
+    manager.handleConnected()
+    baseline(manager, owner)
+    manager.handleSessionRemoved(S1)
+    manager.handleSessionAdded(summary(S2))
+    delayed.resolve(ok({ listScope: owner, items: [summary(S1)] }))
+    await inflight
+    expect(manager.getListSnapshot()).toMatchObject({ phase: 'ready', state: 'loading', items: [{ sessionId: S2 }] })
+    expect(remote.session.list).toHaveBeenCalledTimes(2)
+    fresh.resolve(ok({ listScope: owner, items: [summary(S2, { updatedAt: 999 })] }))
+    await manager.refreshList()
+    expect(manager.getListSnapshot()).toMatchObject({ state: 'idle', items: [{ sessionId: S2, updatedAt: 999 }] })
+  })
+
+  it.for([false, true])('retires a missing row and its pending projection read (has children: %s)', async (children, { mock, remote }) => {
+    const manager = recoveringManager(mock, remote)
+    const response = Promise.withResolvers<Awaited<ReturnType<typeof remote.session.projections>>>()
+    manager.handleSessionAdded(summary(S1))
+    if (children) {
+      manager.handleControlFrame({
+        type: 'projection', sessionId: S1, seq: 1,
+        changes: [{ key: 'subagentCatalog', val: [{ id: S2, createdAt: 1, mode: 'one-shot' }] }],
+      })
+    }
+    remote.session.projections.mockReturnValueOnce(response.promise)
+    const read = manager.refreshProjections(S1)
+    remote.session.list.mockResolvedValueOnce(ok({ items: [] }))
+    manager.handleResume()
+    await vi.advanceTimersByTimeAsync(0)
+    response.resolve(ok({ kind: 'sequenced', asOfSeq: 5, values: { title: 'Late' } }))
+    await read
+    expect(remote.session.projections.mock.calls[0]?.[1]?.aborted).toBe(true)
+    const projection = manager.getListSnapshot().projectionsBySession[S1]
+    if (children) {
+      expect(projection?.values.subagentCatalog?.[0]?.id).toBe(S2)
+      expect(projection?.values.title).toBeUndefined()
+    } else expect(projection).toBeUndefined()
+  })
+
+  it('honors a queued resume once after a cancelled list without retrying a fresh refusal', async ({ mock, remote }) => {
+    const manager = recoveringManager(mock, remote)
+    remote.session.list.mockResolvedValueOnce(err(new RemoteError('gateway/cancelled', 'suspended', {})))
+      .mockResolvedValueOnce(err(new RemoteError('gateway/bad-request', 'refused', {})))
+    const first = manager.refreshList()
+    manager.handleResume()
+    await first
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(remote.session.list).toHaveBeenCalledTimes(2)
+    expect(manager.getListSnapshot()).toMatchObject({ state: 'error', error: { code: 'gateway/bad-request' } })
+  })
+
+  it('coalesces resumes behind a pull and reads again after its snapshot cut', async ({ mock, remote }) => {
+    const manager = recoveringManager(mock, remote)
+    manager.handleSessionAdded(summary(S1))
+    const removed = manager.get(S1)
+    const first = Promise.withResolvers<Awaited<ReturnType<typeof remote.session.list>>>()
+    remote.session.list.mockReturnValueOnce(first.promise).mockResolvedValueOnce(ok({ items: [summary(S2)] }))
+    const inflight = manager.refreshList()
+    manager.handleResume()
+    manager.handleResume()
+    expect(remote.session.list).toHaveBeenCalledOnce()
+    first.resolve(ok({ items: [summary(S1)] }))
+    await inflight
+    await vi.advanceTimersByTimeAsync(0)
+    expect(manager.getListSnapshot().items.map(row => row.sessionId)).toEqual([S2])
+    expect(removed.getSnapshot().removed).toBe(true)
+    expect(remote.session.list).toHaveBeenCalledTimes(2)
   })
 })
 

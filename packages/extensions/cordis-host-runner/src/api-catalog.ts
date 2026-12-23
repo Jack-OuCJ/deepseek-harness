@@ -12092,7 +12092,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionControlBaseline',
-    declaration: 'export interface SessionControlBaseline {\n    readonly projections: Readonly<Record<SessionId, SessionProjectionBaseline>>;\n}',
+    declaration: 'export interface SessionControlBaseline {\n    readonly projections: Readonly<Record<SessionId, SessionProjectionBaseline>>;\n    readonly listScope?: SessionListScope;\n}',
   },
   {
     name: 'SessionControlFrame',
@@ -12303,8 +12303,12 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface SessionListRequest {\n    readonly cursor?: string;\n}',
   },
   {
+    name: 'SessionListScope',
+    declaration: 'export type SessionListScope = Branded<\'session-list-scope\'>;',
+  },
+  {
     name: 'SessionListValue',
-    declaration: 'export interface SessionListValue {\n    readonly items: readonly SessionSummary[];\n}',
+    declaration: 'export interface SessionListValue {\n    readonly items: readonly SessionSummary[];\n    readonly listScope?: SessionListScope;\n}',
   },
   {
     name: 'SessionLocation',

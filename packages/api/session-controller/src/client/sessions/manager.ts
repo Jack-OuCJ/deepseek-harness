@@ -7,6 +7,7 @@ import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import type {
   SessionControlBaseline,
   SessionControlFrame,
+  SessionListScope,
   SessionProjectionHints,
   SessionRenameValue,
   SessionSummary,
@@ -78,6 +79,12 @@ interface InflightRead {
 
 interface ListPull extends InflightRead {
   readonly mutations: SessionListMutation[]
+  /** A foreground or reconnect notification needs a snapshot taken after this read began. */
+  refreshAfter?: boolean
+  /** Crossing an event connection requires matching owner scopes on both the response and new control stream. */
+  previousScope?: SessionListScope
+  /** A completed HTTP response may still be waiting for the current control baseline. */
+  confirmScope?: () => void
 }
 
 type ProjectionLoad = Omit<SessionProjectionSnapshot, 'values'>
@@ -114,7 +121,10 @@ export class SessionManager {
   /** Arrival phase; the pending → ready edge fires on the first successful pull (see SessionListPhase). */
   private listPhase: SessionListPhase = 'pending'
   private listError: RemoteFailure | null = null
-  /** Each pull owns its mutation log and loses publication rights on reconnect or disposal. */
+  /** Set by the current control baseline, never inferred from display paths or socket identity. */
+  private listScope: SessionListScope | undefined
+  private awaitingConnection = false
+  /** Each pull owns its mutation log until completion or cancellation. */
   private listInflight: ListPull | null = null
   private listRetry: ReturnType<typeof setTimeout> | undefined
   /** A reconnect or explicit refresh bypasses backoff without shortening a slow list's deadline. */
@@ -404,11 +414,17 @@ export class SessionManager {
   // ---- List API ----
 
   /**
-   * Share one list pull within a Host generation. Explicit refresh bypasses backoff.
+   * Share one list pull. Explicit refresh bypasses backoff.
    * @returns settlement of that pull, not of any later background retry.
    */
   refreshList(): Promise<void> {
     return this.startList(0)
+  }
+
+  /** Reconcile additions and removals that may not have reached the suspended page. */
+  handleResume(): void {
+    if (this.listInflight !== null) this.listInflight.refreshAfter = true
+    else this.refreshListInBackground(0)
   }
 
   private clearListRetry(): void {
@@ -425,8 +441,9 @@ export class SessionManager {
     return pull.promise
   }
 
-  private async requestList(controller: AbortController): ReturnType<SessionRemotes['session']['list']> {
+  private async requestList(pull: ListPull): ReturnType<SessionRemotes['session']['list']> {
     if (this.recovery === undefined) return this.remote.session.list({})
+    const { controller } = pull
     const { signal } = controller
     // A carrier may ignore cancellation. Its late result must not reach mutation replay.
     const aborted = Promise.withResolvers<null>()
@@ -438,6 +455,13 @@ export class SessionManager {
     try {
       const result = await Promise.race([this.remote.session.list({}, signal), aborted.promise])
       if (result === null) throw signal.reason
+      if (result.ok && pull.previousScope !== undefined && result.value.listScope === pull.previousScope
+        && this.listScope === undefined) {
+        const confirmation = Promise.withResolvers<void>()
+        pull.confirmScope = confirmation.resolve
+        await Promise.race([confirmation.promise, aborted.promise])
+        signal.throwIfAborted()
+      }
       return result
     } finally {
       clearTimeout(timer)
@@ -469,6 +493,7 @@ export class SessionManager {
   private startList(failures: number): Promise<void> {
     if (this.disposed) return Promise.resolve()
     if (this.listInflight !== null) return this.listInflight.promise
+    if (this.awaitingConnection) return Promise.resolve()
     this.clearListRetry()
     this.listState = 'loading'
     this.listError = null
@@ -479,10 +504,12 @@ export class SessionManager {
     this.notifier.markDirty()
     const operation = (async () => {
       try {
-        const result = await this.requestList(pull.controller)
+        const result = await this.requestList(pull)
         if (this.listInflight !== pull) return
         const { mutations } = pull
         if (result.ok) {
+          if (pull.previousScope !== undefined
+            && (this.listScope !== pull.previousScope || result.value.listScope !== pull.previousScope)) return
           const baseline: SessionSummary[] = this.listPhase === 'pending'
             ? [...result.value.items]
             : mergeOrderedBaseline(established, result.value.items, summary => summary.sessionId)
@@ -495,8 +522,15 @@ export class SessionManager {
             if (s.running && !removedSincePull.has(s.sessionId)) this.engagedSessions.add(s.sessionId)
           }
           const summaries = mutations.reduce(applyMutation, baseline)
+          // A full list can remove identities without a removal frame. Only an ordinary Session
+          // that actually had a row can disappear this way; addressed child windows live separately.
+          const listed = new Set(summaries.map(summary => summary.sessionId))
+          for (const { sessionId, origin } of this.summaries) {
+            if (origin !== 'subagent' && !listed.has(sessionId) && !this.addresses.has(sessionId)) {
+              this.retireListEntry(sessionId, false)
+            }
+          }
           this.summaries = summaries
-          // A full list can remove identities without a removal frame.
           const retained = this.retainedIds(summaries)
           for (const sessionId of this.engagedSessions) this.pruneEngagement(sessionId, retained)
           this.listState = 'idle'
@@ -515,21 +549,23 @@ export class SessionManager {
           // partial — only the keys its source holds — so an absent key never
           // clears; how the present keys merge depends on the block's kind.
           for (const s of result.value.items) {
-            if (s.projections !== undefined) this.applyListBlock(s.sessionId, s.projections)
+            if (s.projections !== undefined && !removedSincePull.has(s.sessionId)) this.applyListBlock(s.sessionId, s.projections)
           }
         } else {
-          this.listState = 'error'
-          this.listError = result.error
+          throw result.error
         }
       } catch (error) {
         if (this.listInflight !== pull) return
         if (!isRemoteFailure(error)) throw error
+        // A refusal on the old request must not consume a newer resume or reconnect request.
+        if (pull.refreshAfter && error.code !== 'gateway/internal') return
         this.listState = 'error'
         this.listError = error
       } finally {
         if (this.listInflight === pull) {
           this.listInflight = null
           this.finishListAttempt(failures, pull.controller.signal.aborted)
+          if (pull.refreshAfter && this.listState !== 'error') this.refreshListInBackground(0)
           this.notifier.markDirty()
         }
       }
@@ -715,7 +751,15 @@ export class SessionManager {
   }
 
   private replaceControlBaseline(baseline: SessionControlBaseline): void {
-
+    if (this.awaitingConnection) return
+    this.listScope = baseline.listScope
+    const previous = this.listInflight?.previousScope
+    if (previous !== undefined && previous !== this.listScope) {
+      void this.cancelList()
+      this.refreshListInBackground(0)
+    } else {
+      this.listInflight?.confirmScope?.()
+    }
     for (const [sessionId, block] of Object.entries(baseline.projections)) {
       const store = this.projectionStore(sessionId as SessionId)
       const asOfSeq = sessionSeqCursor(block.asOfSeq)
@@ -771,13 +815,17 @@ export class SessionManager {
     this.recordMutation(durableSubagent
       ? { kind: 'status', sessionId, running: false, agentAvailable: false }
       : { kind: 'remove', sessionId })
+    this.retireListEntry(sessionId, durableSubagent)
+    this.pruneEngagement(sessionId, this.retainedIds(this.summaries))
+  }
+
+  private retireListEntry(sessionId: SessionId, durableSubagent: boolean): void {
     if (durableSubagent) this.sessions.get(sessionId)?.handleRunning(false)
     else this.sessions.get(sessionId)?.handleRemoved(true)
     const catalog = this.projectionStores.get(sessionId)?.values().subagentCatalog
     if (!durableSubagent && (catalog === undefined || catalog.length === 0)) {
       this.projectionStores.delete(sessionId)
     }
-    this.pruneEngagement(sessionId, this.retainedIds(this.summaries))
     this.projectionInflight.get(sessionId)?.controller.abort()
     this.projectionInflight.delete(sessionId)
     this.projectionLoads.delete(sessionId)
@@ -812,6 +860,26 @@ export class SessionManager {
     this.sessions.get(sessionId)?.handleAgentError(message)
   }
 
+  /** Suspend remote list publication while the next connection is negotiating. */
+  handleDisconnected(): void {
+    if (this.disposed || this.awaitingConnection || this.recovery === undefined) return
+    this.awaitingConnection = true
+    this.withdrawListScope()
+  }
+
+  private withdrawListScope(): void {
+    const previous = this.listScope
+    this.listScope = undefined
+    if (this.recovery !== undefined && previous !== undefined && this.listInflight !== null) {
+      // HTTP can outlive a socket. Keep its deadline and mutation log, but do not trust
+      // its result until the new control baseline confirms the same owner catalog.
+      this.listInflight.previousScope = previous
+      this.listInflight.refreshAfter = true
+    } else {
+      void this.cancelList()
+    }
+  }
+
   /**
    * Repair one re-established Host-event generation with queryable baselines.
    * Discard old projection cuts before new queries, including cold Sessions
@@ -821,8 +889,9 @@ export class SessionManager {
   handleConnected(): void {
     if (this.disposed) return
     for (const store of this.projectionStores.values()) store.clear()
-    void this.cancelList()
-    this.refreshListInBackground(0)
+    if (!this.awaitingConnection) this.withdrawListScope()
+    this.awaitingConnection = false
+    if (this.listInflight === null) this.refreshListInBackground(0)
     const parents = new Set(this.projectionLoads.keys())
     for (const id of this.sessions.keys()) {
       const address = this.addresses.get(id)

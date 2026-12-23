@@ -462,19 +462,40 @@ export class Session implements SessionFace {
   }
 
   /**
-   * Check an open Session against the Host's durable cursor. Only a missing tail replaces the window.
+   * Check a connected window against the Host's durable cursor once its follow snapshot arrives.
    * @param signal - cancelled when the reader or Host generation changes.
    * @returns after the first state sample or cancellation. A failed check is logged and leaves follow intact.
    */
   checkHistory(signal: AbortSignal): Promise<void> {
     const events = this.events
-    const follow = events?.followSignal
-    if (signal.aborted || this.openState !== 'open' || this.removed
-      || events === undefined || follow === undefined || follow.aborted) return Promise.resolve()
+    if (signal.aborted || events === undefined || events.signal.aborted || this.removed) return Promise.resolve()
+    return this.trackEventRequest(this.checkWindow(events, AbortSignal.any([signal, events.signal])))
+  }
+
+  private async checkWindow(events: SessionEventStream, signal: AbortSignal): Promise<void> {
+    // A follow opened while hidden can still be delivering a snapshot taken before the last missed push.
+    if (events.followSignal?.aborted !== false) {
+      const ready = Promise.withResolvers<void>()
+      const finish = (): void => { ready.resolve() }
+      const unsubscribe = this.eventSource.subscribe(() => {
+        if (events.followSignal?.aborted === false) finish()
+      })
+      signal.addEventListener('abort', finish, { once: true })
+      try {
+        await ready.promise
+      } finally {
+        unsubscribe()
+        signal.removeEventListener('abort', finish)
+      }
+    }
+    const follow = events.followSignal
+    if (signal.aborted || this.removed || follow === undefined || follow.aborted) return
     const lifetime = AbortSignal.any([signal, follow])
-    return this.trackEventRequest(this.checkCursor(events, lifetime).catch((error: unknown) => {
+    try {
+      await this.checkCursor(events, lifetime)
+    } catch (error) {
       if (!lifetime.aborted) console.warn('[session-controller] Could not verify Session history. Reopen to refresh.', error)
-    }))
+    }
   }
 
   private async checkCursor(events: SessionEventStream, signal: AbortSignal): Promise<void> {
@@ -489,7 +510,7 @@ export class Session implements SessionFace {
     signal.addEventListener('abort', stop, { once: true })
     try {
       const sample = await Promise.race([probe[Symbol.asyncIterator]().next(), cancelled.promise])
-      if (signal.aborted || sample === undefined || sample.done) return
+      if (signal.aborted || this.removed || sample === undefined || sample.done) return
       const { cursor } = sample.value.value
       const last = this.eventSource.getSnapshot().entries.findLast(isDurableEntry)
       if ((last?.event.seq ?? -1) < cursor) events.restart()

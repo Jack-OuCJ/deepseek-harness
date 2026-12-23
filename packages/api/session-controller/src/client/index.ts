@@ -139,7 +139,10 @@ export function apply(ctx: Context): void {
     failed: (error) => { console.error('[session-controller] control stream failed:', error) },
   })
   const connected = (): void => {
-    if (connection.generation.getSnapshot() === undefined) return
+    if (connection.generation.getSnapshot() === undefined) {
+      sessions.handleDisconnected()
+      return
+    }
     // A ready control baseline may arrive before Cordis delivers connection/reset.
     sessions.handleConnected()
     control.restart()
