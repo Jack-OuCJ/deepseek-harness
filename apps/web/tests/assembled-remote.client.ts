@@ -114,6 +114,8 @@ export interface AssembledRemoteOptions {
    * keeps file drags from the composer behind it, so a case that drops files on the page sets this.
    */
   readonly welcomeAcknowledged?: boolean
+  /** Hold the first list and omit the initial Workspace and Session snapshots; retries use the fixture. */
+  readonly stalledFirstReads?: Promise<unknown>
 }
 
 export interface AssembledRemote {
@@ -174,6 +176,7 @@ export function createAssembledRemote(options: AssembledRemoteOptions = {}): Ass
       'credentials/describe': structuredClone(fixture.credentialsDescribe),
       'models/catalog': structuredClone(fixture.modelCatalog),
       'agentPresets/list': structuredClone(fixture.agentPresets),
+      'agentPresets/composed': ok(null),
       'commands/list': structuredClone(fixture.commands),
       'settings/openSettingsDocument': ok({ opened: true }),
       'terminal/list': ok([]),
@@ -202,7 +205,13 @@ export function createAssembledRemote(options: AssembledRemoteOptions = {}): Ass
   mock.stream('job/list', (_args, stream) => {
     stream.push({ type: 'rows', jobs: [] })
   })
+  let holdWorkspace = options.stalledFirstReads !== undefined
+  let holdHistory = holdWorkspace
   mock.stream('workspace/follow', (_args, stream) => {
+    if (holdWorkspace) {
+      holdWorkspace = false
+      return
+    }
     stream.push({
       type: 'baseline',
       value: {
@@ -216,6 +225,10 @@ export function createAssembledRemote(options: AssembledRemoteOptions = {}): Ass
     const request = recordValue(args, 'request')
     const sessionId = followedSessionId(request)
     if (sessionId === 'fx-alpha') {
+      if (holdHistory) {
+        holdHistory = false
+        return
+      }
       stream.push(structuredClone(fixture.follow))
       return
     }
@@ -244,7 +257,12 @@ export function createAssembledRemote(options: AssembledRemoteOptions = {}): Ass
     mock.streams.push('$events', { type: 'cancel', eventId })
     return ok(undefined)
   })
-  mock.unary('session/list', () => ok({ items: structuredClone(sessions) }))
+  let firstList = options.stalledFirstReads
+  mock.unary('session/list', () => {
+    const pending = firstList
+    firstList = undefined
+    return pending ?? ok({ items: structuredClone(sessions) })
+  })
   // The shipped composition mounts the `ui-schedule` row, so the Schedule
   // client reads the catalog over this mock.
   mock.unary('schedule/catalog', () => ok([]))

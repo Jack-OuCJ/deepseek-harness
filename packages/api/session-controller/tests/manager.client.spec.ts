@@ -5,6 +5,7 @@
 
 import { describe, expect, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
 import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
 import { SessionSeq } from '@deepseek-ai/dsh-session/types'
@@ -44,10 +45,22 @@ function summary(sessionId: SessionId, over: SummaryOver = {}) {
 function makeManager(
   mock: RemoteMock,
   remote: ClientTestFixtures['remote'],
+  recovery?: ConnectionHandle['recovery'],
 ): SessionManager {
   mock.load(sessionWorld)
   // Cases using this helper never open a Session, so they do not need the broader Client Remote's $stream member.
-  return new SessionManager(remote as unknown as SessionRemotes)
+  return new SessionManager(remote as unknown as SessionRemotes, recovery)
+}
+
+function recoveringManager(mock: RemoteMock, remote: ClientTestFixtures['remote']): SessionManager {
+  vi.useFakeTimers()
+  onTestFinished(() => { vi.useRealTimers() })
+  const manager = makeManager(mock, remote, {
+    generationReadyTimeoutMs: 100, generationReadyWarnMs: 50, followBrowserNetwork: true,
+    backoffBaseMs: 20, backoffFactor: 2, backoffMaxMs: 60,
+  })
+  onTestFinished(() => manager.dispose())
+  return manager
 }
 
 describe('SessionManager instances', () => {
@@ -439,6 +452,151 @@ describe('SessionManager query lifetime', () => {
     }
   })
 
+})
+
+describe('list recovery', () => {
+  it('keeps refresh one-shot without connection recovery timing', async ({ mock, remote }) => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    const manager = makeManager(mock, remote)
+    onTestFinished(() => manager.dispose())
+    remote.session.list.mockResolvedValueOnce(err(new RemoteError('gateway/internal', 'offline', {})))
+    await manager.refreshList()
+    expect(remote.session.list).toHaveBeenCalledExactlyOnceWith({})
+    expect(manager.getListSnapshot()).toMatchObject({ phase: 'pending', state: 'error' })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.for([
+    new RemoteError('gateway/cancelled', 'request cancelled', {}),
+    new RemoteError('gateway/bad-request', 'request refused', {}),
+  ])('does not retry $code or clear loaded rows', async (failure, { mock, remote }) => {
+    const manager = recoveringManager(mock, remote)
+    remote.session.list.mockResolvedValueOnce(ok({ items: [summary(S1)] })).mockResolvedValueOnce(err(failure))
+    await manager.refreshList()
+    await manager.refreshList()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(remote.session.list).toHaveBeenCalledTimes(2)
+    expect(manager.getListSnapshot()).toMatchObject({ phase: 'ready', state: 'error', error: failure, items: [{ sessionId: S1 }] })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.for(['dispose', 'reconnect', 'refresh'] as const)('cancels scheduled recovery on %s', async (action, { mock, remote }) => {
+    const manager = recoveringManager(mock, remote)
+    remote.session.list.mockResolvedValueOnce(err(new RemoteError('gateway/internal', 'offline', {})))
+      .mockResolvedValueOnce(ok({ items: [summary(S1)] }))
+    await manager.refreshList()
+    expect(vi.getTimerCount()).toBe(1)
+    if (action === 'dispose') await manager.dispose()
+    else {
+      if (action === 'reconnect') manager.handleConnected()
+      await manager.refreshList()
+      expect(manager.getListSnapshot()).toMatchObject({ phase: 'ready', items: [{ sessionId: S1 }] })
+    }
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(remote.session.list).toHaveBeenCalledTimes(action === 'dispose' ? 1 : 2)
+  })
+
+  it('backs off on folded and rejected transport failures and stops at an empty baseline', async ({ mock, remote }) => {
+    const manager = recoveringManager(mock, remote)
+    const failure = new RemoteError('gateway/internal', 'carrier unavailable', {})
+    remote.session.list.mockResolvedValueOnce(err(failure)).mockRejectedValueOnce(failure).mockResolvedValueOnce(ok({ items: [] }))
+    await manager.refreshList()
+    expect(manager.getListSnapshot()).toMatchObject({ phase: 'pending', state: 'error', error: failure })
+    await vi.advanceTimersByTimeAsync(9)
+    expect(remote.session.list).toHaveBeenCalledOnce()
+    await vi.advanceTimersToNextTimerAsync()
+    expect(remote.session.list).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(19)
+    expect(remote.session.list).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(21)
+    expect(remote.session.list).toHaveBeenCalledTimes(3)
+    expect(manager.getListSnapshot()).toMatchObject({ phase: 'ready', state: 'idle', items: [], error: null })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('widens the deadline for a slow list up to the configured backoff ratio', async ({ mock, remote }) => {
+    const manager = recoveringManager(mock, remote)
+    const slow = Promise.withResolvers<Awaited<ReturnType<typeof remote.session.list>>>()
+    remote.session.list.mockReturnValue(slow.promise)
+    await Promise.all([manager.refreshList(), vi.advanceTimersByTimeAsync(100)])
+    for (const timeout of [200, 300]) {
+      await vi.advanceTimersToNextTimerAsync()
+      const signal = remote.session.list.mock.calls.at(-1)?.[1]
+      await vi.advanceTimersByTimeAsync(timeout - 1)
+      expect(signal?.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(signal?.aborted).toBe(true)
+    }
+    await vi.advanceTimersToNextTimerAsync()
+    await vi.advanceTimersByTimeAsync(250)
+    const current = manager.refreshList()
+    manager.handleSessionActivity(S1, 500)
+    slow.resolve(ok({ items: [summary(S1)] }))
+    await current
+    expect(remote.session.list).toHaveBeenCalledTimes(4)
+    expect(manager.getListSnapshot()).toMatchObject({ phase: 'ready', items: [{ updatedAt: 500 }] })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('contains a synchronous carrier throw during generation replacement', async ({ mock, remote }) => {
+    const manager = recoveringManager(mock, remote)
+    remote.session.list.mockImplementationOnce(() => {
+      manager.handleConnected()
+      throw new Error('superseded carrier')
+    }).mockResolvedValueOnce(ok({ items: [summary(S1)] }))
+    await manager.refreshList()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(remote.session.list).toHaveBeenCalledTimes(2)
+    expect(manager.getListSnapshot()).toMatchObject({ phase: 'ready', items: [{ sessionId: S1 }] })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.for(['dispose', 'reconnect'] as const)('cancels an outstanding pull on %s without waiting for the carrier', async (action, { mock, remote }) => {
+    const manager = recoveringManager(mock, remote)
+    const stale = Promise.withResolvers<Awaited<ReturnType<typeof remote.session.list>>>()
+    remote.session.list.mockReturnValueOnce(stale.promise).mockResolvedValueOnce(ok({ items: [] }))
+    const pull = manager.refreshList()
+    if (action === 'dispose') await manager.dispose()
+    else manager.handleConnected()
+    expect(remote.session.list.mock.calls[0]?.[1]?.aborted).toBe(true)
+    await pull
+    if (action === 'dispose') {
+      manager.handleConnected()
+      await manager.refreshList()
+    }
+    stale.reject(new Error('late carrier rejection'))
+    await vi.advanceTimersByTimeAsync(500)
+    expect(remote.session.list).toHaveBeenCalledTimes(action === 'dispose' ? 1 : 2)
+    expect(manager.getListSnapshot()).toMatchObject({ phase: action === 'dispose' ? 'pending' : 'ready', items: [] })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('replaces a stalled pull even if the carrier ignores cancellation and returns stale rows later', async ({ mock, remote }) => {
+    const manager = recoveringManager(mock, remote)
+    const stale = Promise.withResolvers<Awaited<ReturnType<typeof remote.session.list>>>()
+    remote.session.list.mockReturnValueOnce(stale.promise).mockResolvedValueOnce(ok({ items: [{
+      ...summary(S1), projections: { kind: 'cached', asOfSeq: 1, values: { title: 'Fresh' } },
+    }] }))
+    const pull = manager.refreshList()
+    expect(manager.refreshList()).toBe(pull)
+    await vi.advanceTimersByTimeAsync(99)
+    expect(remote.session.list).toHaveBeenCalledOnce()
+    expect(manager.getListSnapshot()).toMatchObject({ phase: 'pending', state: 'loading' })
+    await vi.advanceTimersByTimeAsync(21)
+    expect(remote.session.list).toHaveBeenCalledTimes(2)
+    expect(remote.session.list.mock.calls[0]?.[1]?.aborted).toBe(true)
+    await pull
+    const snapshot = manager.getListSnapshot()
+    expect(snapshot).toMatchObject({ phase: 'ready', state: 'idle', error: null, items: [{ sessionId: S1, title: 'Fresh' }] })
+    stale.resolve(ok({ items: [summary(S2)] }))
+    await vi.advanceTimersByTimeAsync(500)
+    expect(manager.getListSnapshot()).toBe(snapshot)
+    expect(remote.session.list).toHaveBeenCalledTimes(2)
+    expect(remote.session.follow).not.toHaveBeenCalled()
+    expect(remote.session.page).not.toHaveBeenCalled()
+  })
 })
 
 describe('list lifecycle', () => {
@@ -1423,6 +1581,24 @@ describe('remaining branches', () => {
 })
 
 describe('connected generation', () => {
+  it('keeps cold titles visible while replacing the catalog without carrying over projection watermarks', async ({ mock, remote }) => {
+    const manager = recoveringManager(mock, remote)
+    const nextList = Promise.withResolvers<Awaited<ReturnType<typeof remote.session.list>>>()
+    remote.session.list.mockResolvedValueOnce(ok({ items: [{
+      ...summary(S1), projections: { kind: 'cached', asOfSeq: 9, values: { title: 'Visible title' } },
+    }] })).mockReturnValueOnce(nextList.promise)
+    await manager.refreshList()
+    expect(manager.getListSnapshot().items[0]?.title).toBe('Visible title')
+    manager.handleConnected()
+    const refreshing = manager.refreshList()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(manager.getListSnapshot().items[0]?.projectionValues?.title).toBeUndefined()
+    expect(manager.getListSnapshot().items[0]?.title).toBe('Visible title')
+    nextList.resolve(ok({ items: [summary(S1)] }))
+    await refreshing
+    expect(manager.getListSnapshot().items[0]?.title).toBeUndefined()
+  })
+
   it('does not prune running observations from a superseded empty list response', async ({ mock, remote }) => {
     const manager = makeManager(mock, remote)
     onTestFinished(() => manager.dispose())

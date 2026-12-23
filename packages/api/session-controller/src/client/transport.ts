@@ -123,6 +123,7 @@ export function createSessionControlStream(
 ): SessionControlStream {
   const stream = remote.$stream<SessionControlFrame>({
     name: 'session control stream',
+    retryOpening: true,
     open: signal => remote.session.control(signal),
     ended: accepted => accepted
       ? new RemoteStreamCarrierError('session control stream ended without a terminal result')
@@ -170,6 +171,7 @@ export class SessionEventStream extends RemoteJournalStream<
     const buffered: BufferedRecords = { records: [], hostHasMore: false }
     super(remote, {
       name: 'session event stream',
+      retryOpening: true,
       emptyCursor: -1,
       entries: page => page.records,
       hasMore: page => page.hasMore,

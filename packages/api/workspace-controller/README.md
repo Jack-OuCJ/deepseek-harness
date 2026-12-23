@@ -28,6 +28,8 @@ The controller injects `remoteAccess` and registers the `workspace` resource kin
 
 The Client entry provides `ClientWorkspaceModel` and `createWorkspaceStateStream()`. The model owns Workspace rows, registry order, archived and pinned Session identities, unary mutation echoes, and stream/unary race resolution. A newer Host row wins by `updatedAt`; a committed stream order outranks an older unary response; a removed Workspace id cannot be resurrected by delayed data. Pin snapshots change only when their identities or order change. The package exposes framework-neutral snapshots and subscriptions, leaving navigation policy and React hooks to the UI owner. `WorkspaceController.archiveSession(sessionId, { stopActivity })` throws `WorkspaceArchiveError` with the Host's `rpcError`, so a surface can tell the running-work refusal from a missing Session or a carrier fault and offer to stop the work. `archiveAllSessions(workspaceId)` resolves the newly archived ids and throws the same error class for its `workspace/sessions-active` refusal.
 
+The Client uses [Gateway opening retries](../gateway/README.md#client-service-clientremote-ctx-key-remote) for `workspace/follow`. If a baseline stalls, the model keeps any existing rows until a replacement baseline arrives. Waiting for later increments has no deadline.
+
 `workspaces.create({ path, title })` uses the optional title only for a new registration. The Host trims it and rejects blank titles. Without a title, the registry uses the directory name. Registering an existing canonical path returns its Workspace without renaming it.
 
 <a id="first-use-workspace"></a>

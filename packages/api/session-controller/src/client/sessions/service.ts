@@ -1,5 +1,6 @@
 /** Client catalog and source-labelled ownership of exact Session generations. */
 import type { Context, Fiber } from '@deepseek-ai/cordis'
+import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
 import { SessionSeq, type SessionId, type SessionOrigin } from '@deepseek-ai/dsh-session/types'
 import { workspaceTitleOf } from '@deepseek-ai/dsh-util-workspace-path'
@@ -66,6 +67,8 @@ export interface SessionListState {
   byId: Record<SessionId, SessionSummary>
   /** Arrival lifecycle projected 1:1 from the manager snapshot (see SessionListPhase): empty-with-ready means "truly no sessions". */
   phase: SessionListPhase
+  /** The first list has not arrived and the last attempt failed. Cleared when a retry starts. */
+  initialLoadFailed?: true
   /** Shared projection values and explicit-read state, including unopened Sessions. */
   projectionsBySession: Readonly<Record<SessionId, SessionProjectionSnapshot>>
 }
@@ -272,14 +275,16 @@ export class ClientSessions implements ISessions {
   private closed = false
 
   /**
-   * @param ctx - client root context (scope fibers mount under it).
+   * @param rootCtx - client root context (scope fibers mount under it).
    * @param remote - generated Remote namespaces shared with every Session.
+   * @param recovery - list deadlines and retry timing; omission leaves each refresh unbounded and one-shot.
    */
   constructor(
     private readonly rootCtx: Context,
     remote: SessionRemotes,
+    recovery?: ConnectionHandle['recovery'],
   ) {
-    this.manager = new SessionManager(remote)
+    this.manager = new SessionManager(remote, recovery)
     this.list = createSnapshotStore<SessionListState>({
       ids: [], byId: {}, phase: 'pending', projectionsBySession: {},
     })
@@ -374,7 +379,7 @@ export class ClientSessions implements ISessions {
 
   /**
    * Refresh the real Session baseline, reusing an in-flight pull.
-   * @returns completion of the current or newly started baseline pull.
+   * @returns settlement of the current or newly started pull, without waiting for background retries.
    */
   refresh(): Promise<void> {
     return this.manager.refreshList()
@@ -657,7 +662,7 @@ export class ClientSessions implements ISessions {
   private projectList(): void {
     const previousById = this.list.getSnapshot().byId
     const {
-      items, phase, projectionsBySession,
+      items, phase, state, projectionsBySession,
     } = this.manager.getListSnapshot()
     const ids: SessionId[] = []
     const byId: Record<SessionId, SessionSummary> = {}
@@ -726,7 +731,10 @@ export class ClientSessions implements ISessions {
         ...(title === undefined ? {} : { title, displayTitle: title }),
       }
     }
-    this.list.set({ ids, byId, phase, projectionsBySession })
+    this.list.set({
+      ids, byId, phase, projectionsBySession,
+      ...(phase === 'pending' && state === 'error' ? { initialLoadFailed: true as const } : {}),
+    })
   }
 
   private startScopeDrop(

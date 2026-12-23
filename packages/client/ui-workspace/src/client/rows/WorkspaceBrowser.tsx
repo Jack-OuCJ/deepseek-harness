@@ -307,6 +307,18 @@ type SessionTreeProps = Pick<
   onSessionRevealed: (sessionId: SessionId) => void
 }
 
+function SessionSkeleton() {
+  return (
+    <div className={css.skeletonRow} aria-hidden="true">
+      <span className={css.skeletonDot} />
+      <span className={css.skeletonBars}>
+        <span className={css.skeletonBar} />
+        <span className={clsx(css.skeletonBar, css.skeletonBarWide)} />
+      </span>
+    </div>
+  )
+}
+
 /** The list-empty placeholder — a glyph over the text; the archived-only view names its filter and offers the way back. */
 function EmptySessions({ rowState, onLeaveArchivedOnly, t }: Pick<SessionTreeProps, 'rowState' | 'onLeaveArchivedOnly' | 't'>) {
   const archivedOnly = rowState.archivedFilter === 'only'
@@ -877,6 +889,7 @@ function SearchResults({
   workspaces,
   archivedSessionIds,
   archivedFilter,
+  catalogReady, catalogLoading,
   query,
   remote,
   resultLimit,
@@ -885,6 +898,8 @@ function SearchResults({
   t,
 }: Pick<WorkspaceBrowserProps, 'useSessions' | 'useSessionStatus' | 'open' | 't' | 'usePanelInfo' | 'useSessionAccess'> & PropsRenderSlots<'sidebar.session.row.trailing'> & {
   workspaces: readonly WorkspaceView[]
+  catalogReady: boolean
+  catalogLoading: boolean
   archivedSessionIds: readonly SessionNode['id'][]
   /** Search matches follow the archived filter selected for the list. */
   archivedFilter: SearchArchiveFilter
@@ -926,7 +941,8 @@ function SearchResults({
     ),
     [list, workspaces, query, archivedSessionIds, archivedFilter, statuses, currentRemote, resultLimit, index],
   )
-  const pending = currentRemote.status === 'loading'
+  const searching = currentRemote.status === 'loading'
+  const pending = searching || (catalogLoading && results.items.length === 0)
   const currentId = panelActive
     ? undefined
     : currentRowSessionId(list)
@@ -951,19 +967,12 @@ function SearchResults({
         {pending && (
           /* Two skeleton rows on an empty list, one when local matches already
              show and only the content hits are outstanding. */
-          <div role="status" aria-label={t('search.pending')}>
-            {(results.items.length === 0 ? [0, 1] : [0]).map(i => (
-              <div key={i} className={css.skeletonRow} aria-hidden="true">
-                <span className={css.skeletonDot} />
-                <span className={css.skeletonBars}>
-                  <span className={css.skeletonBar} />
-                  <span className={clsx(css.skeletonBar, css.skeletonBarWide)} />
-                </span>
-              </div>
-            ))}
+          <div role="status" aria-label={t(searching ? 'search.pending' : 'loading')}>
+            <SessionSkeleton />
+            {results.items.length === 0 && <SessionSkeleton />}
           </div>
         )}
-        {!pending && results.items.length === 0 && (
+        {catalogReady && !pending && results.items.length === 0 && (
           <div className={css.empty}>{t('search.noMatches')}</div>
         )}
         {results.hasMore && (
@@ -977,7 +986,7 @@ function SearchResults({
 }
 
 /**
- * Render the browsing region.
+ * Render available rows immediately and defer empty results until both initial lists arrive.
  * @param props - composed slot props (shell owner share + store + injected actions).
  * @returns the region element tree.
  */
@@ -1003,7 +1012,7 @@ export function WorkspaceBrowser({
   insertWorkspaceBefore,
   unarchiveSession,
   createWorkspace,
-  searchSessions,
+  retrySessions, searchSessions,
   searchResultLimit,
   useDirectoryFlow,
   useHostInfo,
@@ -1051,6 +1060,9 @@ export function WorkspaceBrowser({
     }
     open(sessionId)
   }, [archivedSessionIds, notifyArchivedNotOpenable, open])
+  const catalogReady = workspacePhase === 'ready' && list.phase === 'ready'
+  const workspaceFailed = workspacePhase === 'pending' && workspaceStreamState === 'error'
+  const catalogLoading = !catalogReady && !list.initialLoadFailed && !workspaceFailed
   const workspaceReady = workspacePhase === 'ready' && workspaceStreamState !== 'loading'
   const currentRowId = currentRowSessionId(list)
   const currentBlank = currentRowId !== undefined && list.byId[currentRowId]?.blank === true ? currentRowId : undefined
@@ -1280,7 +1292,7 @@ export function WorkspaceBrowser({
       flatKey={view.flatKey}
       rowIds={pinnedSection ? pinnedRowIds : view.ordinary}
       pinnedSection={pinnedSection}
-      hideWhenEmpty={view.archivedFilter !== 'only' && (hasPinnedRows || view === tasks)}
+      hideWhenEmpty={!catalogReady || (view.archivedFilter !== 'only' && (hasPinnedRows || view === tasks))}
       rowState={pinnedSection ? pinnedState : view.rowState}
       onLeaveArchivedOnly={view.leaveArchivedOnly}
       workspaceReady={workspaceReady}
@@ -1302,6 +1314,7 @@ export function WorkspaceBrowser({
   const renderTree = (key: string) => {
     const view = key === 'projects' || key === 'recent' ? projects : tasks
     const groups = byTree.get(key)
+    if (!groups && !catalogReady) return null
     if (!groups && view.archivedFilter !== 'only' && (byTree.size > 0 || hasPinnedRows)) return null
     return (
       <SessionTree
@@ -1414,13 +1427,17 @@ export function WorkspaceBrowser({
     if (section === 'pinned') return renderFlatSection(projects, true)
     if (flat && section !== 'recent') return renderFlatSection(views[section])
     if (section === 'tasks') {
-      if (!days.length && tasks.archivedFilter === 'only') {
+      if (catalogReady && !days.length && tasks.archivedFilter === 'only') {
         return <EmptySessions rowState={tasks.rowState} onLeaveArchivedOnly={tasks.leaveArchivedOnly} t={t} />
       }
       return days.map(renderDay)
     }
     return renderTree(section)
   }
+  const loadingSection = order.find((section) => {
+    if (!catalogLoading || section === 'pinned' || section === 'recent') return false
+    return views[section].groupBy === 'flat' || expansion?.[section] !== false
+  })
   const renderSection = (section: SidebarSection) => {
     const projects = section === 'projects'
     const recent = section === 'recent'
@@ -1453,7 +1470,15 @@ export function WorkspaceBrowser({
           {(projects || section === 'tasks') && sectionActions(section)}
         </div>
         {browsing && <div className={css.fold} inert={!expanded} aria-hidden={!expanded}>
-          <div className={css.foldBody}>{renderSectionBody(section, flat)}</div>
+          <div className={css.foldBody}>
+            {renderSectionBody(section, flat)}
+            {section === loadingSection && (
+              <div role="status" aria-label={t('loading')}>
+                <SessionSkeleton />
+                <SessionSkeleton />
+              </div>
+            )}
+          </div>
         </div>}
       </div>
     )
@@ -1523,6 +1548,13 @@ export function WorkspaceBrowser({
         </div>
         <HoverCardGroup className={css.browseSections}>
           <div ref={bindList} className={css.listArea} data-sidebar-list-area="" data-sidebar-sections="" tabIndex={-1}>
+            {wide && workspaceFailed && <div role="alert" className={css.empty}>{t('workspaces.loadFailed')}</div>}
+            {wide && list.initialLoadFailed && (
+              <div role="alert" className={css.empty}>
+                {t('sessions.loadFailed')}{' '}
+                <button type="button" className={css.emptyAction} onClick={retrySessions}>{t('retry')}</button>
+              </div>
+            )}
             {order.map(renderSection)}
             {wide && !browsing && (
               <SearchResults
@@ -1536,6 +1568,8 @@ export function WorkspaceBrowser({
                 workspaces={workspaces}
                 archivedSessionIds={archivedSessionIds}
                 archivedFilter={searchFilter}
+                catalogReady={catalogReady}
+                catalogLoading={catalogLoading}
                 query={normalizedQuery}
                 remote={remoteSearch}
                 resultLimit={searchResultLimit}

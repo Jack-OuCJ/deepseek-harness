@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// @vitest-environment-options {"url":"https://remote.example/"}
 // The built-bundle boot smoke: the assembled-jsdom test that owns the boot
 // graph itself. Other files share the same scaffolding (assembled-boot.client.ts) to
 // reach a surface only the built bundles expose; this one asserts that the
@@ -13,7 +14,7 @@
 // path end to end.
 import { resolve } from 'node:path'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { installAssembledBootEnv, mountAssembledApp } from './assembled-boot.client.ts'
 
 installAssembledBootEnv()
@@ -171,6 +172,44 @@ it('boots the built plugin graph and renders a fixture session end to end', asyn
     .map(style => style.getAttribute('data-plugin'))
   for (const plugin of ['@deepseek-ai/dsh-client-ui-layout', '@deepseek-ai/dsh-client-ui-sidebar', '@deepseek-ai/dsh-client-ui-conversation', '@deepseek-ai/dsh-client-ui-tool']) {
     expect(styleOwners).toContain(plugin)
+  }
+})
+
+it('recovers the sidebar and selected conversation on one visit despite missing first responses', async () => {
+  const stale = Promise.withResolvers<unknown>()
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }))
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const advance = async (ms: number) => {
+    await act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  }
+  try {
+    const { mock } = mountAssembledApp({ remote: { stalledFirstReads: stale.promise, welcomeAcknowledged: true } })
+    await advance(0)
+    screen.getByRole('status', { name: 'Loading…' })
+    expect(mock.log.calls('session/list')).toHaveLength(1)
+    expect(mock.log.streams('workspace/follow')).toHaveLength(1)
+    expect(screen.queryByText('No sessions yet')).toBeNull()
+
+    await advance(30_000)
+    expect(mock.log.calls('session/list')).toHaveLength(2)
+    expect(mock.log.streams('workspace/follow')).toHaveLength(2)
+    expect(screen.queryByRole('status', { name: 'Loading…' })).toBeNull()
+    const tree = screen.getByRole('tree', { name: 'Sessions' })
+    const title = within(tree).getByText('Fixture 历史会话')
+    const priorFollows = mock.log.streams('session/follow').length
+    fireEvent.click(title)
+    await advance(0)
+    screen.getByText('Loading history…')
+    stale.resolve({ ok: true, value: { items: [] } })
+    await advance(30_000)
+    expect(screen.queryByText('Loading history…')).toBeNull()
+    within(tree).getByText('Fixture 历史会话')
+    screen.getByText('问题 74：todo_write 样本。')
+    expect(mock.log.streams('session/follow')).toHaveLength(priorFollows + 2)
+    expect(mock.log.streams('$events')).toHaveLength(1)
+  } finally {
+    stale.resolve({ ok: true, value: { items: [] } })
+    vi.useRealTimers()
   }
 })
 

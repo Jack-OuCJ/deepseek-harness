@@ -6,7 +6,10 @@
 import { RemoteStreamCarrierError } from '@deepseek-ai/dsh-api-gateway/client'
 import { ok, type RemoteMock } from '@deepseek-ai/dsh-remote-mock'
 import { createClientTest, type TestClient, webApp } from '@deepseek-ai/dsh-client-test-runtime/src/assembly/index.ts'
-import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { SessionSeq, type SessionId } from '@deepseek-ai/dsh-session/types'
+import type {} from '@deepseek-ai/dsh-session-title/client'
+import { ev, historyValue, plainTurn } from './event-script.client.ts'
+import { FOLLOW, followScript, history, pageRule, pushEvent, sessionWorld } from './remote/session.client.ts'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { isTypertOwnedValue } from '@deepseek-ai/dsh-typert-protocol'
 import { afterEach, describe, expect, vi, type MockInstance } from 'vitest'
@@ -111,6 +114,44 @@ describe('Session Controller Client apply', () => {
     expect(connected).toHaveBeenCalledTimes(2)
   })
 
+  it('refreshes only the control baseline on same-generation resume and keeps paged history live', async ({ mock, start }) => {
+    const sessionId = sid('paged')
+    mock.load(sessionWorld)
+    mock.remote.session.list.mockResolvedValue(ok({ items: [{
+      sessionId, updatedAt: 1, running: false, blank: false, agentAvailable: true,
+    }] }))
+    let projection = { asOfSeq: 11, values: { title: 'Initial' } }
+    const tail = historyValue(plainTurn(SessionSeq(6), 1, 'Latest', 'Answer'), true)
+    mock.stream(FOLLOW, followScript(ok({ ...tail, projections: projection })))
+    mock.remote.session.page.mockImplementation(pageRule(history(plainTurn(SessionSeq(0), 0, 'Older', 'Answer'))))
+    mock.stream(CONTROL, (_args, stream) => {
+      stream.push({ type: 'baseline', value: { projections: { [sessionId]: projection } } })
+    })
+    const { client, sessions } = await bench(start)
+    const generation = client.connection.generation.getSnapshot()
+    if (generation === undefined) throw new Error('expected a ready generation')
+    await vi.waitFor(() => { expect(sessions.list.getSnapshot().byId[sessionId]?.title).toBe('Initial') })
+    using reference = sessions.retain(sessionId, { source: 'controllerOperation' })
+    const { session, eventSource } = await reference.ready
+    await session.loadOlder()
+    expect(eventSource.getSnapshot().entries[0]?.event.seq).toBe(0)
+    client.ctx.emit('connection/resume', { ...generation, id: 0 })
+    await client.flush()
+    expect(mock.log.streams(CONTROL)).toHaveLength(1)
+
+    projection = { asOfSeq: 12, values: { title: 'Updated' } }
+    client.ctx.emit('connection/resume', generation)
+    await vi.waitFor(() => { expect(sessions.list.getSnapshot().byId[sessionId]?.title).toBe('Updated') })
+    expect(mock.log.streams(CONTROL)).toHaveLength(2)
+    expect(mock.log.calls('session/list')).toHaveLength(1)
+    expect(mock.log.streams(FOLLOW)).toHaveLength(1)
+    expect(client.connection.generation.getSnapshot()).toBe(generation)
+    await pushEvent(mock, ev.turnStart(SessionSeq(12), 2))
+    expect(eventSource.getSnapshot().entries).toHaveLength(13)
+    expect(eventSource.getSnapshot().entries[0]?.event.seq).toBe(0)
+    expect(eventSource.getSnapshot().entries.at(-1)?.event.seq).toBe(12)
+  })
+
   it('accepts the control baseline, retries a carrier loss once, and reports a second opening snapshot as a protocol failure', async ({ mock, start }) => {
     const accept = vi.spyOn(ClientSessions.prototype, 'handleControlFrame')
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -130,6 +171,48 @@ describe('Session Controller Client apply', () => {
         expect.objectContaining({ message: 'session control stream emitted more than one opening snapshot' }),
       )
     })
+  })
+
+  it.for(['list', 'history'] as const)('retries a stalled %s independently on a ready connection', async (stall, { mock, start }) => {
+    const id = sid('retained')
+    const stale = Promise.withResolvers<RemoteResult<SessionListValue>>()
+    mock.load(sessionWorld)
+    mock.remote.session.list.mockResolvedValue(ok({ items: [{
+      sessionId: id, updatedAt: 1, running: false, blank: false, agentAvailable: true,
+      projections: { kind: 'cached', asOfSeq: 0, values: { title: 'Current title' } },
+    }] }))
+    if (stall === 'list') mock.remote.session.list.mockReturnValueOnce(stale.promise)
+    const answer = followScript(history(plainTurn(SessionSeq(0), 0, 'Question', 'Latest answer')))
+    mock.stream(FOLLOW, (args, stream) => {
+      if (stall === 'history' && mock.log.streams(FOLLOW).length === 1) return
+      return answer(args, stream)
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      vi.stubGlobal('location', { hostname: 'remote.example' })
+      const { client, sessions } = await bench(start)
+      const generation = client.connection.generation.getSnapshot()
+      expect(generation).toBeDefined()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(sessions.list.getSnapshot().byId[id]?.title).toBe('Current title')
+      expect(mock.log.streams(FOLLOW)).toHaveLength(0)
+      using reference = sessions.retain(id, { source: 'controllerOperation' })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(reference.binding.session.getSnapshot().openState).toBe('open')
+      const events = reference.binding.eventSource
+      expect(events.getSnapshot().entries[3]?.event).toMatchObject({
+        type: 'assistant/message', data: { message: { content: [{ text: 'Latest answer' }] } },
+      })
+      await pushEvent(mock, ev.turnStart(SessionSeq(6), 1))
+      expect(events.getSnapshot().entries.at(-1)?.event.seq).toBe(6)
+      expect(mock.log.calls('session/list')).toHaveLength(stall === 'list' ? 2 : 1)
+      expect(mock.log.streams(FOLLOW)).toHaveLength(stall === 'history' ? 2 : 1)
+      expect(client.connection.generation.getSnapshot()).toBe(generation)
+    } finally {
+      stale.resolve(ok({ items: [] }))
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
   })
 
   it('materializes Host-addressed Agent scopes before the Session list arrives', async ({ mock, start }) => {

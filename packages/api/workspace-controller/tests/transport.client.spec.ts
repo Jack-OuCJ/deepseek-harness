@@ -216,6 +216,36 @@ describe('Workspace state stream', () => {
     await stream.dispose()
   })
 
+  it('keeps the last Workspace until a silent replacement reopens and publishes its baseline', async ({ mock, start }) => {
+    vi.stubGlobal('location', { hostname: 'remote.example' })
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    const { remote } = await gatewayClient(mock, start)
+    mock.stream(FOLLOW, followGenerations([
+      openStream([baseline('old')]),
+      openStream([]),
+      openStream([baseline('fresh'), { type: 'upsert', workspace: workspace('live') }]),
+    ]))
+    const model = new ClientWorkspaceModel(remote.workspace)
+    const failed = vi.fn()
+    const stream = createWorkspaceStateStream(remote, { accept: model, failed })
+    vi.useFakeTimers()
+    try {
+      stream.start()
+      await vi.advanceTimersByTimeAsync(0)
+      stream.restart()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(streamStates(mock)).toEqual(['cancelled', 'open'])
+      expect(model.getSnapshot().items.map(row => row.title)).toEqual(['old'])
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(streamStates(mock)).toEqual(['cancelled', 'cancelled', 'open'])
+      expect(model.getSnapshot().items.map(row => row.title).sort()).toEqual(['fresh', 'live'])
+      expect(failed).not.toHaveBeenCalled()
+    } finally {
+      await stream.dispose()
+      vi.useRealTimers()
+    }
+  })
+
   it('retains the old state across carrier loss and applies the replacement baseline', async ({ mock, start }) => {
     const { remote } = await gatewayClient(mock, start)
     const carrier = new RemoteStreamCarrierError('socket lost')

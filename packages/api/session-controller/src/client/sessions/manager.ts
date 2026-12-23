@@ -12,9 +12,10 @@ import type {
   SessionSummary,
 } from '../../types.ts'
 import { mergeOrderedBaseline } from '../ordered-baseline.ts'
-import { isRemoteFailure } from '@deepseek-ai/dsh-api-gateway/client'
+import { isRemoteFailure, remoteReadTimeoutMs } from '@deepseek-ai/dsh-api-gateway/client'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
-import type { RemoteFailure, RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
+import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
+import { RemoteError, type RemoteFailure, type RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { SessionListEntry, TitledSessionSummary } from './lineage.ts'
 import { flattenLineage } from './lineage.ts'
 // Type-only merge edge: the title domain's client-namespace outlet declares
@@ -70,9 +71,18 @@ export interface SessionProjectionSnapshot {
   readonly error: RemoteFailure | null
 }
 
-interface ProjectionInflight {
+interface InflightRead {
   readonly promise: Promise<void>
   readonly controller: AbortController
+}
+
+interface ListAttempt {
+  readonly failures: number
+  readonly consecutiveTimeouts: number
+}
+
+interface ListPull extends InflightRead {
+  readonly mutations: SessionListMutation[]
 }
 
 type ProjectionLoad = Omit<SessionProjectionSnapshot, 'values'>
@@ -109,12 +119,12 @@ export class SessionManager {
   /** Arrival phase; the pending → ready edge fires on the first successful pull (see SessionListPhase). */
   private listPhase: SessionListPhase = 'pending'
   private listError: RemoteFailure | null = null
-  private listInflight: Promise<void> | null = null
-  /** Active list request's mutation log; its identity also fences completion after reconnect. */
-  private listMutations: SessionListMutation[] | null = null
+  /** Each pull owns its mutation log and loses publication rights on reconnect or disposal. */
+  private listInflight: ListPull | null = null
+  private listRetry: ReturnType<typeof setTimeout> | undefined
   private readonly addresses = new Map<SessionId, SubagentAddress>()
   private readonly projectionLoads = new Map<SessionId, ProjectionLoad>()
-  private readonly projectionInflight = new Map<SessionId, ProjectionInflight>()
+  private readonly projectionInflight = new Map<SessionId, InflightRead>()
 
 
   private listSnapshotCache: SessionListSnapshot
@@ -127,8 +137,14 @@ export class SessionManager {
     this.listSnapshotCache = this.buildListSnapshot()
   })
 
-  /** @param remote - generated Remote namespaces used by catalog and history readers. */
-  constructor(private readonly remote: SessionRemotes) {
+  /**
+   * @param remote - generated Remote namespaces used by catalog and history readers.
+   * @param recovery - resolved list timing; omission disables deadlines and automatic retries.
+   */
+  constructor(
+    private readonly remote: SessionRemotes,
+    private readonly recovery?: ConnectionHandle['recovery'],
+  ) {
     this.listSnapshotCache = this.buildListSnapshot()
   }
 
@@ -198,18 +214,17 @@ export class SessionManager {
   }
 
   /**
-   * Stop catalog requests and dispose every resident Session.
-   * @returns once catalog requests and every Session stream have stopped.
+   * Stop list retries, cancel supervised pulls and dispose every resident Session.
+   * @returns once local reads and Session streams have stopped; a carrier that ignores cancellation cannot publish.
    */
   async dispose(): Promise<void> {
     this.disposed = true
-    this.listMutations = null
-    this.listInflight = null
+    const list = this.cancelList()
     this.engagedSessions.clear()
     const reads = [...this.projectionInflight.values()]
     for (const { controller } of reads) controller.abort()
     this.projectionInflight.clear()
-    await Promise.all(reads.map(read => read.promise))
+    await Promise.all([list, ...reads.map(read => read.promise)])
     const sessions = [...this.sessions.values()]
     this.sessions.clear()
     this.addresses.clear()
@@ -391,19 +406,83 @@ export class SessionManager {
 
   // ---- List API ----
 
-  /** Full refresh via session.list (single-flight within one Host generation). */
+  /**
+   * Share one list pull within a Host generation. Explicit refresh bypasses backoff.
+   * @returns settlement of that pull, not of any later background retry.
+   */
   refreshList(): Promise<void> {
-    if (this.listInflight !== null) return this.listInflight
+    return this.startList({ failures: 0, consecutiveTimeouts: 0 })
+  }
+
+  private clearListRetry(): void {
+    clearTimeout(this.listRetry)
+    this.listRetry = undefined
+  }
+
+  private cancelList(): Promise<void> | undefined {
+    this.clearListRetry()
+    const pull = this.listInflight
+    this.listInflight = null
+    if (pull === null || this.recovery === undefined) return
+    pull.controller.abort()
+    return pull.promise
+  }
+
+  private async requestList(controller: AbortController, misses: number): ReturnType<SessionRemotes['session']['list']> {
+    if (this.recovery === undefined) return this.remote.session.list({})
+    const { signal } = controller
+    // A carrier may ignore cancellation. Its late result must not reach mutation replay.
+    const aborted = Promise.withResolvers<null>()
+    const onAbort = (): void => { aborted.resolve(null) }
+    signal.addEventListener('abort', onAbort, { once: true })
+    const timer = setTimeout(() => {
+      controller.abort(new RemoteError('gateway/internal', 'Session list request timed out', {}))
+    }, remoteReadTimeoutMs(this.recovery, misses))
+    try {
+      const result = await Promise.race([this.remote.session.list({}, signal), aborted.promise])
+      if (result === null) throw signal.reason
+      return result
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+    }
+  }
+
+  private refreshListInBackground(attempt: ListAttempt): void {
+    void this.startList(attempt).catch((error: unknown) => {
+      console.error('[session-controller] list refresh failed:', error)
+    })
+  }
+
+  private scheduleListRetry(attempt: ListAttempt, timedOut: boolean): void {
+    // Unary calls fold carrier loss and unclassified Host faults into the same code.
+    if (this.recovery === undefined || this.listError?.code !== 'gateway/internal') return
+    const { backoffBaseMs, backoffFactor, backoffMaxMs } = this.recovery
+    const cap = Math.min(backoffMaxMs, backoffBaseMs * backoffFactor ** attempt.failures)
+    this.listRetry = setTimeout(() => {
+      this.refreshListInBackground({
+        failures: attempt.failures + 1,
+        consecutiveTimeouts: timedOut ? attempt.consecutiveTimeouts + 1 : 0,
+      })
+    }, cap / 2 + Math.random() * (cap / 2))
+  }
+
+  private startList(attempt: ListAttempt): Promise<void> {
+    if (this.disposed) return Promise.resolve()
+    if (this.listInflight !== null) return this.listInflight.promise
+    this.clearListRetry()
     this.listState = 'loading'
     this.listError = null
     const established = this.summaries
-    const mutations: SessionListMutation[] = []
-    this.listMutations = mutations
+    const { promise, resolve } = Promise.withResolvers<void>()
+    const pull: ListPull = { promise, controller: new AbortController(), mutations: [] }
+    this.listInflight = pull
     this.notifier.markDirty()
-    this.listInflight = (async () => {
+    const operation = (async () => {
       try {
-        const result = await this.remote.session.list({})
-        if (this.listMutations !== mutations) return
+        const result = await this.requestList(pull.controller, attempt.consecutiveTimeouts)
+        if (this.listInflight !== pull) return
+        const { mutations } = pull
         if (result.ok) {
           const baseline: SessionSummary[] = this.listPhase === 'pending'
             ? [...result.value.items]
@@ -444,19 +523,20 @@ export class SessionManager {
           this.listError = result.error
         }
       } catch (error) {
+        if (this.listInflight !== pull) return
         if (!isRemoteFailure(error)) throw error
-        if (this.listMutations !== mutations) return
         this.listState = 'error'
         this.listError = error
       } finally {
-        if (this.listMutations === mutations) {
-          this.listMutations = null
+        if (this.listInflight === pull) {
           this.listInflight = null
+          this.scheduleListRetry(attempt, pull.controller.signal.aborted)
           this.notifier.markDirty()
         }
       }
     })()
-    return this.listInflight
+    resolve(operation)
+    return promise
   }
 
   /**
@@ -584,7 +664,7 @@ export class SessionManager {
   /** Apply immediately and retain for replay when a list response is in flight. */
   private recordMutation(mutation: SessionListMutation): void {
     if (this.disposed) return
-    this.listMutations?.push(mutation)
+    this.listInflight?.mutations.push(mutation)
     this.summaries = applyMutation(this.summaries, mutation)
     this.notifier.markDirty()
   }
@@ -740,10 +820,10 @@ export class SessionManager {
    * Opened Session follow streams resume independently through API Gateway.
    */
   handleConnected(): void {
+    if (this.disposed) return
     for (const store of this.projectionStores.values()) store.clear()
-    this.listMutations = null
-    this.listInflight = null
-    void this.refreshList()
+    void this.cancelList()
+    this.refreshListInBackground({ failures: 0, consecutiveTimeouts: 0 })
     const parents = new Set(this.projectionLoads.keys())
     for (const id of this.sessions.keys()) {
       const address = this.addresses.get(id)
@@ -760,7 +840,9 @@ export class SessionManager {
       // List rows read the generic 'title' projection key (host-computed unit
       // value; there is no dedicated title frame).
       const projectionStore = this.projectionStores.get(summary.sessionId)
-      const title = projectionStore?.get('title')
+      // Reconnecting invalidates projection watermarks. Keep the previous display text only until a new list lands.
+      let title = projectionStore?.get('title')
+      if (title === undefined && this.listState !== 'idle') title = this.entryCache.get(summary.sessionId)?.title
       const projectionValues = projectionStore?.values()
       const metadata = projectionValues?.sessionListMetadata
       return {

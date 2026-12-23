@@ -35,6 +35,10 @@ type SessionTransportRemote = Pick<SessionRemote, 'control' | 'follow' | 'page'>
 
 const ADDRESS: SessionAddress = { kind: 'session', sessionId: 'session-1' as never }
 const AVAILABLE_CONNECTION = {
+  recovery: {
+    generationReadyTimeoutMs: 100, generationReadyWarnMs: 50,
+    backoffBaseMs: 10, backoffFactor: 2, backoffMaxMs: 40, followBrowserNetwork: true,
+  },
   generation: {
     getSnapshot: () => ({ id: 1, host: { home: '/home/fixture' } }),
     subscribe: () => () => {},
@@ -662,6 +666,31 @@ describe('Session Client stream adapters', () => {
     expect(remote.pageRequests).toEqual([{ address: ADDRESS, throughSeq: -1 }])
     await stream.dispose()
     expect(remote.signals[0]?.aborted).toBe(true)
+  })
+
+  it('recovers a missing control baseline before applying title updates', async () => {
+    const baseline: SessionControlFrame = { type: 'baseline', value: { projections: {} } }
+    const update: SessionControlFrame = {
+      type: 'projection', sessionId: 'session-1' as never, changes: [{ key: 'title', val: 'updated' }], seq: 1,
+    }
+    const remote = new ScriptedSessionRemote([], [], [baseline, update])
+    const silent = new ScriptedSessionRemote([], [])
+    const control = vi.spyOn(remote, 'control').mockImplementationOnce(signal => silent.control(signal))
+    const accept = vi.fn<(frame: SessionControlFrame) => void>()
+    const failed = vi.fn()
+    const stream = createSessionControlStream(sessionClient(remote), { accept, failed })
+    vi.useFakeTimers()
+    try {
+      stream.start()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(control).toHaveBeenCalledTimes(2)
+      expect(control.mock.calls[0]![0]?.aborted).toBe(true)
+      expect(accept.mock.calls.map(([frame]) => frame)).toEqual([baseline, update])
+      expect(failed).not.toHaveBeenCalled()
+    } finally {
+      await stream.dispose()
+      vi.useRealTimers()
+    }
   })
 
   it('maps the Host-wide control baseline and deltas into one snapshot stream', async () => {

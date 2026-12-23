@@ -144,8 +144,10 @@ async function bench(access: 'fake' | 'static' = 'fake') {
     unpinSession,
     insertSessionBefore: vi.fn(async () => ({})),
   } as never)
+  const refresh = vi.fn(async () => undefined)
   ctx.provide('sessions', {
     list: sessions,
+    refresh,
     create: vi.fn(async () => 'created' as never),
     retain,
     using,
@@ -171,7 +173,7 @@ async function bench(access: 'fake' | 'static' = 'fake') {
   return {
     ctx, slots: ctx.get('slots') as SlotRegistry, locale, create, rename, commands, accessSource,
     whenResourceAccess, stopGuard, status,
-    retain, using, selectPanel, search, renameSession, binding, fork, pickDirectory, pinSession, unpinSession,
+    retain, using, selectPanel, search, refresh, renameSession, binding, fork, pickDirectory, pinSession, unpinSession,
     workspacesSubscribe, initializeDefault, history, scope, sessionOf,
     setWorkspaces: (snapshot: WorkspaceSnapshot): void => { workspaces.set(snapshot) },
     setSessions: (snapshot: SessionListState): void => { sessions.set(snapshot) },
@@ -1178,6 +1180,8 @@ describe('ui-workspace apply', () => {
       hasMore: false,
     })
     expect(b.search).toHaveBeenCalledWith('match', signal)
+    browser.retrySessions()
+    expect(b.refresh).toHaveBeenCalledOnce()
     expect(browser.searchResultLimit).toBe(20)
     await browser.renameWorkspace('ws' as never, 'renamed')
     expect(b.rename).toHaveBeenCalledWith('ws', 'renamed')
