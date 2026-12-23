@@ -2861,66 +2861,6 @@ describe('Client Typert API', () => {
 })
 
 describe('Remote stream client carrier lifecycle', () => {
-  it.each(['harness.example', 'localhost'])('replaces only a silent remote socket after an opening retry on %s', async (hostname) => {
-    await withFakeWebSocket(`https://${hostname}/`, async () => {
-      const ctx = new Context()
-      let stream: RemoteStream<string> | undefined
-      vi.useFakeTimers()
-      try {
-        await ctx.plugin(TypertRegistry)
-        installConnection(ctx, {
-          interactions: 'answer', location: { hostname },
-          recovery: { backoffBaseMs: 10, backoffMaxMs: 10, generationReadyTimeoutMs: 100 },
-        })
-        await ctx.plugin({ inject, apply })
-        await ctx.remote.$mount({ package: '@fixture/attach', descriptors: [attachDescriptor()] })
-        await vi.advanceTimersByTimeAsync(0)
-        const ready = async (socket: FakeWebSocket): Promise<void> => {
-          const events = parseRemoteStreamClientMessage(socket.sent[0]!)
-          expect(events).toMatchObject({ type: 'open', endpoint: '$events' })
-          socket.receive({
-            type: 'item', streamId: events.streamId,
-            value: { type: 'ready', clientId: 'fixture', host: { home: '/home/fixture' } },
-          })
-          await vi.advanceTimersByTimeAsync(0)
-        }
-        const socket = FakeWebSocket.sockets[0]!
-        await ready(socket)
-        stream = ctx.remote.$stream({
-          name: 'fixture', retryOpening: true,
-          open: signal => ctx.remote.probe.attach('fixture', signal),
-          ended: () => new Error('ended'),
-        })
-        const next = stream[Symbol.asyncIterator]().next()
-        if (hostname === 'localhost') {
-          await vi.advanceTimersByTimeAsync(1_000)
-          expect(socket.sent.map(text => parseRemoteStreamClientMessage(text).type)).toEqual(['open', 'open'])
-          expect(FakeWebSocket.sockets).toHaveLength(1)
-        } else {
-          await vi.advanceTimersByTimeAsync(100)
-          expect(socket.sent.map(text => parseRemoteStreamClientMessage(text).type)).toEqual(['open', 'open', 'cancel', 'open'])
-          expect(FakeWebSocket.sockets).toHaveLength(1)
-          await vi.advanceTimersByTimeAsync(100)
-          expect(FakeWebSocket.sockets).toHaveLength(2)
-          const replacement = FakeWebSocket.sockets[1]!
-          expect(replacement.sent).toHaveLength(1)
-          await ready(replacement)
-          await vi.advanceTimersByTimeAsync(300)
-          expect(FakeWebSocket.sockets).toHaveLength(2)
-        }
-        const current = FakeWebSocket.sockets.at(-1)!
-        const follow = parseRemoteStreamClientMessage(current.sent.at(-1)!)
-        expect(follow).toMatchObject({ type: 'open', endpoint: 'probe/attach' })
-        current.receive({ type: 'item', streamId: follow.streamId, value: 'fresh' })
-        await expect(next).resolves.toMatchObject({ value: { value: 'fresh' } })
-      } finally {
-        await stream?.dispose()
-        await ctx.fiber.dispose()
-        vi.useRealTimers()
-      }
-    })
-  })
-
   it('reopens answering streams only after the replacement generation is ready', async () => {
     await withFakeWebSocket('https://harness.example/', async () => {
       const ctx = new Context()

@@ -1,8 +1,6 @@
 /** Session Remote owner: cold reads, explicit Agent commands, and live control state. */
 
-import { randomUUID } from 'node:crypto'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { brandString } from '@deepseek-ai/dsh-brand'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { errorChain, type MessageSource } from '@deepseek-ai/dsh-llm'
@@ -41,7 +39,6 @@ import type {
   SessionForkRequest,
   SessionForkValue,
   SessionListRequest,
-  SessionListScope,
   SessionListValue,
   SessionEventsPage, SessionPageRequest, SessionEventFrame, SessionObserveEventRequest,
   SessionProjectionFrame, SessionStateRequest, SessionState, SessionWaitRequest, SessionWaitValue,
@@ -111,7 +108,6 @@ export class SessionController extends TypertRemoteService {
   private commands!: SessionCommandController
   private controlState!: SessionControlController
   private listState!: ApiSessionList
-  private readonly listScope = brandString<SessionListScope>(randomUUID())
   private readonly listWorkSliceMs: number
   private readonly promotions = new Set<Promise<void>>()
 
@@ -218,15 +214,7 @@ export class SessionController extends TypertRemoteService {
   @Remote('list')
   async list(_request: SessionListRequest, signal: AbortSignal): Promise<SessionListValue> {
     const items = await this.listState.list(signal)
-    return {
-      items: items.filter(item => this.ctx.remoteAccess.allows({ kind: 'session', id: item.sessionId })),
-      ...this.ownerListScope(),
-    }
-  }
-
-  private ownerListScope(): Pick<SessionListValue, 'listScope'> {
-    if (principalOf(this.ctx.invocation) !== undefined) return {}
-    return { listScope: this.listScope }
+    return { items: items.filter(item => this.ctx.remoteAccess.allows({ kind: 'session', id: item.sessionId })) }
   }
 
   /**
@@ -474,7 +462,7 @@ export class SessionController extends TypertRemoteService {
         case 'baseline': {
           const projections = Object.fromEntries(Object.entries(frame.value.projections)
             .filter(([sessionId]) => this.ctx.remoteAccess.allows({ kind: 'session', id: sessionId as SessionId })))
-          yield { type: 'baseline', value: { projections, ...this.ownerListScope() } }
+          yield { type: 'baseline', value: { ...frame.value, projections } }
           break
         }
         case 'projection':

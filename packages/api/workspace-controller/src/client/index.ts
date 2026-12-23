@@ -1,7 +1,6 @@
 /** Workspace-specific adapter for the Gateway-owned snapshot stream lifecycle. */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import {
   RemoteSnapshotStream,
   RemoteStreamCarrierError,
@@ -40,7 +39,7 @@ declare module '@deepseek-ai/cordis' {
 }
 
 /** Required Client Remote services. */
-export const inject = ['connection', 'remote', 'remote.workspace']
+export const inject = ['remote', 'remote.workspace']
 
 /**
  * Install Client Workspace state, commands, and reconnecting follow control.
@@ -49,29 +48,10 @@ export const inject = ['connection', 'remote', 'remote.workspace']
 export function apply(ctx: Context): void {
   const model = new ClientWorkspaceModel(ctx.remote.workspace)
   new WorkspaceController(ctx, model)
-  const connection = ctx.get('connection') as ConnectionHandle
-  let phase: 'opening' | 'refresh-pending' | 'live' = 'opening'
-  const control = workspaceStream(ctx.remote, {
+  const control = createWorkspaceStateStream(ctx.remote, {
     accept: model,
-    carrierFailed: () => {
-      phase = 'opening'
-      model.handleCarrierFailure()
-    },
+    carrierFailed: () => { model.handleCarrierFailure() },
     failed: (error) => { model.handleStreamFailure(error) },
-  }, (frame) => {
-    model.replaceBaseline(frame.value)
-    if (phase === 'refresh-pending') restart()
-    else phase = 'live'
-  })
-  function restart(): void {
-    phase = 'opening'
-    control.restart()
-  }
-  ctx.on('connection/resume', (generation) => {
-    if (generation !== connection.generation.getSnapshot()) return
-    // An opening snapshot can predate resume. Keep its deadline and request one fresh read after it arrives.
-    if (phase === 'live') restart()
-    else phase = 'refresh-pending'
   })
   control.start()
   ctx.effect(
@@ -100,17 +80,8 @@ export function createWorkspaceStateStream(
   remote: ClientRemote,
   options: WorkspaceStateStreamOptions,
 ): WorkspaceStateStream {
-  return workspaceStream(remote, options, (frame) => { options.accept.replaceBaseline(frame.value) })
-}
-
-function workspaceStream(
-  remote: ClientRemote,
-  options: WorkspaceStateStreamOptions,
-  replace: (frame: WorkspaceBaselineFrame) => void,
-): WorkspaceStateStream {
   const stream = remote.$stream<WorkspaceFollowFrame>({
     name: 'Workspace state stream',
-    retryOpening: true,
     open: signal => remote.workspace.follow(signal),
     ended: accepted => accepted
       ? new RemoteStreamCarrierError('Workspace state stream ended without a terminal result')
@@ -120,7 +91,7 @@ function workspaceStream(
   return new RemoteSnapshotStream<WorkspaceBaselineFrame, WorkspaceFollowIncrement>(stream, {
     name: 'Workspace state stream',
     isSnapshot: (frame): frame is WorkspaceBaselineFrame => frame.type === 'baseline',
-    replace,
+    replace: (frame) => { options.accept.replaceBaseline(frame.value) },
     update: (frame) => { acceptIncrement(options.accept, frame) },
     failed: options.failed,
   })

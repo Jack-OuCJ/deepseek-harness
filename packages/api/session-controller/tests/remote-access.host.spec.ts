@@ -198,33 +198,6 @@ describe('Session Controller access', () => {
     await expect(activate(PRIVATE)).rejects.toMatchObject(denied)
   })
 
-  it('shares a list scope only across owner reads and control streams on one controller', async () => {
-    const { ctx, as } = await harness()
-    guestPolicy(ctx, LIST_CALLS, READS_SHARED)
-    const signal = new AbortController().signal
-    const list = (principal: Principal) => as(principal, 'list').sessionController.list({}, signal)
-    const baseline = async (principal: Principal) => {
-      for await (const frame of as(principal, 'control').sessionController.control(signal)) {
-        if (frame.type !== 'baseline') break
-        return frame.value
-      }
-      throw new Error('control stream opened without a baseline')
-    }
-
-    const { listScope } = await list(OWNER)
-    expect(listScope).toMatch(/.+/)
-    expect((await baseline(OWNER)).listScope).toBe(listScope)
-    expect(await list(GUEST)).not.toHaveProperty('listScope')
-    expect(await baseline(GUEST)).not.toHaveProperty('listScope')
-    expect((await list(OWNER)).listScope).toBe(listScope)
-    expect((await baseline(OWNER)).listScope).toBe(listScope)
-
-    const other = await harness()
-    const replacement = await other.as(OWNER, 'list').sessionController.list({}, signal)
-    expect(replacement.listScope).toMatch(/.+/)
-    expect(replacement.listScope).not.toBe(listScope)
-  })
-
   it('lets a global role call session/list and lists only the Sessions a Session role admits', async () => {
     const { ctx, as } = await harness()
     await ctx.plugin(TypertGatewayService)

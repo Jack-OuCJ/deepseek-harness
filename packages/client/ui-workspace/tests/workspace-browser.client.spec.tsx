@@ -149,7 +149,6 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}, store = createWor
     startSession: vi.fn(),
     open: vi.fn(),
     preload: vi.fn(() => () => {}),
-    retrySessions: vi.fn(),
     searchSessions: vi.fn(async () => ({ items: [], hasMore: false })),
     searchResultLimit: 20,
     useSectionScroller: () => SECTION_SCROLLER,
@@ -2486,93 +2485,6 @@ describe('WorkspaceBrowser', () => {
         await Promise.resolve()
       })
       expect(screen.queryByText('内容搜索暂不可用，仅显示名称匹配。')).toBeNull()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it.each(['workspace', 'workspace-tree', 'flat'] as const)('waits for both lists before reporting an empty %s view', (mode) => {
-    const b = mount({ useWorkspaces: hook({ ...workspaceState([]), phase: 'pending', state: 'loading' }) })
-    act(() => { b.store.actions.setGroupBy(mode) })
-    expect(screen.queryByText('暂无会话')).toBeNull()
-    expect(screen.getByRole('status', { name: '加载中…' })).toBeTruthy()
-    rerender(b, { useWorkspaces: hook(workspaceState([])) })
-    expect(screen.queryByRole('status')).toBeNull()
-    expect(screen.getByText('暂无会话')).toBeTruthy()
-  })
-
-  it.each(['workspace', 'flat'] as const)('shares one loading status across archived-only %s sections', (mode) => {
-    const b = mount({ useSessions: hook(sessionState([], { phase: 'pending' })) })
-    act(() => {
-      for (const section of ['projects', 'tasks'] as const) {
-        b.store.actions.setGroupBy(mode, section)
-        b.store.actions.setArchivedFilter('only', section)
-      }
-    })
-    expect(screen.queryByText('暂无已归档会话')).toBeNull()
-    expect(screen.getByRole('status', { name: '加载中…' })).toBeTruthy()
-    rerender(b, { useSessions: hook(sessionState([])) })
-    expect(screen.queryByRole('status')).toBeNull()
-    expect(screen.getAllByText('暂无已归档会话')).toHaveLength(2)
-  })
-
-  it('keeps available rows while the list loads and during a Workspace stream restart', () => {
-    const items = [workspace('alpha', ['early'])]
-    const b = mount({
-      useWorkspaces: hook(workspaceState(items)),
-      useSessions: hook(sessionState([], { phase: 'pending' })),
-    })
-    expect(screen.getByRole('status', { name: '加载中…' })).toBeTruthy()
-    fireEvent.click(screen.getByText('alpha'))
-    const rows = [summary('early', 1)]
-    rerender(b, { useSessions: hook(sessionState(rows, { phase: 'pending' })) })
-    expect(screen.getByText('early')).toBeTruthy()
-    rerender(b, { useSessions: hook(sessionState(rows)), useWorkspaces: hook({ ...workspaceState(items), state: 'loading' }) })
-    expect(screen.getByText('early')).toBeTruthy()
-    expect(screen.queryByRole('status', { name: '加载中…' })).toBeNull()
-  })
-
-  it('suggests a page reload only if the first Workspace snapshot failed', () => {
-    const failed = { ...workspaceState([]), state: 'error' as const }
-    const b = mount({ useWorkspaces: hook({ ...failed, phase: 'pending' }) })
-    expect(screen.queryByRole('status')).toBeNull()
-    expect(screen.queryByText('暂无会话')).toBeNull()
-    expect(screen.getByRole('alert').textContent).toBe('无法加载工作区，请保存草稿后刷新页面')
-    expect(screen.queryByRole('button', { name: '重试' })).toBeNull()
-    rerender(b, { useWorkspaces: hook(failed) })
-    expect(screen.queryByRole('alert')).toBeNull()
-    expect(screen.getByText('暂无会话')).toBeTruthy()
-  })
-
-  it('keeps early rows and offers a list retry while browsing and searching', async () => {
-    const retrySessions = vi.fn()
-    const rows = [summary('early', 1)]
-    const b = mount({ retrySessions, useSessions: hook(sessionState(rows, { phase: 'pending', initialLoadFailed: true })) })
-    act(() => { b.store.actions.setGroupBy('flat') })
-    expect(screen.getByText('early')).toBeTruthy()
-    expect(screen.getByRole('alert').textContent).toContain('无法加载会话列表')
-    expect(screen.queryByRole('status')).toBeNull()
-    fireEvent.change(screen.getByPlaceholderText('搜索会话名称'), { target: { value: 'later' } })
-    await waitFor(() => { expect(screen.queryByRole('status')).toBeNull() })
-    expect(screen.queryByText('无匹配会话')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '重试' }))
-    expect(retrySessions).toHaveBeenCalledOnce()
-    rerender(b, { useSessions: hook(sessionState([summary('later', 2)])) })
-    expect(screen.queryByRole('alert')).toBeNull()
-    expect(screen.getByText('later')).toBeTruthy()
-  })
-
-  it('waits for Session titles before reporting an empty search, even after content search finishes', async () => {
-    vi.useFakeTimers()
-    try {
-      const b = mount({ useSessions: hook(sessionState([], { phase: 'pending' })) })
-      fireEvent.change(screen.getByPlaceholderText('搜索会话名称'), { target: { value: 'alpha' } })
-      await act(async () => { await vi.advanceTimersByTimeAsync(250) })
-      expect(screen.queryByText('无匹配会话')).toBeNull()
-      expect(screen.getByRole('status', { name: '加载中…' })).toBeTruthy()
-      rerender(b, { useSessions: hook(sessionState([summary('alpha', 1)])) })
-      expect(screen.getByText('alpha')).toBeTruthy()
-      expect(screen.queryByRole('status')).toBeNull()
     } finally {
       vi.useRealTimers()
     }

@@ -86,60 +86,6 @@ describe('Workspace Controller Client apply', () => {
     expect(client.ctx.get('workspaces')).toBeUndefined()
   }, COLD_BOOT_TIMEOUT_MS)
 
-  pluginTest('reads a fresh baseline after a single resume precedes the opening frame', async ({ mock, start }) => {
-    const client = await pluginClient(mock, start, followGenerations([
-      openStream([]),
-      openStream([baseline('fresh')]),
-    ]))
-    const generation = client.connection.generation.getSnapshot()
-    if (generation === undefined) throw new Error('expected a ready generation')
-    client.ctx.emit('connection/resume', generation)
-    await client.flush()
-    expect(streamStates(mock)).toEqual(['open'])
-    mock.streams.push(FOLLOW, baseline('old'))
-    await vi.waitFor(() => {
-      expect(client.ctx.workspaces.list.getSnapshot().items).toEqual([workspace('fresh')])
-    })
-    expect(streamStates(mock)).toEqual(['cancelled', 'open'])
-  })
-
-  pluginTest('refreshes membership on current connection resume without interrupting an opening baseline', async ({ mock, start }) => {
-    const client = await pluginClient(mock, start, followGenerations([
-      openStream([baseline('old')]),
-      openStream([]),
-      openStream([]),
-    ]))
-    const generation = client.connection.generation.getSnapshot()
-    if (generation === undefined) throw new Error('expected a ready generation')
-    const list = client.ctx.workspaces.list
-    await vi.waitFor(() => { expect(list.getSnapshot().phase).toBe('ready') })
-    const previous = list.getSnapshot()
-    client.ctx.emit('connection/resume', { ...generation, id: 0 })
-    await client.flush()
-    expect(streamStates(mock)).toEqual(['open'])
-
-    client.ctx.emit('connection/resume', generation)
-    await vi.waitFor(() => { expect(streamStates(mock)).toEqual(['cancelled', 'open']) })
-    client.ctx.emit('connection/resume', generation)
-    client.ctx.emit('connection/resume', generation)
-    await client.flush()
-    expect(streamStates(mock)).toEqual(['cancelled', 'open'])
-    expect(list.getSnapshot()).toBe(previous)
-    mock.streams.push(FOLLOW, baseline('late'))
-    await vi.waitFor(() => { expect(streamStates(mock)).toEqual(['cancelled', 'cancelled', 'open']) })
-    const fresh: WorkspaceFollowFrame = {
-      type: 'baseline',
-      value: {
-        items: [workspace('new', { sessionIds: [sid('active'), sid('archived')] })],
-        archivedSessionIds: [sid('archived')],
-        pinnedSessionIds: [sid('active')],
-      },
-    }
-    mock.streams.push(FOLLOW, fresh)
-    await vi.waitFor(() => { expect(list.getSnapshot()).toMatchObject(fresh.value) })
-    expect(client.connection.generation.getSnapshot()).toBe(generation)
-  })
-
   pluginTest('reopens the follow and re-provides the service across a Loader rebuild', async ({ mock, start }) => {
     const client = await pluginClient(mock, start, openStream([baseline('mounted')]))
     await vi.waitFor(() => {
@@ -268,36 +214,6 @@ describe('Workspace state stream', () => {
     expect(failed).not.toHaveBeenCalled()
     expect(streamStates(mock)).toEqual(['open'])
     await stream.dispose()
-  })
-
-  it('keeps the last Workspace until a silent replacement reopens and publishes its baseline', async ({ mock, start }) => {
-    vi.stubGlobal('location', { hostname: 'remote.example' })
-    onTestFinished(() => { vi.unstubAllGlobals() })
-    const { remote } = await gatewayClient(mock, start)
-    mock.stream(FOLLOW, followGenerations([
-      openStream([baseline('old')]),
-      openStream([]),
-      openStream([baseline('fresh'), { type: 'upsert', workspace: workspace('live') }]),
-    ]))
-    const model = new ClientWorkspaceModel(remote.workspace)
-    const failed = vi.fn()
-    const stream = createWorkspaceStateStream(remote, { accept: model, failed })
-    vi.useFakeTimers()
-    try {
-      stream.start()
-      await vi.advanceTimersByTimeAsync(0)
-      stream.restart()
-      await vi.advanceTimersByTimeAsync(0)
-      expect(streamStates(mock)).toEqual(['cancelled', 'open'])
-      expect(model.getSnapshot().items.map(row => row.title)).toEqual(['old'])
-      await vi.advanceTimersByTimeAsync(60_000)
-      expect(streamStates(mock)).toEqual(['cancelled', 'cancelled', 'open'])
-      expect(model.getSnapshot().items.map(row => row.title).sort()).toEqual(['fresh', 'live'])
-      expect(failed).not.toHaveBeenCalled()
-    } finally {
-      await stream.dispose()
-      vi.useRealTimers()
-    }
   })
 
   it('retains the old state across carrier loss and applies the replacement baseline', async ({ mock, start }) => {
