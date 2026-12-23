@@ -540,6 +540,105 @@ describe('list recovery', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it.for([
+    { delay: 500, timeout: 15_000 },
+    { delay: 50_000, timeout: 15_000 },
+    { delay: 90_000, timeout: 15_000 },
+    { delay: 120_000, timeout: 15_000 },
+    { delay: 90_000, timeout: 30_000 },
+    { delay: 90_000, timeout: 45_000 },
+  ])('loads a $delay ms list under a reconnecting refresh caller (initial deadline $timeout ms)', async ({ delay, timeout }, { mock, remote }) => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    const manager = makeManager(mock, remote, {
+      generationReadyTimeoutMs: timeout, generationReadyWarnMs: 3_000, followBrowserNetwork: true,
+      backoffBaseMs: 500, backoffFactor: 2, backoffMaxMs: 10_000,
+    })
+    onTestFinished(() => manager.dispose())
+    remote.session.list.mockImplementation(async () => {
+      await new Promise<void>(resolve => setTimeout(resolve, delay))
+      return ok({ items: [summary(S1)] })
+    })
+
+    // A foreground caller shares each pull, reconnecting if its own deadline expires first.
+    const end = Date.now() + 650_000
+    let watchdog = 30_000
+    manager.handleConnected()
+    await vi.advanceTimersByTimeAsync(200)
+    while (manager.getListSnapshot().phase === 'pending' && Date.now() < end) {
+      const pull = manager.refreshList()
+      expect(manager.refreshList()).toBe(pull)
+      let settled = false
+      void pull.then(() => { settled = true })
+      let expired = false
+      const timer = setTimeout(() => { expired = true }, watchdog)
+      while (!settled && !expired) await vi.advanceTimersToNextTimerAsync()
+      clearTimeout(timer)
+      if (settled) {
+        watchdog = 30_000
+        await vi.advanceTimersByTimeAsync(4_000)
+      } else {
+        watchdog = Math.min(watchdog * 2, 240_000)
+        manager.handleConnected()
+        await vi.advanceTimersByTimeAsync(200)
+      }
+    }
+    expect(manager.getListSnapshot()).toMatchObject({ phase: 'ready', state: 'idle', items: [{ sessionId: S1 }] })
+    if (delay < timeout) expect(remote.session.list).toHaveBeenCalledOnce()
+    expect(remote.session.follow).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.for(['success', 'refusal'] as const)('preserves list timeouts through carrier loss until %s', async (reply, { mock, remote }) => {
+    const manager = recoveringManager(mock, remote)
+    const slow = Promise.withResolvers<Awaited<ReturnType<typeof remote.session.list>>>()
+    remote.session.list.mockReturnValue(slow.promise)
+    await Promise.all([manager.refreshList(), vi.advanceTimersByTimeAsync(100)])
+
+    // A separate history stream can replace the connection before the list's own deadline.
+    remote.session.list.mockResolvedValueOnce(err(new RemoteError('gateway/internal', 'carrier lost', {})))
+    await manager.refreshList()
+    const interrupted = manager.refreshList()
+    await vi.advanceTimersByTimeAsync(150)
+    expect(remote.session.list).toHaveBeenCalledTimes(3)
+    manager.handleConnected()
+    await interrupted
+    const next = remote.session.list.mock.calls[3]?.[1]
+    await vi.advanceTimersByTimeAsync(199)
+    expect(next?.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(next?.aborted).toBe(true)
+
+    if (reply === 'success') remote.session.list.mockResolvedValueOnce(ok({ items: [summary(S1)] }))
+    else remote.session.list.mockResolvedValueOnce(err(new RemoteError('gateway/bad-request', 'refused', {})))
+    await manager.refreshList()
+    const last = manager.refreshList()
+    const signal = remote.session.list.mock.calls.at(-1)?.[1]
+    await vi.advanceTimersByTimeAsync(100)
+    expect(signal?.aborted).toBe(true)
+    await last
+    slow.resolve(ok({ items: [summary(S2)] }))
+    await manager.dispose()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('keeps the widened deadline when a refresh throws before any response', async ({ mock, remote }) => {
+    const manager = recoveringManager(mock, remote)
+    const slow = Promise.withResolvers<Awaited<ReturnType<typeof remote.session.list>>>()
+    remote.session.list.mockReturnValue(slow.promise)
+    await Promise.all([manager.refreshList(), vi.advanceTimersByTimeAsync(100)])
+    const failure = new Error('carrier failed before dispatch')
+    remote.session.list.mockRejectedValueOnce(failure)
+    await expect(manager.refreshList()).rejects.toBe(failure)
+    expect(vi.getTimerCount()).toBe(0)
+    const next = manager.refreshList()
+    await vi.advanceTimersByTimeAsync(150)
+    slow.resolve(ok({ items: [summary(S1)] }))
+    await next
+    expect(remote.session.list).toHaveBeenCalledTimes(3)
+    expect(manager.getListSnapshot()).toMatchObject({ phase: 'ready', items: [{ sessionId: S1 }] })
+  })
+
   it('contains a synchronous carrier throw during generation replacement', async ({ mock, remote }) => {
     const manager = recoveringManager(mock, remote)
     remote.session.list.mockImplementationOnce(() => {

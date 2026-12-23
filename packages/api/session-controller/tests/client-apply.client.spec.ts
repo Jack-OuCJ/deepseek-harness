@@ -11,7 +11,7 @@ import type {} from '@deepseek-ai/dsh-session-title/client'
 import { ev, historyValue, plainTurn } from './event-script.client.ts'
 import { FOLLOW, followScript, history, pageRule, pushEvent, sessionWorld } from './remote/session.client.ts'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
-import { isTypertOwnedValue } from '@deepseek-ai/dsh-typert-protocol'
+import { isTypertOwnedValue, RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { afterEach, describe, expect, vi, type MockInstance } from 'vitest'
 import { ClientSessions } from '../src/client/sessions/service.ts'
 import type { SessionListValue } from '../src/types.ts'
@@ -21,6 +21,9 @@ const ROSTER = webApp.closure([SELF])
 const it = createClientTest({ roster: ROSTER })
 const EVENTS = '$events'
 const CONTROL = 'session/control'
+const STATE = 'session/observeState'
+const VIEW = { source: 'mainView', facets: { conversation: true } } as const
+const stateAt = (cursor: number) => ({ cursor, active: true, running: false, queue: [], pendingInput: [] })
 const BASELINE = { type: 'baseline', value: { projections: {} } }
 /** The first client boot pays the cold module transform of the cone. */
 const COLD_BOOT_TIMEOUT_MS = 60_000
@@ -36,10 +39,27 @@ async function bench(start: () => Promise<TestClient>) {
   return { client, sessions: client.ctx.sessions as ClientSessions }
 }
 
+async function remoteBench(start: () => Promise<TestClient>) {
+  vi.stubGlobal('location', { hostname: 'remote.example' })
+  try {
+    return await bench(start)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+}
+
 /** Deliver one Remote event the way the Host forwards it: an emit frame on the `$events` stream, consumed by the client. */
 async function emit(mock: RemoteMock, event: string, ...args: unknown[]): Promise<void> {
   mock.streams.push(EVENTS, { type: 'emit', event, args })
   await mock.streams.drained(EVENTS)
+}
+
+async function resumeBench(mock: RemoteMock, start: () => Promise<TestClient>, sessionId: SessionId) {
+  const { client, sessions } = await remoteBench(start)
+  await emit(mock, 'api-session/added', { sessionId, updatedAt: 1, running: false, blank: false, agentAvailable: true })
+  const generation = client.connection.generation.getSnapshot()
+  if (generation === undefined) throw new Error('expected a ready generation')
+  return { client, sessions, generation }
 }
 
 function baselines(accept: MockInstance): number {
@@ -114,6 +134,133 @@ describe('Session Controller Client apply', () => {
     expect(connected).toHaveBeenCalledTimes(2)
   })
 
+  it.for(['immediate', 'stalled', 'subagent'] as const)('recovers a missed final message on resume and follows the new tail (%s)', async (read, { mock, start }) => {
+    const sessionId = sid('foreground')
+    mock.load(sessionWorld)
+    const turn = plainTurn(SessionSeq(0), 0, 'Question', 'Missing answer')
+    let visible = turn.slice(0, 3)
+    mock.stream(FOLLOW, followScript(() => history(visible)))
+    mock.stream(STATE, (_args, stream) => {
+      if (read === 'stalled' && mock.log.streams(STATE).length === 1) return
+      stream.push({ ...stateAt(3), running: true })
+    })
+    const child = { parentSessionId: sid('parent'), childSessionId: sessionId, mode: 'continuable' } as const
+    const { client, sessions, generation } = await resumeBench(mock, start, read === 'subagent' ? child.parentSessionId : sessionId)
+    using reference = sessions.retain(read === 'subagent' ? child : sessionId, VIEW)
+    const { eventSource } = await reference.ready
+    expect(eventSource.getSnapshot().entries).toHaveLength(3)
+    visible = turn.slice(0, 4)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      client.ctx.emit('connection/resume', generation)
+      await vi.advanceTimersByTimeAsync(60_000)
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(eventSource.getSnapshot().entries.at(-1)?.event).toMatchObject({
+      type: 'assistant/message', data: { message: { content: [{ text: 'Missing answer' }] } },
+    })
+    const attempts = read === 'stalled' ? 2 : 1
+    expect(mock.log.streams(STATE)).toHaveLength(attempts)
+    for (const stream of mock.log.streams(STATE)) expect(stream).toMatchObject({ args: [{ sessionId }], state: 'cancelled' })
+    expect(mock.log.streams(FOLLOW).map(stream => stream.state)).toEqual(['cancelled', 'open'])
+    if (read === 'subagent') {
+      for (const request of mock.log.requests(FOLLOW)) expect(request).toMatchObject({ address: { kind: 'subagent', ...child } })
+    }
+    await pushEvent(mock, ev.stepEnd(SessionSeq(4), 0))
+    expect(eventSource.getSnapshot().entries.map(entry => entry.event.seq)).toEqual([0, 1, 2, 3, 4])
+    expect(client.connection.generation.getSnapshot()).toBe(generation)
+  })
+
+  it.for(['removed', 'released', 'reconnected', 'unloaded'] as const)(
+    'cancels a pending foreground check when the Session is %s', async (reason, { mock, start }) => {
+      const sessionId = sid('pending')
+      mock.load(sessionWorld)
+      mock.stream(STATE, () => {})
+      const { client, sessions, generation } = await resumeBench(mock, start, sessionId)
+      using background = sessions.retain(sessionId, { source: 'controllerOperation' })
+      using cache = sessions.retain(sessionId, { ...VIEW, connection: false })
+      await Promise.all([background.ready, cache.ready])
+      client.ctx.emit('connection/resume', generation)
+      await client.flush()
+      expect(mock.log.streams(STATE)).toHaveLength(0)
+      using reference = sessions.retain(sessionId, VIEW)
+      using second = sessions.retain(sessionId, VIEW)
+      await reference.ready
+      client.ctx.emit('connection/resume', generation)
+      await mock.streams.opened(STATE, 1)
+      second.release()
+      expect(mock.log.streams(STATE)).toMatchObject([{ state: 'open' }])
+      if (reason === 'removed') {
+        await emit(mock, 'api-session/removed', sessionId)
+        expect(reference.binding.session.getSnapshot().removed).toBe(true)
+      } else if (reason === 'released') {
+        expect(mock.streams.push(STATE, stateAt(1))).toBe(1)
+        reference.release()
+      } else if (reason === 'reconnected') {
+        client.connection.reconnect()
+        await mock.streams.opened(EVENTS, 2)
+      } else {
+        await client.unload(SELF)
+      }
+      await vi.waitFor(() => { expect(mock.log.streams(STATE)[0]?.state).toBe('cancelled') })
+      expect(mock.streams.push(STATE, stateAt(1))).toBe(0)
+      expect(mock.log.streams(FOLLOW)).toHaveLength(1)
+    },
+  )
+
+  it('supersedes a pending check without overlap and leaves a replacement follow to open', async ({ mock, start }) => {
+    const sessionId = sid('superseded')
+    const concurrent: number[] = []
+    mock.load(sessionWorld)
+    mock.stream(STATE, () => {
+      concurrent.push(mock.log.streams(STATE).filter(stream => stream.state === 'open').length)
+    })
+    const { client, sessions, generation } = await resumeBench(mock, start, sessionId)
+    using reference = sessions.retain(sessionId, VIEW)
+    await reference.ready
+    client.ctx.emit('connection/resume', generation)
+    await mock.streams.opened(STATE, 1)
+    client.ctx.emit('connection/resume', generation)
+    await mock.streams.opened(STATE, 2)
+    expect(concurrent).toEqual([1, 1])
+    mock.stream(FOLLOW, () => {})
+    expect(mock.streams.push(STATE, stateAt(0))).toBe(1)
+    await mock.streams.opened(FOLLOW, 2)
+    client.ctx.emit('connection/resume', generation)
+    await client.flush()
+    expect(mock.log.streams(STATE)).toHaveLength(2)
+    expect(mock.log.streams(FOLLOW)).toHaveLength(2)
+  })
+
+  it.for(['missing', 'ended'] as const)('keeps following after a failed check (%s) and skips repair when a push catches up', async (reason, { mock, start }) => {
+    const sessionId = sid('catch-up')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    mock.load(sessionWorld)
+    mock.stream(STATE, () => {})
+    const { client, sessions, generation } = await resumeBench(mock, start, sessionId)
+    using reference = sessions.retain(sessionId, VIEW)
+    const { eventSource } = await reference.ready
+    client.ctx.emit('connection/resume', generation)
+    await mock.streams.opened(STATE, 1)
+    if (reason === 'missing') mock.streams.fail(STATE, new RemoteError('session/not-found', 'gone', { sessionId }))
+    else mock.streams.end(STATE)
+    const code = reason === 'missing' ? 'session/not-found' : 'gateway/internal'
+    await vi.waitFor(() => {
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('verify Session history'), expect.objectContaining({ code }))
+    })
+    expect(mock.log.streams(STATE)).toHaveLength(1)
+    client.ctx.emit('connection/resume', generation)
+    await mock.streams.opened(STATE, 2)
+    await pushEvent(mock, ev.turnStart(SessionSeq(0), 0))
+    expect(mock.streams.push(STATE, stateAt(0))).toBe(1)
+    await vi.waitFor(() => { expect(mock.log.streams(STATE)[1]?.state).toBe('cancelled') })
+    await pushEvent(mock, ev.user(SessionSeq(1), 'Next'))
+    expect(eventSource.getSnapshot().entries.at(-1)?.event.seq).toBe(1)
+    expect(mock.log.streams(FOLLOW)).toHaveLength(1)
+    expect(client.connection.generation.getSnapshot()).toBe(generation)
+  })
+
   it('refreshes only the control baseline on same-generation resume and keeps paged history live', async ({ mock, start }) => {
     const sessionId = sid('paged')
     mock.load(sessionWorld)
@@ -123,6 +270,7 @@ describe('Session Controller Client apply', () => {
     let projection = { asOfSeq: 11, values: { title: 'Initial' } }
     const tail = historyValue(plainTurn(SessionSeq(6), 1, 'Latest', 'Answer'), true)
     mock.stream(FOLLOW, followScript(ok({ ...tail, projections: projection })))
+    mock.stream(STATE, (_args, stream) => { stream.push(stateAt(11)) })
     mock.remote.session.page.mockImplementation(pageRule(history(plainTurn(SessionSeq(0), 0, 'Older', 'Answer'))))
     mock.stream(CONTROL, (_args, stream) => {
       stream.push({ type: 'baseline', value: { projections: { [sessionId]: projection } } })
@@ -131,18 +279,22 @@ describe('Session Controller Client apply', () => {
     const generation = client.connection.generation.getSnapshot()
     if (generation === undefined) throw new Error('expected a ready generation')
     await vi.waitFor(() => { expect(sessions.list.getSnapshot().byId[sessionId]?.title).toBe('Initial') })
-    using reference = sessions.retain(sessionId, { source: 'controllerOperation' })
+    using reference = sessions.retain(sessionId, VIEW)
     const { session, eventSource } = await reference.ready
     await session.loadOlder()
+    const paged = eventSource.getSnapshot()
     expect(eventSource.getSnapshot().entries[0]?.event.seq).toBe(0)
     client.ctx.emit('connection/resume', { ...generation, id: 0 })
     await client.flush()
     expect(mock.log.streams(CONTROL)).toHaveLength(1)
+    expect(mock.log.streams(STATE)).toHaveLength(0)
 
     projection = { asOfSeq: 12, values: { title: 'Updated' } }
     client.ctx.emit('connection/resume', generation)
     await vi.waitFor(() => { expect(sessions.list.getSnapshot().byId[sessionId]?.title).toBe('Updated') })
     expect(mock.log.streams(CONTROL)).toHaveLength(2)
+    expect(mock.log.streams(STATE)).toMatchObject([{ state: 'cancelled' }])
+    expect(eventSource.getSnapshot()).toBe(paged)
     expect(mock.log.calls('session/list')).toHaveLength(1)
     expect(mock.log.streams(FOLLOW)).toHaveLength(1)
     expect(client.connection.generation.getSnapshot()).toBe(generation)
@@ -189,8 +341,7 @@ describe('Session Controller Client apply', () => {
     })
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
-      vi.stubGlobal('location', { hostname: 'remote.example' })
-      const { client, sessions } = await bench(start)
+      const { client, sessions } = await remoteBench(start)
       const generation = client.connection.generation.getSnapshot()
       expect(generation).toBeDefined()
       await vi.advanceTimersByTimeAsync(60_000)
@@ -210,7 +361,6 @@ describe('Session Controller Client apply', () => {
       expect(client.connection.generation.getSnapshot()).toBe(generation)
     } finally {
       stale.resolve(ok({ items: [] }))
-      vi.unstubAllGlobals()
       vi.useRealTimers()
     }
   })

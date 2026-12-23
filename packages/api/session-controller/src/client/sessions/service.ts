@@ -181,6 +181,9 @@ interface ScopeRecord {
   binding: SessionBinding
   session: Session
   retention: SessionRetainInfo
+  /** References that each keep both the connection and a computation over its window. */
+  readers: number
+  check?: AbortController
   live: boolean
 }
 
@@ -420,6 +423,7 @@ export class ClientSessions implements ISessions {
    * @param sessionId - removed Session identity.
    */
   handleSessionRemoved(sessionId: Parameters<SessionManager['handleSessionRemoved']>[0]): void {
+    this.scopes.get(sessionId)?.check?.abort()
     this.manager.handleSessionRemoved(sessionId)
   }
 
@@ -445,6 +449,24 @@ export class ClientSessions implements ISessions {
    */
   handleSessionError(...args: Parameters<SessionManager['handleSessionError']>): void {
     this.manager.handleSessionError(...args)
+  }
+
+  /**
+   * Check already-open windows with a connected reader, not background connections or cached views.
+   * @param generation - changing the Host invalidates all pending checks.
+   */
+  handleResume(generation: ConnectionHandle['generation']): void {
+    for (const record of this.scopes.values()) {
+      if (record.readers === 0) continue
+      record.check?.abort()
+      const check = new AbortController()
+      record.check = check
+      const unsubscribe = generation.subscribe(() => { check.abort() })
+      void record.session.checkHistory(check.signal).finally(() => {
+        unsubscribe()
+        if (record.check === check) delete record.check
+      })
+    }
   }
 
   /** Rebuild the Session baseline and every opened window after connection. */
@@ -590,10 +612,16 @@ export class ClientSessions implements ISessions {
     const record = this.scopes.get(id) ?? this.materializeScope(id)
     const use = { source, facets, connected }
     record.retention = shiftRetention(record.retention, use, 1)
+    const reader = connected && facets.length > 0
+    if (reader) record.readers++
     const reference = new ClientSessionReference(id, record, () => {
       if (!record.live) return
       const before = record.retention
       record.retention = shiftRetention(before, use, -1)
+      if (reader) {
+        record.readers--
+        if (record.readers === 0) record.check?.abort()
+      }
       if (record.retention.referenceCount === 0) {
         this.retireScope(id, record)
         return
@@ -651,6 +679,7 @@ export class ClientSessions implements ISessions {
       binding,
       session,
       retention: EMPTY_RETAIN_INFO,
+      readers: 0,
       live: true,
     }
     this.scopes.set(id, record)

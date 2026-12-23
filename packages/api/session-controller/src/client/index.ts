@@ -146,8 +146,9 @@ export function apply(ctx: Context): void {
     control.start()
   }
   ctx.on('connection/resume', (generation) => {
-    // Probe the existing mux with a fresh baseline without replacing retained history windows.
-    if (generation === connection.generation.getSnapshot()) control.restart()
+    if (generation !== connection.generation.getSnapshot()) return
+    control.restart()
+    sessions.handleResume(connection.generation)
   })
   ctx.effect(() => connection.generation.subscribe(connected), 'session-controller.client.generation')
   connected()

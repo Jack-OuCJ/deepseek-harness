@@ -194,6 +194,15 @@ export class SessionEventStream extends RemoteJournalStream<
 
   private readonly activation: SessionEventStreamOptions['activation']
   private readonly buffered: BufferedRecords
+  private openedFollow: AbortSignal | undefined
+
+  /**
+   * Lifetime of the follow stream that supplied the last snapshot.
+   * @returns undefined before opening, then the signal aborted when that stream closes or is replaced.
+   */
+  get followSignal(): AbortSignal | undefined {
+    return this.openedFollow
+  }
 
   /**
    * Release the start of the published window into memory; later pages before the window return it without a
@@ -232,6 +241,7 @@ export class SessionEventStream extends RemoteJournalStream<
           )
         }
         assistantRevision = frame.assistantStream.revision
+        this.openedFollow = signal
         yield {
           type: 'opened',
           cursor: frame.cursor,

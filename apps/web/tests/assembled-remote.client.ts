@@ -116,6 +116,8 @@ export interface AssembledRemoteOptions {
   readonly welcomeAcknowledged?: boolean
   /** Hold the first list and omit the initial Workspace and Session snapshots; retries use the fixture. */
   readonly stalledFirstReads?: Promise<unknown>
+  /** Expose the last turn through passive state and subsequent follow snapshots, without a live push. */
+  readonly missedLastTurn?: boolean
 }
 
 export interface AssembledRemote {
@@ -221,6 +223,12 @@ export function createAssembledRemote(options: AssembledRemoteOptions = {}): Ass
       },
     })
   })
+  let omitTail = options.missedLastTurn === true
+  if (omitTail) {
+    mock.stream('session/observeState', (_args, stream) => {
+      stream.push({ cursor: fixture.follow.cursor, active: true, running: false, queue: [], pendingInput: [] })
+    })
+  }
   mock.stream('session/follow', ([args], stream) => {
     const request = recordValue(args, 'request')
     const sessionId = followedSessionId(request)
@@ -229,7 +237,17 @@ export function createAssembledRemote(options: AssembledRemoteOptions = {}): Ass
         holdHistory = false
         return
       }
-      stream.push(structuredClone(fixture.follow))
+      const snapshot = structuredClone(fixture.follow)
+      if (omitTail) {
+        omitTail = false
+        const lastTurn = snapshot.records.findLastIndex(row => row.event.type === 'turn/start')
+        if (lastTurn <= 0) throw new Error('assembled fixture needs two turns')
+        const records = snapshot.records.slice(0, lastTurn)
+        const cursor = records.at(-1)!.event.seq
+        stream.push({ ...snapshot, records, cursor, projections: { ...snapshot.projections, asOfSeq: cursor } })
+        return
+      }
+      stream.push(snapshot)
       return
     }
     const summary = sessions.find(candidate => candidate.sessionId === sessionId)

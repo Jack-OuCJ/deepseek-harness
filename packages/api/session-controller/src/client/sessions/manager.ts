@@ -76,11 +76,6 @@ interface InflightRead {
   readonly controller: AbortController
 }
 
-interface ListAttempt {
-  readonly failures: number
-  readonly consecutiveTimeouts: number
-}
-
 interface ListPull extends InflightRead {
   readonly mutations: SessionListMutation[]
 }
@@ -122,6 +117,8 @@ export class SessionManager {
   /** Each pull owns its mutation log and loses publication rights on reconnect or disposal. */
   private listInflight: ListPull | null = null
   private listRetry: ReturnType<typeof setTimeout> | undefined
+  /** A reconnect or explicit refresh bypasses backoff without shortening a slow list's deadline. */
+  private listTimeouts = 0
   private readonly addresses = new Map<SessionId, SubagentAddress>()
   private readonly projectionLoads = new Map<SessionId, ProjectionLoad>()
   private readonly projectionInflight = new Map<SessionId, InflightRead>()
@@ -411,7 +408,7 @@ export class SessionManager {
    * @returns settlement of that pull, not of any later background retry.
    */
   refreshList(): Promise<void> {
-    return this.startList({ failures: 0, consecutiveTimeouts: 0 })
+    return this.startList(0)
   }
 
   private clearListRetry(): void {
@@ -428,7 +425,7 @@ export class SessionManager {
     return pull.promise
   }
 
-  private async requestList(controller: AbortController, misses: number): ReturnType<SessionRemotes['session']['list']> {
+  private async requestList(controller: AbortController): ReturnType<SessionRemotes['session']['list']> {
     if (this.recovery === undefined) return this.remote.session.list({})
     const { signal } = controller
     // A carrier may ignore cancellation. Its late result must not reach mutation replay.
@@ -437,7 +434,7 @@ export class SessionManager {
     signal.addEventListener('abort', onAbort, { once: true })
     const timer = setTimeout(() => {
       controller.abort(new RemoteError('gateway/internal', 'Session list request timed out', {}))
-    }, remoteReadTimeoutMs(this.recovery, misses))
+    }, remoteReadTimeoutMs(this.recovery, this.listTimeouts))
     try {
       const result = await Promise.race([this.remote.session.list({}, signal), aborted.promise])
       if (result === null) throw signal.reason
@@ -448,26 +445,28 @@ export class SessionManager {
     }
   }
 
-  private refreshListInBackground(attempt: ListAttempt): void {
-    void this.startList(attempt).catch((error: unknown) => {
+  private refreshListInBackground(failures: number): void {
+    void this.startList(failures).catch((error: unknown) => {
       console.error('[session-controller] list refresh failed:', error)
     })
   }
 
-  private scheduleListRetry(attempt: ListAttempt, timedOut: boolean): void {
-    // Unary calls fold carrier loss and unclassified Host faults into the same code.
-    if (this.recovery === undefined || this.listError?.code !== 'gateway/internal') return
+  private finishListAttempt(failures: number, timedOut: boolean): void {
+    if (this.recovery === undefined || this.listState === 'loading') return
+    // A folded carrier loss can precede reconnect. Only a definitive response resets the deadline.
+    if (this.listError?.code !== 'gateway/internal') {
+      this.listTimeouts = 0
+      return
+    }
+    if (timedOut) this.listTimeouts++
     const { backoffBaseMs, backoffFactor, backoffMaxMs } = this.recovery
-    const cap = Math.min(backoffMaxMs, backoffBaseMs * backoffFactor ** attempt.failures)
+    const cap = Math.min(backoffMaxMs, backoffBaseMs * backoffFactor ** failures)
     this.listRetry = setTimeout(() => {
-      this.refreshListInBackground({
-        failures: attempt.failures + 1,
-        consecutiveTimeouts: timedOut ? attempt.consecutiveTimeouts + 1 : 0,
-      })
+      this.refreshListInBackground(failures + 1)
     }, cap / 2 + Math.random() * (cap / 2))
   }
 
-  private startList(attempt: ListAttempt): Promise<void> {
+  private startList(failures: number): Promise<void> {
     if (this.disposed) return Promise.resolve()
     if (this.listInflight !== null) return this.listInflight.promise
     this.clearListRetry()
@@ -480,7 +479,7 @@ export class SessionManager {
     this.notifier.markDirty()
     const operation = (async () => {
       try {
-        const result = await this.requestList(pull.controller, attempt.consecutiveTimeouts)
+        const result = await this.requestList(pull.controller)
         if (this.listInflight !== pull) return
         const { mutations } = pull
         if (result.ok) {
@@ -530,7 +529,7 @@ export class SessionManager {
       } finally {
         if (this.listInflight === pull) {
           this.listInflight = null
-          this.scheduleListRetry(attempt, pull.controller.signal.aborted)
+          this.finishListAttempt(failures, pull.controller.signal.aborted)
           this.notifier.markDirty()
         }
       }
@@ -823,7 +822,7 @@ export class SessionManager {
     if (this.disposed) return
     for (const store of this.projectionStores.values()) store.clear()
     void this.cancelList()
-    this.refreshListInBackground({ failures: 0, consecutiveTimeouts: 0 })
+    this.refreshListInBackground(0)
     const parents = new Set(this.projectionLoads.keys())
     for (const id of this.sessions.keys()) {
       const address = this.addresses.get(id)
