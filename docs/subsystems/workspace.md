@@ -174,6 +174,8 @@ interface SessionActivity {
 
 `archiveAllSessions(workspaceId)` archives every unarchived Session a Workspace accounts in one durable write and drops their pins; the Workspace, its accounting slots, and already archived members stay unchanged, so each Session can be restored individually. It asks the waterfall once per candidate and, when any candidate is active, rejects with `WorkspaceActiveSessionsError` (`workspaceId`, `sessions`, each entry carrying `sessionId` and `activity`) without writing; the controller maps it to `workspace/sessions-active`. It never stops work. It resolves the newly archived ids in Workspace order, an empty list when none remained, or `undefined` for an unknown Workspace, which the controller reports as `workspace/not-found`. Deleting the Workspace afterwards leaves the archive set unchanged, so those Sessions stay hidden from the default list under Ungrouped.
 
+`archiveIdleSessions(workspaces)` checks each confirmed Workspace title and unarchived member set. It skips changed Workspaces and active Sessions, then archives the remaining Sessions and drops their pins in one write. It reports the three groups separately and requests neither cancellation nor worktree cleanup.
+
 ## Consumers
 
 [`dsh-workspace-controller`](../../packages/api/workspace-controller) serves workspace CRUD to GUI clients over `ctx.workspaceRegistry`, and [`dsh-session-controller`](../../packages/api/session-controller) performs the create-session-then-attach flow above. [dsh-agent-instructions](../../packages/context/agent-instructions) is **not** a consumer despite the name: it discovers AGENTS.md-style instruction files under an agent's own cwd and never touches `ctx.workspaceRegistry` — the shared word refers to the user's working directory, not to this registry's entities.
@@ -485,6 +487,14 @@ Host service backing the generated `ctx.remote.workspace` namespace.
 @Remote('archiveAllSessions') archiveAllSessions( request: WorkspaceArchiveAllSessionsRequest, ): Promise<WorkspaceArchiveAllSessionsValue>
 
 /**
+ * Archive confirmed idle Sessions without stopping work or scheduling cleanup. Owner only.
+ * @param request - Workspace titles and unarchived members at confirmation.
+ * @returns the batch outcome and the owner's complete archive and pin sets.
+ * @throws `workspace/archive-check-failed` if activity checks fail or `workspace/archive-write-failed` if storage rejects the batch.
+ */
+@Remote({ resources: { workspace: request => request.workspaces.map(target => target.workspaceId), session: request => request.workspaces.flatMap(target => target.sessionIds), }, }) async archiveIdleSessions(request: WorkspaceArchiveIdleSessionsRequest): Promise<WorkspaceArchiveIdleSessionsValue>
+
+/**
  * Surface one known unarchived Session ahead of unpinned Sessions.
  * @param request - Session identity to pin.
  * @returns the complete resulting pin set, most recently pinned first.
@@ -715,6 +725,15 @@ archiveSession(sessionId: SessionId, options: ArchiveSessionOptions = {}): Promi
 archiveAllSessions(workspaceId: WorkspaceId): Promise<readonly SessionId[] | undefined>
 
 /**
+ * Archive idle members in one write without stopping work or admitting archive cleanup.
+ * @param workspaces - confirmed Workspace titles and unarchived member sets.
+ * @returns the newly archived members, active members and skipped Workspaces.
+ * @throws `workspace/archive-check-failed` before writing if a provider fails, or
+ *   `workspace/archive-write-failed` if the archive and pin write fails. Neither commits the batch.
+ */
+archiveIdleSessions(workspaces: readonly WorkspaceArchiveTarget[]): Promise<WorkspaceArchiveIdleSessionsResult>
+
+/**
  * Unarchive one session durably by dropping it from the registry-global
  * archive set; the accounting slot was never touched, so the session
  * returns to its recorded position. Unarchiving runs no session-existence
@@ -763,11 +782,33 @@ Source: [`packages/workspace/workspace/src/index.ts`](../../packages/workspace/w
 
 ### `workspace/*` events
 
+<a id="workspacereserve-idle-sessions--waterfall"></a>
+
+#### `workspace/reserve-idle-sessions` — waterfall
+
+Hold waking input across a batch archive write. Reserve before calling `next()` and release after it settles, without waiting for a turn.
+
+```ts cordis-catalog
+/**
+ * Hold waking input across a batch archive write. Reserve before calling
+ * `next()` and release after it settles, without waiting for a turn.
+ * @param reservation - Check a Session and its subagent ancestors; exclude any that cannot be held.
+ * @param next - Delegate to the remaining providers and the archive write.
+ * @returns the batch outcome after releasing reservations.
+ * @mode waterfall
+ */
+'workspace/reserve-idle-sessions'( reservation: { includes(header: SessionHeader): boolean; exclude(header: SessionHeader): void }, next: () => Promise<WorkspaceArchiveIdleSessionsResult>, ): Promise<WorkspaceArchiveIdleSessionsResult>
+```
+
+Types: [SessionHeader](persistence.md)
+
+Source: [`packages/workspace/workspace/src/index.ts`](../../packages/workspace/workspace/src/index.ts)
+
 <a id="workspacesession-activity--waterfall"></a>
 
 #### `workspace/session-activity` — waterfall
 
-Ask the composed providers what still runs for a session before it is archived. A listener prepends its own SessionActivity entries to the result of `next()`; the registry's innermost callback returns an empty list, so a composition without providers archives freely. Any non-empty result refuses the archive without a write.
+Ask the composed providers what still runs for a session before it is archived. A listener prepends its own SessionActivity entries to the result of `next()`; the registry's innermost callback returns an empty list, so a composition without providers archives freely. Any non-empty result excludes this Session from a batch or refuses the entire single-Session or single-Workspace archive.
 
 ```ts cordis-catalog
 /**
@@ -775,7 +816,8 @@ Ask the composed providers what still runs for a session before it is archived. 
  * archived. A listener prepends its own {@link SessionActivity} entries to
  * the result of `next()`; the registry's innermost callback returns an
  * empty list, so a composition without providers archives freely. Any
- * non-empty result refuses the archive without a write.
+ * non-empty result excludes this Session from a batch or refuses the
+ * entire single-Session or single-Workspace archive.
  * @param request - the session about to be archived.
  * @param next - delegate to the remaining providers.
  * @mode waterfall

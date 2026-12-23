@@ -5,11 +5,11 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { type SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionId, UserMessage } from '@deepseek-ai/dsh-session'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import Storage from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
-import { RemoteError, type PeerId, type Principal, type RemoteInvocation } from '@deepseek-ai/dsh-typert-protocol'
+import { RemoteError, remoteMethods, type PeerId, type Principal, type RemoteInvocation } from '@deepseek-ai/dsh-typert-protocol'
 import WorkspaceRegistry from '@deepseek-ai/dsh-workspace'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import RemoteAccessService, { type RemoteAccessCondition, type RemoteAccessRole } from '@deepseek-ai/dsh-api-remote-access'
@@ -19,7 +19,10 @@ import { WorkspaceFeed } from '../src/feed.ts'
 import type { WorkspaceFollowFrame } from '../src/types.ts'
 import { MemoryStorageBackend } from '../../../storage/storage-domain/tests/helpers/memory-backend.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import {
+  createLiveSession, MemorySessionDataService, mountAgentLoopTestDependencies, mountAgentLoopTestHarness,
+} from '@deepseek-ai/dsh-agent-loop-testkit'
+import { MockAdapter, textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 
 // The controller relays whatever families the providers report; this suite merges its own.
 declare module '@deepseek-ai/dsh-workspace/types' {
@@ -56,15 +59,25 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve }
 }
 
-async function harness(options: { systemDocuments?: boolean } = {}) {
+function fixture() {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-workspace-controller-')))
   tempDirs.push(root)
   const ctx = new Context()
   roots.push(ctx)
+  return { ctx, root }
+}
+
+async function harness(options: { systemDocuments?: boolean } = {}) {
+  const { ctx, root } = fixture()
   await ctx.plugin(SessionStore)
   await ctx.plugin(MemorySessionDataService)
+  return mountController(ctx, root, options)
+}
+
+async function mountController(ctx: Context, root: string, options: { systemDocuments?: boolean } = {}) {
+  const backend = new MemoryStorageBackend()
   await ctx.plugin(Storage)
-  ctx.storage.backend.register('memory', new MemoryStorageBackend())
+  ctx.storage.backend.register('memory', backend)
   const storageDomain = new DomainFacility(ctx, { backend: 'memory', routes: {} })
   ctx.storage.mount('domain', storageDomain)
   ctx.provide('storageDomain', storageDomain)
@@ -78,7 +91,7 @@ async function harness(options: { systemDocuments?: boolean } = {}) {
   } as never)
   new RemoteAccessService(ctx)
   const controller = new WorkspaceController(ctx, options.systemDocuments === true ? {} : { documentsDirectory: root })
-  return { controller, ctx, root, storageDomain }
+  return { controller, ctx, root, storageDomain, pool: backend.pool }
 }
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
@@ -95,10 +108,10 @@ const WORKSPACE_VIEWER: RemoteAccessRole<'workspace'> = { name: 'test:workspace-
 /** Shows one Session id in the follow stream. */
 const SESSION_VIEWER: RemoteAccessRole<'session'> = { name: 'test:session-viewer', resource: 'session', actions: ['workspace/follow'] }
 
-/** The Context a Gateway dispatch of `workspace/follow` binds for `principal`. */
-function followerContext(ctx: Context, principal: Principal): Context {
+/** The Context a Gateway dispatch binds for `principal`. */
+function invocationContext(ctx: Context, principal: Principal, method = 'follow'): Context {
   const invocation: RemoteInvocation = {
-    request: { namespace: 'workspace', method: 'follow', args: {} },
+    request: { namespace: 'workspace', method, args: {} },
     service: 'workspaceController',
     peer: { id: 'workspace-access-peer' as PeerId, ctx, principal, interactions: 'answer', signal: new AbortController().signal, dispose: async () => {} },
     signal: new AbortController().signal,
@@ -349,6 +362,130 @@ describe('WorkspaceController commands', () => {
     await expect(controller.archiveAllSessions({ workspaceId: created.workspace.workspaceId })).rejects.toBe(failure)
   })
 
+  it('restricts batch archival to the owner and returns the committed archive and pin sets', async () => {
+    const { controller, ctx, root } = await harness()
+    const { workspace } = await controller.create({ path: stageDir(root, 'mixed') })
+    const { workspaceId, title, path } = workspace
+    const busy = brandString<SessionId>('busy')
+    const idle = brandString<SessionId>('idle')
+    for (const id of [busy, idle]) {
+      await createLiveSession(ctx, { id, meta: { cwd: path } })
+      await ctx.workspaceRegistry.get(workspaceId)!.attachSession(id)
+      await controller.pinSession({ sessionId: id })
+    }
+    ctx.on('workspace/session-activity', async ({ sessionId }, next) =>
+      sessionId === busy ? [{ kind: 'probe' as const }, ...(await next())] : next())
+    const missing = brandString<WorkspaceId>('missing')
+    const request = { workspaces: [
+      { workspaceId, title, sessionIds: [busy, idle] },
+      { workspaceId: missing, title: 'missing', sessionIds: [] },
+    ] }
+    const method = 'archiveIdleSessions'
+    const readers = remoteMethods(controller).find(marker => marker.method === method)?.resources
+    expect(readers?.workspace?.(request)).toEqual([workspaceId, missing])
+    expect(readers?.session?.(request)).toEqual([busy, idle])
+    const guest = invocationContext(ctx, { kind: 'test-guest', guest: 'viewer' }, method)
+    await expect(guest.workspaceController.archiveIdleSessions(request)).rejects.toMatchObject({ code: 'remote-access/denied' })
+    expect(ctx.workspaceRegistry.archivedSessionIds).toEqual([])
+    const owner = invocationContext(ctx, { kind: 'owner' }, method)
+    await expect(owner.workspaceController.archiveIdleSessions(request)).resolves.toEqual({
+      result: { newlyArchivedSessionIds: [idle], activeSessionIds: [busy], changedWorkspaceIds: [missing] },
+      archivedSessionIds: [idle], pinnedSessionIds: [busy],
+    })
+  })
+
+  it('identifies a failed activity check without exposing provider details or writing the batch', async () => {
+    const { ctx, root, controller } = await harness()
+    const { workspace: { workspaceId, title } } = await controller.create({ path: root })
+    const sessionId = brandString<SessionId>('unchecked')
+    await createLiveSession(ctx, { id: sessionId, meta: { cwd: root } })
+    await ctx.workspaceRegistry.get(workspaceId)!.attachSession(sessionId)
+    const cause = new Error('private provider detail')
+    ctx.on('workspace/session-activity', async (_request, next) => {
+      await next()
+      throw cause
+    })
+    const owner = invocationContext(ctx, { kind: 'owner' }, 'archiveIdleSessions')
+    const pending = owner.workspaceController.archiveIdleSessions({ workspaces: [{ workspaceId, title, sessionIds: [sessionId] }] })
+    await expect(pending).rejects.toMatchObject({ name: 'RemoteError', code: 'workspace/archive-check-failed', details: {}, cause })
+    await expect(pending).rejects.not.toThrow(cause.message)
+    expect(ctx.workspaceRegistry.archivedSessionIds).toEqual([])
+    await expect(controller.archiveAllSessions({ workspaceId })).rejects.toBe(cause)
+  })
+
+  it('automatically wakes a follow-up accepted during a failed batch write', async () => {
+    const { ctx, root } = fixture()
+    await mountAgentLoopTestDependencies(ctx)
+    const loop = await mountAgentLoopTestHarness(ctx)
+    const adapter = new MockAdapter([textResponse('done')])
+    ctx.llm.registerAdapter(['mock'], adapter)
+    const agent = await loop.create(brandString<SessionId>('idle'), { provider: 'mock', model: 'mock' }, { cwd: root })
+    const parked = await loop.create(brandString<SessionId>('parked'), {}, { cwd: root })
+    const { controller, pool } = await mountController(ctx, root)
+    const { workspace: { workspaceId, title } } = await controller.create({ path: root })
+    const workspace = ctx.workspaceRegistry.get(workspaceId)!
+    for (const id of [agent.id, parked.id]) await workspace.attachSession(id)
+    await controller.pinSession({ sessionId: agent.id })
+    const owner = invocationContext(ctx, { kind: 'owner' }, 'archiveIdleSessions')
+    const stop = vi.fn()
+    const cleanup = vi.fn()
+    ctx.on('workspace/session-stop', stop)
+    ctx.on('workspace/session-archived', cleanup)
+    const message: UserMessage = {
+      role: 'user', id: brandString<UserMessage['id']>('during-write'),
+      source: { kind: 'user' }, content: [{ type: 'text', text: 'continue' }],
+    }
+    const cause = new Error('injected write failure')
+    vi.spyOn(pool, 'consumeInjectedFailure').mockImplementationOnce(() => {
+      agent.followup(message)
+      parked.inject(message)
+      expect(agent.status).toBe('idle')
+      expect(agent.inbox.nextTurn).toEqual([message])
+      throw cause
+    })
+    const request = { workspaces: [{ workspaceId, title, sessionIds: [agent.id, parked.id] }] }
+    const pending = owner.workspaceController.archiveIdleSessions(request)
+    await expect(pending).rejects.toMatchObject({ name: 'RemoteError', code: 'workspace/archive-write-failed', details: {}, cause })
+    await expect(pending).rejects.not.toThrow(cause.message)
+    await Promise.all([agent.whenIdle(), parked.whenIdle()])
+    expect(adapter.requests).toHaveLength(1)
+    expect(agent.inbox.nextTurn).toEqual([])
+    expect(parked.inbox.nextStep).toEqual([message])
+    expect(parked.session.snapshotEvents().some(event => event.type === 'turn/start')).toBe(false)
+    expect(ctx.workspaceRegistry.archivedSessionIds).toEqual([])
+    expect(ctx.workspaceRegistry.pinnedSessionIds).toEqual([agent.id])
+    expect(stop).not.toHaveBeenCalled()
+    expect(cleanup).not.toHaveBeenCalled()
+  })
+
+  it('leaves maintenance alone and parks a wake only for the committed Session', async () => {
+    const { ctx, root } = fixture()
+    await mountAgentLoopTestDependencies(ctx)
+    const loop = await mountAgentLoopTestHarness(ctx)
+    const busy = await loop.create(brandString<SessionId>('busy'), {}, { cwd: root })
+    const idle = await loop.create(brandString<SessionId>('idle'), {}, { cwd: root })
+    const { controller, pool } = await mountController(ctx, root)
+    const { workspace: { workspaceId, title } } = await controller.create({ path: root })
+    const workspace = ctx.workspaceRegistry.get(workspaceId)!
+    for (const id of [busy.id, idle.id]) await workspace.attachSession(id)
+    const message: UserMessage = {
+      role: 'user', id: brandString<UserMessage['id']>('queued'),
+      source: { kind: 'user' }, content: [{ type: 'text', text: 'later' }],
+    }
+    vi.spyOn(pool, 'consumeInjectedFailure').mockImplementationOnce(() => { idle.steer(message) })
+    const request = { workspaces: [{ workspaceId, title, sessionIds: [busy.id, idle.id] }] }
+    const owner = invocationContext(ctx, { kind: 'owner' }, 'archiveIdleSessions')
+    await busy.runMaintenance(async (signal) => {
+      await expect(owner.workspaceController.archiveIdleSessions(request)).resolves.toMatchObject({
+        result: { newlyArchivedSessionIds: [idle.id], activeSessionIds: [busy.id] },
+      })
+      expect(signal.aborted).toBe(false)
+    })
+    await idle.whenIdle()
+    expect(idle.inbox.nextStep).toEqual([message])
+    expect(idle.session.snapshotEvents().some(event => event.type === 'turn/start')).toBe(false)
+  })
+
   it('pins only known unarchived Sessions and unpins idempotently', async () => {
     const { controller, ctx, root } = await harness()
     const created = await controller.create({ path: stageDir(root, 'pins') })
@@ -521,7 +658,7 @@ describe('WorkspaceController follow', () => {
     })
     const guest: Principal = { kind: 'test-guest', guest: 'workspace-controller' }
     const abort = new AbortController()
-    const iterator = followerContext(ctx, guest).workspaceController.follow(abort.signal)[Symbol.asyncIterator]()
+    const iterator = invocationContext(ctx, guest).workspaceController.follow(abort.signal)[Symbol.asyncIterator]()
     await expect(nextFrame(iterator)).resolves.toEqual({
       type: 'baseline',
       value: {
@@ -569,7 +706,7 @@ describe('WorkspaceController follow', () => {
       ],
     })
     const abort = new AbortController()
-    const iterator = followerContext(ctx, { kind: 'test-guest', guest: 'withdrawn' }).workspaceController.follow(abort.signal)[Symbol.asyncIterator]()
+    const iterator = invocationContext(ctx, { kind: 'test-guest', guest: 'withdrawn' }).workspaceController.follow(abort.signal)[Symbol.asyncIterator]()
     const ids = (frame: WorkspaceFollowFrame): string[] =>
       frame.type === 'baseline' || frame.type === 'replace' ? frame.value.items.map(item => item.workspaceId).sort() : []
     const opening = await nextFrame(iterator)

@@ -174,6 +174,8 @@ interface SessionActivity {
 
 `archiveAllSessions(workspaceId)` 以一次持久写入归档工作区名下所有未归档会话，并取消它们的置顶；工作区本身、其账目位置和已归档成员保持不变，因此每个会话都可以单独恢复。它对每个候选会话询问一次 waterfall，只要有任一候选处于活跃状态，就以 `WorkspaceActiveSessionsError`（`workspaceId`、`sessions`，每项带 `sessionId` 和 `activity`）拒绝且不写入；控制器把它映射为 `workspace/sessions-active`。它从不停止工作。它返回本次新归档的 id（按工作区顺序），没有可归档成员时返回空列表，工作区未知时返回 `undefined`，控制器将后者报告为 `workspace/not-found`。之后删除该工作区不会改变归档集合，因此这些会话在“未分组”下依然不出现在默认列表中。
 
+`archiveIdleSessions(workspaces)` 核对确认时各工作区的标题和未归档会话集合，跳过已变化的工作区和活跃会话，一次写入其余会话的归档状态并取消它们的置顶。它分别返回这三类结果，不请求停止任务或清理工作树。
+
 ## 消费方
 
 [`dsh-workspace-controller`](../../packages/api/workspace-controller) 经 `ctx.workspaceRegistry` 向 GUI 客户端提供工作区 CRUD，[`dsh-session-controller`](../../packages/api/session-controller) 执行上文「先建会话再 attach」的流程。[dsh-agent-instructions](../../packages/context/agent-instructions) 尽管名字如此，却**不是**消费方：它在 agent 自己的 cwd 下发现 AGENTS.md 风格的指令文件，从不触碰 `ctx.workspaceRegistry`——两者共用的这个词指的是用户的工作目录，而非本注册表的实体。
@@ -485,6 +487,14 @@ Host service backing the generated `ctx.remote.workspace` namespace.
 @Remote('archiveAllSessions') archiveAllSessions( request: WorkspaceArchiveAllSessionsRequest, ): Promise<WorkspaceArchiveAllSessionsValue>
 
 /**
+ * Archive confirmed idle Sessions without stopping work or scheduling cleanup. Owner only.
+ * @param request - Workspace titles and unarchived members at confirmation.
+ * @returns the batch outcome and the owner's complete archive and pin sets.
+ * @throws `workspace/archive-check-failed` if activity checks fail or `workspace/archive-write-failed` if storage rejects the batch.
+ */
+@Remote({ resources: { workspace: request => request.workspaces.map(target => target.workspaceId), session: request => request.workspaces.flatMap(target => target.sessionIds), }, }) async archiveIdleSessions(request: WorkspaceArchiveIdleSessionsRequest): Promise<WorkspaceArchiveIdleSessionsValue>
+
+/**
  * Surface one known unarchived Session ahead of unpinned Sessions.
  * @param request - Session identity to pin.
  * @returns the complete resulting pin set, most recently pinned first.
@@ -715,6 +725,15 @@ archiveSession(sessionId: SessionId, options: ArchiveSessionOptions = {}): Promi
 archiveAllSessions(workspaceId: WorkspaceId): Promise<readonly SessionId[] | undefined>
 
 /**
+ * Archive idle members in one write without stopping work or admitting archive cleanup.
+ * @param workspaces - confirmed Workspace titles and unarchived member sets.
+ * @returns the newly archived members, active members and skipped Workspaces.
+ * @throws `workspace/archive-check-failed` before writing if a provider fails, or
+ *   `workspace/archive-write-failed` if the archive and pin write fails. Neither commits the batch.
+ */
+archiveIdleSessions(workspaces: readonly WorkspaceArchiveTarget[]): Promise<WorkspaceArchiveIdleSessionsResult>
+
+/**
  * Unarchive one session durably by dropping it from the registry-global
  * archive set; the accounting slot was never touched, so the session
  * returns to its recorded position. Unarchiving runs no session-existence
@@ -763,11 +782,33 @@ Source: [`packages/workspace/workspace/src/index.ts`](../../packages/workspace/w
 
 ### `workspace/*` events
 
+<a id="workspacereserve-idle-sessions--waterfall"></a>
+
+#### `workspace/reserve-idle-sessions` — waterfall
+
+Hold waking input across a batch archive write. Reserve before calling `next()` and release after it settles, without waiting for a turn.
+
+```ts cordis-catalog
+/**
+ * Hold waking input across a batch archive write. Reserve before calling
+ * `next()` and release after it settles, without waiting for a turn.
+ * @param reservation - Check a Session and its subagent ancestors; exclude any that cannot be held.
+ * @param next - Delegate to the remaining providers and the archive write.
+ * @returns the batch outcome after releasing reservations.
+ * @mode waterfall
+ */
+'workspace/reserve-idle-sessions'( reservation: { includes(header: SessionHeader): boolean; exclude(header: SessionHeader): void }, next: () => Promise<WorkspaceArchiveIdleSessionsResult>, ): Promise<WorkspaceArchiveIdleSessionsResult>
+```
+
+Types: [SessionHeader](persistence.zh.md)
+
+Source: [`packages/workspace/workspace/src/index.ts`](../../packages/workspace/workspace/src/index.ts)
+
 <a id="workspacesession-activity--waterfall"></a>
 
 #### `workspace/session-activity` — waterfall
 
-Ask the composed providers what still runs for a session before it is archived. A listener prepends its own SessionActivity entries to the result of `next()`; the registry's innermost callback returns an empty list, so a composition without providers archives freely. Any non-empty result refuses the archive without a write.
+Ask the composed providers what still runs for a session before it is archived. A listener prepends its own SessionActivity entries to the result of `next()`; the registry's innermost callback returns an empty list, so a composition without providers archives freely. Any non-empty result excludes this Session from a batch or refuses the entire single-Session or single-Workspace archive.
 
 ```ts cordis-catalog
 /**
@@ -775,7 +816,8 @@ Ask the composed providers what still runs for a session before it is archived. 
  * archived. A listener prepends its own {@link SessionActivity} entries to
  * the result of `next()`; the registry's innermost callback returns an
  * empty list, so a composition without providers archives freely. Any
- * non-empty result refuses the archive without a write.
+ * non-empty result excludes this Session from a batch or refuses the
+ * entire single-Session or single-Workspace archive.
  * @param request - the session about to be archived.
  * @param next - delegate to the remaining providers.
  * @mode waterfall

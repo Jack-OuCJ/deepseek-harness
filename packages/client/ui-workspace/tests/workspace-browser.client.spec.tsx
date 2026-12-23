@@ -1,21 +1,24 @@
 // @vitest-environment jsdom
-import { contextMenuHook, responsiveHooks, themeHooks } from '@deepseek-ai/dsh-client-test-runtime'
+import { Context } from '@deepseek-ai/cordis'
+import { MenuRegistry } from '@deepseek-ai/dsh-client-ui-context-menu/src/client/registry.ts'
+import { registerTaskDayMenu } from '../src/client/task-day-menu.ts'
+import { StaticRemoteAccess, contextMenuHook, responsiveHooks, themeHooks } from '@deepseek-ai/dsh-client-test-runtime'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { Profiler } from 'react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { allowAllAccess, bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type { SessionListState, SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {
-  WorkspaceId, WorkspaceSnapshot, WorkspaceView,
+  IWorkspaces, WorkspaceId, WorkspaceSnapshot, WorkspaceView,
 } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionStatus, SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type { SessionPendingInteraction } from '@deepseek-ai/dsh-client-ui-session/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
-import type { DirectoryFlowOwnerProps, WorkspaceActionRequest, WorkspaceBrowserProps } from '../src/client/contract/slots.ts'
+import type { DirectoryFlowOwnerProps, TaskDayTarget, WorkspaceActionRequest, WorkspaceBrowserProps } from '../src/client/contract/slots.ts'
 import { createViewOrderSync } from '../src/client/pin-order.ts'
 import { createWorkspaceShortcutControls } from '../src/client/shortcuts.ts'
 import { createWorkspaceViewStore, FLAT_SESSION_ORDER_KEY } from '../src/client/stores.ts'
@@ -116,10 +119,9 @@ const renderDirectoryFlowOnly: WorkspaceBrowserProps['renderSlot'] = (name: stri
 // Mounted outside a sidebar, the browser binds its list area to nothing.
 const SECTION_SCROLLER = { bindScrollerRef: () => {} }
 
-function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
+function mount(overrides: Partial<WorkspaceBrowserProps> = {}, store = createWorkspaceViewStore().create()) {
   const controls = createWorkspaceShortcutControls()
   const request = createSnapshotStore<WorkspaceActionRequest | null>(null)
-  const store = createWorkspaceViewStore().create()
   const props: WorkspaceBrowserProps = {
     useWorkspaceActionRequest: bindSnapshotSelector(request),
     settleWorkspaceAction: () => { request.set(null) },
@@ -137,7 +139,7 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
     useSessionStatus: hook(noPendingInteraction),
     useSessionRetainInfo: () => undefined,
     usePanelInfo,
-    useContextMenu: contextMenuHook(),
+    useContextMenu: contextMenuHook(() => { throw new Error('Unexpected context menu') }),
     ...responsiveHooks(), ...themeHooks(),
     useResource,
     useWorkspaces: hook(workspaceState([])),
@@ -153,6 +155,9 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
     notifyArchivedNotOpenable: vi.fn(),
     renameWorkspace: vi.fn(async () => {}),
     deleteWorkspace: vi.fn(async () => {}),
+    useTaskDayRequest: selector => selector(null),
+    settleTaskDay: vi.fn(),
+    archiveTaskDay: vi.fn(async () => {}),
     unarchiveSession: vi.fn(async () => {}),
     insertWorkspaceBefore: vi.fn(async () => {}),
     createWorkspace: vi.fn(async () => workspace('created', [])),
@@ -168,10 +173,11 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
   const publish = () => { sync(props.useSessions(s => s), props.useWorkspaces(s => s)) }
   publish()
   const view = render(<WorkspaceBrowser {...props} />)
-  return { view, props, store, controls, publish, openDialog: (workspaceId: WorkspaceId, displayTitle: string, action: 'rename' | 'delete') => {
+  const openDialog = (workspaceId: WorkspaceId, displayTitle: string, action: 'rename' | 'delete') => {
     const storedTitle = props.useWorkspaces(state => state.items.find(row => row.workspaceId === workspaceId)?.title ?? displayTitle)
     act(() => { request.set({ action, workspaceId, displayTitle, storedTitle }) })
-  } }
+  }
+  return { view, props, store, controls, publish, openDialog }
 }
 
 /** Re-render with (possibly) changed props — WorkspaceBrowser has no side channel. */
@@ -179,6 +185,39 @@ function rerender(b: ReturnType<typeof mount>, overrides: Partial<WorkspaceBrows
   Object.assign(b.props, overrides)
   act(b.publish)
   b.view.rerender(<WorkspaceBrowser {...b.props} />)
+}
+
+function mountTaskDay(
+  overrides: Partial<WorkspaceBrowserProps>, archiveIdleSessions: IWorkspaces['archiveIdleSessions'] = vi.fn(),
+) {
+  const ctx = new Context()
+  const registry = new MenuRegistry(vi.fn())
+  onTestFinished(() => { registry.dispose() })
+  onTestFinished(() => ctx.fiber.dispose())
+  ctx.provide('contextMenus', { register: registry.register.bind(registry) } as never)
+  ctx.provide('locale', { bind: () => t } as never)
+  new StaticRemoteAccess(ctx)
+  const openDayMenu = vi.fn((value: TaskDayTarget) => registry.resolve({ kind: 'taskDay', value }))
+  const store = createWorkspaceViewStore().create()
+  const getSnapshot = (): WorkspaceSnapshot => b.props.useWorkspaces(state => state)
+  const { taskDayRequest, archiveTaskDay, settleTaskDay } = registerTaskDayMenu(ctx, {
+    list: { getSnapshot, subscribe: () => () => {} }, archiveIdleSessions,
+  }, store, vi.fn())
+  const b = mount({
+    ...overrides, useTaskDayRequest: bindSnapshotSelector(taskDayRequest), archiveTaskDay, settleTaskDay,
+    useContextMenu: contextMenuHook((target) => {
+      if (target.kind !== 'taskDay') throw new Error('Unexpected context menu')
+      openDayMenu(target.value)
+    }),
+  }, store)
+  const selectDayArchive = async () => {
+    const opened = openDayMenu.mock.results.at(-1)
+    if (opened?.type !== 'return') throw new Error('No task day menu was opened')
+    const menu = opened.value
+    await menu.ready
+    act(() => { menu.select('workspace.archiveTaskDay/archiveTaskDay') })
+  }
+  return { ...b, openDayMenu, selectDayArchive, archiveIdleSessions }
 }
 
 describe('WorkspaceBrowser sections', () => {
@@ -376,6 +415,131 @@ describe('WorkspaceBrowser sections', () => {
     expect(screen.queryByText('今天')).toBeNull()
     rerender(b, { useWorkspaces: hook(workspaceState(items, archived)) })
     expect(screen.getByText(items[2]!.title)).toBeTruthy()
+  })
+
+  function freezeCalendar() {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    vi.setSystemTime(new Date(2026, 11, 31, 12))
+  }
+
+  it('opens the shared task day menu from the keyboard on a calendar date without toggling it', async () => {
+    freezeCalendar()
+    const item = task('report', -2)
+    const b = mountTaskDay({ useWorkspaces: hook(workspaceState([item])) })
+    const heading = button('12月29日')
+    fireEvent.keyDown(heading, { key: 'F10', shiftKey: true })
+    expect(b.openDayMenu).toHaveBeenCalledExactlyOnceWith({ key: '20261229' })
+    expect(heading.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await b.selectDayArchive()
+    expect(document.activeElement).toBe(button('取消'))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(document.activeElement).toBe(heading)
+    expect(b.archiveIdleSessions).not.toHaveBeenCalled()
+  })
+
+  it('rechecks the Earlier cutoff and relabels yesterday if the menu spans midnight', async () => {
+    freezeCalendar()
+    const items = [task('today', 0), task('edge', -6), task('old', -7)]
+    const b = mountTaskDay({ useWorkspaces: hook(workspaceState(items)) })
+    fireEvent.contextMenu(button('更早'))
+    vi.setSystemTime(new Date(2027, 0, 1, 0, 1))
+    await b.selectDayArchive()
+    expect(screen.getByRole('dialog').textContent).toContain('更早：2 个工作区，2 个会话')
+    fireEvent.click(button('取消'))
+    fireEvent.contextMenu(button('今天'))
+    await b.selectDayArchive()
+    expect(screen.getByRole('dialog').textContent).toContain('昨天：1 个工作区，1 个会话')
+  })
+
+  it('previews a folded task day from full membership and cancels without changing expansion', async () => {
+    freezeCalendar()
+    const items = [workspace('project', ['other']), task('today', 0), task('done', -7),
+      { ...task('empty', -20), sessionIds: [] },
+      { ...task('mixed', -8), sessionIds: ['unloaded', 'past', 'pin', 'running'].map(sid) }]
+    const b = mountTaskDay({
+      useWorkspaces: hook(workspaceState(items, ['done', 'past'].map(sid), [sid('pin')])),
+      useSessions: hook(sessionState([summary('pin', 1), summary('running', 2, { running: true })])),
+    })
+    const earlier = button('更早')
+    expect(fireEvent.contextMenu(earlier)).toBe(false)
+    await b.selectDayArchive()
+    const dialog = screen.getByRole('dialog', { name: '归档所有工作区及会话？' })
+    expect(dialog.textContent).toContain('更早：2 个工作区，3 个会话')
+    expect(dialog.textContent).toContain('不会删除文件或会话记录')
+    expect(dialog.textContent).toContain('跳过正在运行的任务')
+    fireEvent.click(button('取消'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(b.archiveIdleSessions).not.toHaveBeenCalled()
+    expect(earlier.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(earlier)
+    expect(earlier.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('submits the previewed task day once and keeps the dialog pending until the batch settles', async () => {
+    freezeCalendar()
+    const pending = Promise.withResolvers<Awaited<ReturnType<IWorkspaces['archiveIdleSessions']>>>()
+    const today = { ...task('current', 0), sessionIds: ['pin', 'archived', 'unloaded'].map(sid) }
+    const items = [workspace('project', ['p']), task('yesterday', -1), today]
+    const added = task('added', 0)
+    const b = mountTaskDay({
+      useWorkspaces: hook(workspaceState(items, [sid('archived')], [sid('pin'), sid('p')])),
+    }, vi.fn(() => pending.promise))
+    fireEvent.contextMenu(button('今天'))
+    rerender(b, { useWorkspaces: hook(workspaceState([...items, added], [sid('archived')], [sid('pin'), sid('p')])) })
+    await b.selectDayArchive()
+    expect(screen.getByRole('dialog').textContent).toContain('今天：2 个工作区，3 个会话')
+    rerender(b, { useWorkspaces: hook(workspaceState([...items, added, task('late', 0)])) })
+    const confirm = button('确认归档')
+    fireEvent.click(confirm)
+    fireEvent.click(confirm)
+    expect(b.archiveIdleSessions).toHaveBeenCalledExactlyOnceWith([
+      { workspaceId: today.workspaceId, title: today.title, sessionIds: ['pin', 'unloaded'] },
+      { workspaceId: added.workspaceId, title: added.title, sessionIds: ['added'] },
+    ])
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.getByRole('status').textContent).toContain('正在归档')
+    expect(button('取消').hasAttribute('disabled')).toBe(true)
+    b.view.rerender(<WorkspaceBrowser key="remounted" {...b.props} />)
+    expect(screen.getByRole('status').textContent).toContain('正在归档')
+    expect(button('取消').hasAttribute('disabled')).toBe(true)
+    await act(async () => {
+      pending.resolve({ newlyArchivedSessionIds: ['pin', 'unloaded', 'added'].map(sid), activeSessionIds: [], changedWorkspaceIds: [] })
+    })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.contextMenu(button('今天'))
+    await b.selectDayArchive()
+    expect(screen.getByRole('dialog').textContent).toContain('今天：3 个工作区，5 个会话')
+  })
+
+  it('hides only confirmed empty task day members across reloads until a session arrives', async () => {
+    freezeCalendar()
+    const empty = { ...task('empty', -1), sessionIds: [] }
+    const changed = { ...task('changed', -1), sessionIds: [] }
+    const props = { useWorkspaces: hook(workspaceState([empty, changed])) }
+    const b = mountTaskDay(props, vi.fn(async () => ({
+      newlyArchivedSessionIds: [], activeSessionIds: [], changedWorkspaceIds: [changed.workspaceId],
+    })))
+    fireEvent.contextMenu(button('昨天'))
+    await b.selectDayArchive()
+    expect(screen.getByRole('dialog').textContent).toContain('昨天：2 个工作区，0 个会话')
+    await act(async () => { fireEvent.click(button('确认归档')) })
+    expect(screen.queryByText(empty.title)).toBeNull()
+    expect(screen.getByText(changed.title)).toBeTruthy()
+    act(() => { b.store.actions.setArchivedFilter('show', 'tasks') })
+    expect(screen.getByText(empty.title)).toBeTruthy()
+    fireEvent.contextMenu(button('昨天'))
+    await b.selectDayArchive()
+    expect(screen.getByRole('dialog').textContent).toContain('昨天：1 个工作区，0 个会话')
+    fireEvent.click(button('取消'))
+    act(() => { b.store.actions.setArchivedFilter('default', 'tasks') })
+    b.view.unmount()
+    const reloaded = mount({ ...props, useWorkspaces: hook(workspaceState([empty])) })
+    expect(screen.queryByText('昨天')).toBeNull()
+    rerender(reloaded, { useWorkspaces: hook(workspaceState([task('empty', -1)])) })
+    expect(button('昨天')).toBeTruthy()
+    expect(screen.getByText(empty.title)).toBeTruthy()
   })
 
   it('keeps a previously folded Recent open after revealing a search hit', () => {

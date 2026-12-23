@@ -1,0 +1,7 @@
+- dialog "Archive all workspaces and sessions?":
+  - heading "Archive all workspaces and sessions?" [level=2]
+  - button "Close"
+  - paragraph: "Earlier · Workspaces: 2 · Sessions: 2"
+  - text: Archiving keeps your files and session history. Running tasks will be skipped.
+  - button "Cancel"
+  - button "Confirm archive"

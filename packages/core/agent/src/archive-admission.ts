@@ -8,9 +8,8 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionActivity } from '@deepseek-ai/dsh-workspace'
-import type { Agent } from './types.ts'
+import type { AgentRegistry } from './index.ts'
 
 /**
  * Answer `workspace/session-activity` with the `turn` family while the
@@ -19,20 +18,46 @@ import type { Agent } from './types.ts'
  * the user's own stop does — `agent.cancel({ kind: 'user' })`, but without
  * the stop button's `keepInbox`, so queued input is discarded with a logged
  * inbox splice instead of waking the archived Session later. Nothing is
- * awaited to settlement. Both listeners live as long as `ctx`'s fiber.
+ * awaited to settlement. Batch archival reserves idle Agents through
+ * maintenance so that a failed write automatically releases pending wakes.
  * @param ctx - the registry's registration context.
- * @param lookup - the registry's live-Agent lookup by Session id.
+ * @param agents - the registry's live Agents.
  */
-export function installTurnArchiveAdmission(ctx: Context, lookup: (sessionId: SessionId) => Agent | undefined): void {
+export function installTurnArchiveAdmission(ctx: Context, agents: Pick<AgentRegistry, 'get' | 'list'>): void {
   ctx.on('workspace/session-activity', async ({ sessionId }, next) => {
-    const running = lookup(sessionId)?.status === 'running'
+    const running = agents.get(sessionId)?.status === 'running'
     const rest = await next()
     if (!running) return rest
     const own: SessionActivity = { kind: 'turn' }
     return [own, ...rest]
   })
+  ctx.on('workspace/reserve-idle-sessions', async (reservation, next) => {
+    const hold = Promise.withResolvers<undefined>()
+    const pending: Promise<void>[] = []
+    // Creation already owns maintenance. Keep its wake behind the same write.
+    const off = ctx.on('agent/created', async ({ agent }) => {
+      if (reservation.includes(agent.session.header)) await hold.promise
+    }, { global: true })
+    try {
+      for (const agent of agents.list()) {
+        const { header } = agent.session
+        if (!reservation.includes(header)) continue
+        try {
+          pending.push(agent.runMaintenance(() => hold.promise))
+        } catch (_busy) {
+          // Running turns and existing maintenance both refuse the reservation.
+          reservation.exclude(header)
+        }
+      }
+      return await next()
+    } finally {
+      off()
+      hold.resolve(undefined)
+      await Promise.all(pending)
+    }
+  })
   ctx.on('workspace/session-stop', ({ sessionId }) => {
-    const agent = lookup(sessionId)
+    const agent = agents.get(sessionId)
     if (agent?.status === 'running') agent.cancel({ kind: 'user' })
   })
 }

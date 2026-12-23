@@ -20,6 +20,7 @@ import {
 } from 'react'
 import clsx from 'clsx'
 import { WorkspaceDialogs } from './WorkspaceDialogs.tsx'
+import { TaskDayArchive } from './TaskDayArchive.tsx'
 import {
   AnimatedRows, HoverCardGroup, IconArchiveCheckOutlineRegular, IconArchiveOffOutlineRegular, IconArchiveOutlineRegular,
   IconChevronRightOutlineRegular, IconChevronsUpDownOutlineRegular, IconClockOutlineRegular, IconCloseFillRegular,
@@ -1000,6 +1001,7 @@ export function WorkspaceBrowser({
   notifyArchivedNotOpenable,
   renameWorkspace, useWorkspaceActionRequest, settleWorkspaceAction,
   deleteWorkspace,
+  useTaskDayRequest, settleTaskDay, archiveTaskDay,
   insertWorkspaceBefore,
   unarchiveSession,
   createWorkspace,
@@ -1056,7 +1058,9 @@ export function WorkspaceBrowser({
   const currentBlank = currentRowId !== undefined && list.byId[currentRowId]?.blank === true ? currentRowId : undefined
   const source = useMemo(() => pinOrderSource(workspaces, list, { pinnedSessionIds, archivedSessionIds }),
     [workspaces, list, pinnedSessionIds, archivedSessionIds])
-  const inputs = { list, workspaces, source, useStore, actions, currentBlank }
+  const archivedEmptyTasks = useStore(s => s.archivedEmptyTasks)
+  const archivedEmptyIds = useMemo(() => new Set(archivedEmptyTasks), [archivedEmptyTasks])
+  const inputs = { list, workspaces, source, useStore, actions, currentBlank, archivedEmptyIds }
   const projects = useSectionView('projects', inputs)
   const tasks = useSectionView('tasks', inputs)
   const views = { projects, tasks }
@@ -1234,6 +1238,8 @@ export function WorkspaceBrowser({
   }, [closeAddWorkspace, startSession])
   const closePicker = useCallback((): void => { closeAddWorkspace() }, [closeAddWorkspace])
   const today = useCalendarDay()
+  const taskDayRequest = useTaskDayRequest(value => value)
+  const { getTriggerProps } = useContextMenu()
   const order = useStore(s => s.sectionOrder ?? SIDEBAR_SECTIONS)
   const expansion = useStore(s => s.sectionExpansion)
   const drag = useSectionDrag(actions.moveSection)
@@ -1394,11 +1400,17 @@ export function WorkspaceBrowser({
   )
   const renderDay = (day: string) => {
     const expanded = revealTree === day || (expansion?.[day] ?? day === todayKey(today))
+    const label = taskDayLabel(day, today, t)
+    const target = () => ({
+      kind: 'taskDay' as const,
+      value: { key: day },
+    })
     return (
       <div key={day} data-task-day={day}>
         <button type="button" className={css.dayToggle} aria-expanded={expanded}
+          {...getTriggerProps(workspaceReady ? target : undefined)}
           onClick={() => { actions.setSectionExpanded(day, !expanded) }}>
-          {taskDayLabel(day, today, t)}
+          {label}
           <IconChevronRightOutlineRegular className={css.twist} size={12} aria-hidden="true" />
         </button>
         <div className={css.fold} inert={!expanded} aria-hidden={!expanded}>
@@ -1560,6 +1572,8 @@ export function WorkspaceBrowser({
             </button>
           </Tooltip>
         </div>}
+        {taskDayRequest !== null && <TaskDayArchive request={taskDayRequest} archiveTaskDay={archiveTaskDay}
+          settleTaskDay={settleTaskDay} t={t} />}
         {workspaceActionRequest !== null && <WorkspaceDialogs key={`${workspaceActionRequest.action}/${workspaceActionRequest.workspaceId}`}
           request={workspaceActionRequest} workspaces={workspaces} renameWorkspace={renameWorkspace} deleteWorkspace={deleteWorkspace}
           settleWorkspaceAction={settleWorkspaceAction} t={t} />}

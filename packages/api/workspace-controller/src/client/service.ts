@@ -4,7 +4,7 @@ import { Service, type Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { RemoteFailure } from '@deepseek-ai/dsh-typert-protocol'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
-import type { WorkspaceCreateRequest, WorkspaceView } from '../types.ts'
+import type { WorkspaceArchiveIdleSessionsResult, WorkspaceArchiveTarget, WorkspaceCreateRequest, WorkspaceView } from '../types.ts'
 import type { ClientWorkspaceModel, WorkspaceSnapshot } from './model.ts'
 
 /** Structured create failure for callers that distinguish Host business errors. */
@@ -100,6 +100,13 @@ export interface IWorkspaces {
    */
   archiveAllSessions(workspaceId: WorkspaceId): Promise<readonly SessionId[]>
   /**
+   * Archive idle members of unchanged Workspaces in one owner request, without stopping work or scheduling cleanup.
+   * @param workspaces - confirmed Workspace titles and complete unarchived member sets, including pins.
+   * @returns newly archived and active Sessions and the Workspaces skipped as a whole.
+   * @throws {WorkspaceArchiveError} on Host or carrier failure; a lost reply does not imply rollback.
+   */
+  archiveIdleSessions(workspaces: readonly WorkspaceArchiveTarget[]): Promise<WorkspaceArchiveIdleSessionsResult>
+  /**
    * Pin a Session ahead of unpinned Sessions on Workspace grouping surfaces.
    * @param sessionId - Session to pin.
    */
@@ -178,6 +185,12 @@ export class WorkspaceController extends Service implements IWorkspaces {
     const result = await this.model.archiveAllSessions(workspaceId)
     if (!result.ok) throw new WorkspaceArchiveError(result.error)
     return result.value.newlyArchivedSessionIds
+  }
+
+  async archiveIdleSessions(workspaces: readonly WorkspaceArchiveTarget[]): Promise<WorkspaceArchiveIdleSessionsResult> {
+    const result = await this.model.archiveIdleSessions(workspaces)
+    if (!result.ok) throw new WorkspaceArchiveError(result.error)
+    return result.value.result
   }
 
   async pinSession(sessionId: SessionId): Promise<void> {

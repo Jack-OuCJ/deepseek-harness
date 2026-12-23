@@ -132,5 +132,22 @@ export function registerToasts(
         display: (_notice, t) => ({ text: t('toast.workspaceSessionsArchiveFailed'), tone: 'warning' }),
       }),
     }, ToastEntry<PropsRuntime<'workspace.toast', 'workspaceSessionsArchiveFailed'>>)
+    yield ctx.slots.register({
+      name: 'workspace.toast', key: 'taskDayArchived', locale: 'workspace',
+      inject: (): ToastDisplayInjected<'taskDayArchived'> => ({
+        display: ({ workspaces, sessions, active, changed }, t) => {
+          const messages = [t('archiveDay.success', { workspaces, sessions })]
+          if (active) messages.push(t('archiveDay.active', { sessions: active }))
+          if (changed) messages.push(t('archiveDay.changed', { workspaces: changed }))
+          return { text: messages.join(' '), tone: active || changed ? 'warning' : 'success', holdMs: 6000 }
+        },
+      }),
+    }, ToastEntry<PropsRuntime<'workspace.toast', 'taskDayArchived'>>)
+    yield ctx.slots.register({
+      name: 'workspace.toast', key: 'taskDayArchiveFailed', locale: 'workspace',
+      inject: (): ToastDisplayInjected<'taskDayArchiveFailed'> => ({
+        display: ({ reason, workspaces }, t) => ({ text: t(`archiveDay.${reason}`, { workspaces }), tone: 'warning', holdMs: 6000 }),
+      }),
+    }, ToastEntry<PropsRuntime<'workspace.toast', 'taskDayArchiveFailed'>>)
   })
 }

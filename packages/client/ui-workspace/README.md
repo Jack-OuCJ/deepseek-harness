@@ -74,6 +74,8 @@ Tasks takes the date from the Workspace's immediate parent directory if its name
 
 Tasks lists dates newest first. Today starts expanded; Yesterday and other dates start collapsed. Dates at least seven days old share Earlier. The browser remembers which date groups you expand or collapse. With Hide archived selected, Tasks hides Workspaces containing only archived Sessions and omits dates with no remaining Workspaces.
 
+Right-click a date heading in Tasks, even when collapsed, and choose **Archive all workspaces and sessions**. Check the counts before confirming. They include pinned Sessions and rows not yet loaded, but exclude previous archives. The Host skips running Sessions and Workspaces whose name or unarchived membership changed. Archiving preserves files and Session history. For empty Workspaces, the browser saves the IDs in local viewing preferences and hides them under **Hide archived** until a Session arrives. Removing the Workspace clears its saved ID.
+
 In View options, Group by defaults to WorkSpace, which lists Workspaces as siblings. Workspace Tree nests each Workspace under its nearest registered ancestor within the same section and date group, if any. Each Workspace keeps its own Sessions and row actions. Child Workspaces appear before the parent's own Sessions.
 
 Ancestors start expanded unless a saved collapsed state exists. A saved collapse also hides the current Session; ancestor folder icons stay highlighted when a descendant Workspace contains it. The browser remembers grouping and Workspace expansion across view changes. The single-list view stays flat.
