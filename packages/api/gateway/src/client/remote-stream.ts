@@ -1,7 +1,7 @@
 /** Reconnecting lifecycle for one single-consumer Remote stream. */
 
 import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
-import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
+import type { ConnectionGeneration, ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import {
   isRemoteStreamCarrierFailure,
   RemoteStreamSocketLostError,
@@ -24,6 +24,12 @@ export interface RemoteStreamItem<Item> {
 export interface RemoteStreamOptions<Item> {
   /** Diagnostic owner name used for cancellation failures. */
   readonly name: string
+  /**
+   * When true and Connection supplies recovery timing, restart a generation that misses its first item.
+   * Consecutive timeouts on the same ready remote mux can replace its socket once before the first item.
+   * Omission or false allows indefinite silence. Enable only for repeatable reads that settle on abort.
+   */
+  readonly retryOpening?: boolean
   /** Open one physical generation of the logical stream. */
   readonly open: (signal: AbortSignal) => AsyncIterable<Item>
   /**
@@ -54,10 +60,12 @@ export class RemoteStream<Item> implements AsyncIterable<RemoteStreamItem<Item>>
   /**
    * @param connection - observable Host generation source used to pace retries.
    * @param options - domain stream opener, end classification, and diagnostics.
+   * @param remoteSocket - Connection controlling a remote mux socket. Omit to retry only this stream.
    */
   constructor(
-    private readonly connection: Pick<ConnectionHandle, 'generation'>,
+    private readonly connection: Pick<ConnectionHandle, 'generation' | 'recovery'>,
     private readonly options: RemoteStreamOptions<Item>,
+    private readonly remoteSocket?: Pick<ConnectionHandle, 'reconnect'>,
   ) {}
 
   /** Cancellation lifetime shared by the stream and sibling page requests. */
@@ -100,6 +108,10 @@ export class RemoteStream<Item> implements AsyncIterable<RemoteStreamItem<Item>>
   }
 
   private async * read(): AsyncGenerator<RemoteStreamItem<Item>> {
+    const recovery = this.options.retryOpening === true ? this.connection.recovery : undefined
+    let openingMisses = 0
+    let missedGeneration: ConnectionGeneration | undefined
+    let replacedSocket = false
     let attempt = 0
     let generation = 0
     let observedRevision = this.revision
@@ -115,10 +127,35 @@ export class RemoteStream<Item> implements AsyncIterable<RemoteStreamItem<Item>>
         const signal = AbortSignal.any([this.lifetime.signal, generationAbort.signal])
         const generationId = ++generation
         let accepted = false
+        let deadline: ReturnType<typeof setTimeout> | undefined
+        if (recovery !== undefined) {
+          const delay = remoteReadTimeoutMs(recovery, openingMisses)
+          deadline = setTimeout(() => {
+            console.warn(`[gateway] ${this.options.name} received no opening item within ${String(delay)}ms; retrying`)
+            openingMisses++
+            const host = this.connection.generation.getSnapshot()
+            if (this.remoteSocket !== undefined && !replacedSocket && host !== undefined && host === missedGeneration) {
+              // Socket loss interrupts this read and waits for the replacement handshake before reopening.
+              replacedSocket = true
+              this.remoteSocket.reconnect()
+              return
+            }
+            missedGeneration = host
+            this.restart()
+          }, delay)
+          signal.addEventListener('abort', () => { clearTimeout(deadline) }, { once: true })
+        }
         try {
           for await (const value of this.options.open(signal)) {
             if (isAborted(this.lifetime.signal)) return
             if (revision !== this.revision) break
+            if (deadline !== undefined) {
+              clearTimeout(deadline)
+              deadline = undefined
+              openingMisses = 0
+              missedGeneration = undefined
+              replacedSocket = false
+            }
             yield {
               generation: generationId,
               value,
@@ -170,6 +207,19 @@ export class RemoteStream<Item> implements AsyncIterable<RemoteStreamItem<Item>>
       this.generationAbort = undefined
     }
   }
+}
+
+/**
+ * Give slow baseline reads more time on each retry, up to the configured backoff ratio.
+ * @param recovery - validated Connection timing.
+ * @param misses - consecutive timeouts before this attempt.
+ * @returns the timeout for a repeatable Remote read, in milliseconds.
+ */
+export function remoteReadTimeoutMs(recovery: NonNullable<ConnectionHandle['recovery']>, misses: number): number {
+  const { generationReadyTimeoutMs, backoffBaseMs, backoffFactor, backoffMaxMs } = recovery
+  const cap = Math.max(1, backoffMaxMs / backoffBaseMs)
+  // Larger delays overflow the browser's signed 32-bit timer and fire immediately.
+  return Math.min(2_147_483_647, generationReadyTimeoutMs * Math.min(cap, backoffFactor ** misses))
 }
 
 async function waitForRemoteStreamRetry(

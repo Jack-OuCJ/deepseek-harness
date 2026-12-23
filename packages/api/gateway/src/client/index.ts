@@ -43,7 +43,7 @@ export type {
   RemoteJournalStreamOptions,
   RemoteStreamFactory,
 } from './journal-stream.ts'
-export { RemoteStream } from './remote-stream.ts'
+export { RemoteStream, remoteReadTimeoutMs } from './remote-stream.ts'
 export type { RemoteStreamItem, RemoteStreamOptions } from './remote-stream.ts'
 export { RemoteSnapshotStream } from './snapshot-stream.ts'
 export type { RemoteSnapshotStreamOptions } from './snapshot-stream.ts'
@@ -199,7 +199,10 @@ class ClientRemoteService extends Service implements ClientRemote {
     if (this.connection.interactions === 'none') {
       throw new Error('client api: $stream requires interactions=answer; use a generated stream method')
     }
-    return new RemoteStream(this.connection, options)
+    const connection = this.connection
+    const remoteSocket = !connection.isLoopback && connection.rpc.open === undefined
+      && connection.recovery?.followBrowserNetwork === true
+    return new RemoteStream(connection, options, remoteSocket ? connection : undefined)
   }
 
   get $host(): RemoteHostFacts {

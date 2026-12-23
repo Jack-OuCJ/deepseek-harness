@@ -83,7 +83,8 @@ export class ConnectionController {
   private immediateRetry = false
   private networkAvailable = true
   private lastState: ConnectionState | undefined
-  private readonly config: Required<ConnectionRecoveryConfig>
+  /** Validated policy shared with this loop's browser event listeners. */
+  readonly config: Readonly<Required<ConnectionRecoveryConfig>>
 
   constructor(
     private readonly source: ConnectionGenerationSource,
@@ -91,11 +92,6 @@ export class ConnectionController {
     config: ConnectionRecoveryConfig = {},
   ) {
     this.config = resolveConnectionConfig(config)
-  }
-
-  /** Whether browser network reports drive {@link ConnectionController.setNetworkAvailable} under the resolved recovery policy. */
-  get followsBrowserNetwork(): boolean {
-    return this.config.followBrowserNetwork
   }
 
   /** Idempotent: begin the connect/pump/reconnect loop. */

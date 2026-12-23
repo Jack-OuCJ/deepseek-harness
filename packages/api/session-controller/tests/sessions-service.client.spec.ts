@@ -81,6 +81,24 @@ async function feedList(b: Bench, rows: FeedRow[]): Promise<void> {
 }
 
 describe('list store projection', () => {
+  for (const code of ['gateway/bad-request', 'gateway/internal'] as const) {
+    it(`exposes ${code} only before the first list arrives`, async ({ bench }) => {
+      const b = bench()
+      const failure = err<never>(new RemoteError(code, 'list unavailable', {}))
+      b.mock.remote.session.list.mockResolvedValueOnce(failure)
+      await b.svc.refresh()
+      const failed = b.svc.list.getSnapshot()
+      expect(failed).toMatchObject({ phase: 'pending', initialLoadFailed: true })
+      expect(b.svc.list.getSnapshot()).toBe(failed)
+      await feedList(b, [{ id: 's1' }])
+      expect(b.svc.list.getSnapshot().initialLoadFailed).toBeUndefined()
+      b.mock.remote.session.list.mockResolvedValueOnce(failure)
+      await b.svc.refresh()
+      expect(b.svc.list.getSnapshot().initialLoadFailed).toBeUndefined()
+      expect(b.svc.list.getSnapshot().ids).toEqual(['s1'])
+    })
+  }
+
   it('publishes format-status changes and preserves a newer update over an in-flight list', async ({ bench }) => {
     const b = bench()
     const historical = {

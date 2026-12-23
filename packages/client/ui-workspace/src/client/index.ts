@@ -404,6 +404,11 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     startSession: (workspaceId, options) => { uiWorkspace.startSession(workspaceId, options) },
     open: openSession,
     preload: sessionId => uiWorkspace.preload(sessionId),
+    retrySessions: () => {
+      void sessions.refresh().catch((error: unknown) => {
+        console.error('[ui-workspace] Session list refresh failed:', error)
+      })
+    },
     searchSessions,
     searchResultLimit: sessions.searchResultLimit,
     requestSessionRename,

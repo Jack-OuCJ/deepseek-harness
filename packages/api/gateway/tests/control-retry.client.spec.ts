@@ -78,7 +78,100 @@ function supervisor<Item>(
   })
 }
 
+const recovery = {
+  generationReadyTimeoutMs: 100, generationReadyWarnMs: 50,
+  backoffBaseMs: 20, backoffFactor: 2, backoffMaxMs: 40, followBrowserNetwork: true,
+}
+
 describe('RemoteStream', () => {
+  it('backs off missing opening frames, then leaves an idle stream alone until the next generation', async () => {
+    vi.useFakeTimers()
+    const open = vi.fn(scripted([
+      { hold: true, afterAbortError: new Error('cancelled') },
+      { hold: true },
+      { values: ['first'], hold: true },
+      { hold: true },
+      { values: ['second'], hold: true },
+    ]))
+    const stream = new RemoteStream({ ...hostSource(true).connection, recovery }, {
+      name: 'fixture', retryOpening: true, open, ended: () => new Error('ended'),
+    })
+    try {
+      const iterator = stream[Symbol.asyncIterator]()
+      const first = iterator.next()
+      await vi.advanceTimersByTimeAsync(99)
+      expect(open).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(open).toHaveBeenCalledTimes(2)
+      expect(open.mock.calls[0]![0].aborted).toBe(true)
+      await vi.advanceTimersByTimeAsync(199)
+      expect(open).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(open).toHaveBeenCalledTimes(3)
+      const opening = await first
+      if (opening.done) throw new Error('missing opening')
+      expect(opening.value.value).toBe('first')
+      opening.value.accept()
+      const next = iterator.next()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(open).toHaveBeenCalledTimes(3)
+      stream.restart()
+      await vi.advanceTimersByTimeAsync(100)
+      expect(open).toHaveBeenCalledTimes(5)
+      await expect(next).resolves.toMatchObject({ value: { generation: 5, value: 'second' } })
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      await stream.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([true, false])('leaves silence unbounded without both policy and opt-in (opted in: %s)', async (retryOpening) => {
+    const source = hostSource(true)
+    const connection = retryOpening ? source.connection : { ...source.connection, recovery }
+    const open = vi.fn(scripted([{ hold: true }]))
+    const stream = new RemoteStream(connection, {
+      name: 'fixture', retryOpening, open, ended: () => new Error('ended'),
+    })
+    vi.useFakeTimers()
+    try {
+      const next = stream[Symbol.asyncIterator]().next()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(open).toHaveBeenCalledOnce()
+      await stream.dispose()
+      await expect(next).resolves.toMatchObject({ done: true })
+    } finally {
+      await stream.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('withdraws the opening deadline while waiting for a lost socket and on disposal', async () => {
+    vi.useFakeTimers()
+    const source = hostSource(false)
+    const open = vi.fn(scripted([
+      { terminal: new RemoteStreamSocketLostError('lost', undefined) },
+      { hold: true },
+    ]))
+    const stream = new RemoteStream({ ...source.connection, recovery }, {
+      name: 'fixture', retryOpening: true, open, ended: () => new Error('ended'),
+    })
+    try {
+      const next = stream[Symbol.asyncIterator]().next()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(vi.getTimerCount()).toBe(0)
+      source.publish(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(open).toHaveBeenCalledTimes(2)
+      await stream.dispose()
+      expect(vi.getTimerCount()).toBe(0)
+      await expect(next).resolves.toMatchObject({ done: true })
+    } finally {
+      await stream.dispose()
+      vi.useRealTimers()
+    }
+  })
+
   it('annotates replacement generations and resets retry state after acceptance', async () => {
     const source = hostSource(true)
     const stream = supervisor(source.connection, [

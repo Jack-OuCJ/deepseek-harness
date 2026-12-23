@@ -114,6 +114,10 @@ export interface AssembledRemoteOptions {
    * keeps file drags from the composer behind it, so a case that drops files on the page sets this.
    */
   readonly welcomeAcknowledged?: boolean
+  /** Hold the first list and omit the initial Workspace and Session snapshots; retries use the fixture. */
+  readonly stalledFirstReads?: Promise<unknown>
+  /** Omit the last turn and a change of Workspace membership until the next baseline reads. */
+  readonly missedLastTurn?: boolean
 }
 
 export interface AssembledRemote {
@@ -132,6 +136,16 @@ export function createAssembledRemote(options: AssembledRemoteOptions = {}): Ass
   const fixture = JSON.parse(fixtureSource) as CapturedFixture
   const sessions = [...structuredClone(fixture.sessionList.value.items)]
   const workspaces = [...structuredClone(fixture.workspace.value.items)]
+  const changeMembership = (id: string, title: string): void => {
+    const row = sessions.find(item => item.sessionId === 'fx-gamma')
+    const workspace = workspaces.find(item => item.sessionIds.includes('fx-gamma'))
+    if (!row || !workspace) throw new Error('assembled fixture needs the fx-gamma Workspace member')
+    sessions.splice(sessions.indexOf(row), 1, {
+      ...row, sessionId: id, projections: { kind: 'cached', asOfSeq: 0, values: { title } },
+    })
+    workspace.sessionIds = workspace.sessionIds.map(member => member === 'fx-gamma' ? id : member)
+  }
+  if (options.missedLastTurn) changeMembership('fx-gamma', 'Before background')
   const records = new Map<string, EventRecord[]>([[
     'fx-alpha',
     structuredClone(fixture.follow.records) as EventRecord[],
@@ -174,6 +188,7 @@ export function createAssembledRemote(options: AssembledRemoteOptions = {}): Ass
       'credentials/describe': structuredClone(fixture.credentialsDescribe),
       'models/catalog': structuredClone(fixture.modelCatalog),
       'agentPresets/list': structuredClone(fixture.agentPresets),
+      'agentPresets/composed': ok(null),
       'commands/list': structuredClone(fixture.commands),
       'settings/openSettingsDocument': ok({ opened: true }),
       'terminal/list': ok([]),
@@ -202,7 +217,13 @@ export function createAssembledRemote(options: AssembledRemoteOptions = {}): Ass
   mock.stream('job/list', (_args, stream) => {
     stream.push({ type: 'rows', jobs: [] })
   })
+  let holdWorkspace = options.stalledFirstReads !== undefined
+  let holdHistory = holdWorkspace
   mock.stream('workspace/follow', (_args, stream) => {
+    if (holdWorkspace) {
+      holdWorkspace = false
+      return
+    }
     stream.push({
       type: 'baseline',
       value: {
@@ -212,11 +233,32 @@ export function createAssembledRemote(options: AssembledRemoteOptions = {}): Ass
       },
     })
   })
+  let omitTail = options.missedLastTurn === true
+  if (omitTail) {
+    mock.stream('session/observeState', (_args, stream) => {
+      stream.push({ cursor: fixture.follow.cursor, active: true, running: false, queue: [], pendingInput: [] })
+    })
+  }
   mock.stream('session/follow', ([args], stream) => {
     const request = recordValue(args, 'request')
     const sessionId = followedSessionId(request)
     if (sessionId === 'fx-alpha') {
-      stream.push(structuredClone(fixture.follow))
+      if (holdHistory) {
+        holdHistory = false
+        return
+      }
+      const snapshot = structuredClone(fixture.follow)
+      if (omitTail) {
+        omitTail = false
+        changeMembership('fx-new', 'Added while hidden')
+        const lastTurn = snapshot.records.findLastIndex(row => row.event.type === 'turn/start')
+        if (lastTurn <= 0) throw new Error('assembled fixture needs two turns')
+        const records = snapshot.records.slice(0, lastTurn)
+        const cursor = records.at(-1)!.event.seq
+        stream.push({ ...snapshot, records, cursor, projections: { ...snapshot.projections, asOfSeq: cursor } })
+        return
+      }
+      stream.push(snapshot)
       return
     }
     const summary = sessions.find(candidate => candidate.sessionId === sessionId)
@@ -244,7 +286,12 @@ export function createAssembledRemote(options: AssembledRemoteOptions = {}): Ass
     mock.streams.push('$events', { type: 'cancel', eventId })
     return ok(undefined)
   })
-  mock.unary('session/list', () => ok({ items: structuredClone(sessions) }))
+  let firstList = options.stalledFirstReads
+  mock.unary('session/list', () => {
+    const pending = firstList
+    firstList = undefined
+    return pending ?? ok({ items: structuredClone(sessions) })
+  })
   // The shipped composition mounts the `ui-schedule` row, so the Schedule
   // client reads the catalog over this mock.
   mock.unary('schedule/catalog', () => ok([]))
