@@ -331,7 +331,7 @@ export class AgentRegistry extends Service {
     }.bind(this), 'agents.initiatorLifecycle()')
     // Archive admission: the Workspace registry asks what still runs for a
     // Session before hiding it; a running turn answers here, for every Agent.
-    installTurnArchiveAdmission(ctx, sessionId => this.get(sessionId))
+    installTurnArchiveAdmission(ctx, this)
   }
 
   protected async [Service.init](): Promise<void> {

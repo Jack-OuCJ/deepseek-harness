@@ -6,7 +6,7 @@ import type {
   ISessions, SessionListState, SessionReference, SessionSnapshot, SessionSummary,
 } from '@deepseek-ai/dsh-api-session-controller/client'
 import { SessionForkError } from '@deepseek-ai/dsh-api-session-controller/client'
-import type { WorkspaceId, WorkspaceSnapshot, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
+import { WorkspaceArchiveError, type WorkspaceId, type WorkspaceSnapshot, type WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { HostObservable, PropsRenderSlots, StoredEntry } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -130,7 +130,9 @@ async function bench(access: 'fake' | 'static' = 'fake') {
   const sessions = createSnapshotStore(sessionState([]))
   const workspacesSubscribe = vi.fn((listener: () => void) => workspaces.subscribe(listener))
   const initializeDefault = vi.fn(async (): Promise<WorkspaceView | undefined> => undefined)
+  const archiveIdleSessions = vi.fn<import('@deepseek-ai/dsh-api-workspace-controller/client').IWorkspaces['archiveIdleSessions']>()
   ctx.provide('workspaces', {
+    archiveIdleSessions,
     list: { getSnapshot: () => workspaces.getSnapshot(), subscribe: workspacesSubscribe },
     create,
     initializeDefault,
@@ -174,7 +176,7 @@ async function bench(access: 'fake' | 'static' = 'fake') {
     ctx, slots: ctx.get('slots') as SlotRegistry, locale, create, rename, commands, accessSource,
     whenResourceAccess, stopGuard, status,
     retain, using, selectPanel, search, refresh, renameSession, binding, fork, pickDirectory, pinSession, unpinSession,
-    workspacesSubscribe, initializeDefault, history, scope, sessionOf,
+    workspacesSubscribe, initializeDefault, history, scope, sessionOf, archiveIdleSessions,
     setWorkspaces: (snapshot: WorkspaceSnapshot): void => { workspaces.set(snapshot) },
     setSessions: (snapshot: SessionListState): void => { sessions.set(snapshot) },
   }
@@ -617,7 +619,7 @@ describe('ui-workspace apply', () => {
       'readingFailed',
       'sessionIdCopied', 'sessionIdCopyFailed', 'pinFailed', 'unpinFailed', 'archivedNotOpenable',
       'defaultWorkspaceFailed', 'shortcutForkFailed', 'createFailed', 'forkRequiresOpen', 'archived', 'stoppedAndArchived',
-      'workspaceSessionsArchived', 'workspaceSessionsActive', 'workspaceSessionsArchiveFailed',
+      'workspaceSessionsArchived', 'workspaceSessionsActive', 'workspaceSessionsArchiveFailed', 'taskDayArchived', 'taskDayArchiveFailed',
     ])
     for (const registration of b.slots.entries('workspace.toast')) {
       expect(registration.locale).toBe('workspace')
@@ -1369,6 +1371,170 @@ it('captures Workspace menu requests, rechecks mutable access, and withdraws reg
   await pending.ready
   await fiber.dispose()
   expect(pending.source.getSnapshot()).toEqual([])
+})
+
+const task = (id: string, ids: string[]) => ({ ...workspace(id, ids), path: `/work/20261231/${id}`, title: `[Agent] ${id}` })
+
+async function taskBench() {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  onTestFinished(() => { vi.useRealTimers() })
+  vi.setSystemTime(new Date(2026, 11, 31, 12))
+  return bench()
+}
+
+const taskTarget = { kind: 'taskDay' as const, value: { key: '20261231' } }
+
+async function confirmDay(ctx: Context, browser: WorkspaceBrowserInjected) {
+  const menu = ctx.contextMenus.resolve(taskTarget)
+  await menu.ready
+  menu.select('workspace.archiveTaskDay/archiveTaskDay')
+  const request = browser.hooks.taskDayRequest.getSnapshot()
+  if (!request) throw new Error('Missing task day confirmation')
+  return request
+}
+
+it('opens only one task-day confirmation with all members at selection and requires access to each', async () => {
+  const b = await taskBench()
+  declare(b.slots, 'sidebar.workspaces', 'shell.overlay')
+  const fiber = b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ recentViewLimit: 10 }))
+  await fiber.await()
+  const browser = faceOf(b.slots.entries('sidebar.workspaces')[0]!) as WorkspaceBrowserInjected
+  const first = task('first', ['one'])
+  const second = task('second', ['two'])
+  b.setWorkspaces(workspaceState([first]))
+  const resolve = async () => {
+    const menu = b.ctx.contextMenus.resolve(taskTarget)
+    await menu.ready
+    return menu
+  }
+  const id = 'workspace.archiveTaskDay/archiveTaskDay'
+  const loading = await resolve()
+  b.setWorkspaces({ ...workspaceState([first]), state: 'loading' })
+  loading.select(id)
+  expect(browser.hooks.taskDayRequest.getSnapshot()).toBeNull()
+  b.setWorkspaces(workspaceState([first]))
+  const menu = await resolve()
+  const concurrent = await resolve()
+  expect(menu.source.getSnapshot()).toMatchObject([{ id, label: '归档所有工作区及会话', icon: { key: 'workspace.archive' } }])
+  b.setWorkspaces(workspaceState([first, second]))
+  menu.select(id)
+  b.setWorkspaces(workspaceState([first, second, task('late', ['three'])]))
+  concurrent.select(id)
+  expect(browser.hooks.taskDayRequest.getSnapshot()).toMatchObject({ day: '今天', workspaces: [
+    { workspaceId: 'first', sessionIds: ['one'] }, { workspaceId: 'second', sessionIds: ['two'] },
+  ] })
+  expect((await resolve()).source.getSnapshot()).toMatchObject([{ id, disabled: true }])
+  browser.settleTaskDay()
+  expect(browser.hooks.taskDayRequest.getSnapshot()).toBeNull()
+  const stale = await resolve()
+  b.accessSource.mockImplementation((_kind, workspaceId, action) =>
+    createSnapshotStore(workspaceId !== 'second' || action !== 'workspace/archiveIdleSessions'))
+  stale.select(id)
+  expect(browser.hooks.taskDayRequest.getSnapshot()).toBeNull()
+  expect((await resolve()).source.getSnapshot()).toEqual([])
+  expect(b.archiveIdleSessions).not.toHaveBeenCalled()
+  b.accessSource.mockReturnValue(ALLOWED)
+  const open = await resolve()
+  expect(open.source.getSnapshot()).toMatchObject([{ id, disabled: false }])
+  await fiber.dispose()
+  expect(open.source.getSnapshot()).toEqual([])
+  expect((await resolve()).source.getSnapshot()).toEqual([])
+})
+
+it.each(['success', 'failure'])('keeps a task-day batch pending across sidebar remounts and ignores late %s after unload', async (outcome) => {
+  const b = await taskBench()
+  const items = [task('empty', [])]
+  b.setWorkspaces(workspaceState(items))
+  const unmount = declare(b.slots, 'sidebar.workspaces', 'shell.overlay')
+  const fiber = b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ recentViewLimit: 10 }))
+  await fiber.await()
+  const browser = () => faceOf(b.slots.entries('sidebar.workspaces')[0]!) as WorkspaceBrowserInjected
+  const toast = faceOf(entry(b.slots, 'shell.overlay', 'workspace.row-toast')) as RowToastInjected
+  const view = viewInstance(b.slots)
+  const request = await confirmDay(b.ctx, browser())
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof b.archiveIdleSessions>>>()
+  b.archiveIdleSessions.mockReturnValue(pending.promise)
+  const submitted = browser().archiveTaskDay(request)
+  unmount()
+  declare(b.slots, 'sidebar.workspaces', 'shell.overlay')
+  browser().settleTaskDay()
+  const duplicate = browser().archiveTaskDay(request)
+  expect.soft(b.archiveIdleSessions).toHaveBeenCalledTimes(1)
+  expect.soft(browser().hooks.taskDayRequest.getSnapshot()).toMatchObject({ pending: true })
+  await fiber.dispose()
+  if (outcome === 'success') pending.resolve({ newlyArchivedSessionIds: [], activeSessionIds: [], changedWorkspaceIds: [] })
+  else pending.reject(new Error('lost reply'))
+  await Promise.all([submitted, duplicate])
+  expect(view.getSnapshot().archivedEmptyTasks ?? []).toEqual([])
+  expect(toast.hooks.toast.getSnapshot()).toBeNull()
+})
+
+it('rechecks task-day access and never hides empty Workspaces on an unconfirmed archive', async () => {
+  const b = await taskBench()
+  declare(b.slots, 'sidebar.workspaces', 'shell.overlay')
+  await b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ recentViewLimit: 10 })).await()
+  const browser = faceOf(b.slots.entries('sidebar.workspaces')[0]!) as WorkspaceBrowserInjected
+  const toast = faceOf(entry(b.slots, 'shell.overlay', 'workspace.row-toast')) as RowToastInjected
+  const items = [task('first', []), task('second', ['one'])]
+  b.setWorkspaces(workspaceState(items))
+  const request = await confirmDay(b.ctx, browser)
+  b.accessSource.mockImplementation((_kind, id, action) => createSnapshotStore(id !== 'second' || action !== 'workspace/archiveIdleSessions'))
+  await browser.archiveTaskDay(request)
+  expect(b.archiveIdleSessions).not.toHaveBeenCalled()
+  expect(toast.hooks.toast.getSnapshot()).toMatchObject({ kind: 'taskDayArchiveFailed', workspaces: 2, reason: 'denied' })
+  b.accessSource.mockReturnValue(ALLOWED)
+  b.archiveIdleSessions.mockRejectedValueOnce(new Error('connection lost'))
+  const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  onTestFinished(() => { warning.mockRestore() })
+  await browser.archiveTaskDay(await confirmDay(b.ctx, browser))
+  expect(toast.hooks.toast.getSnapshot()).toMatchObject({ kind: 'taskDayArchiveFailed', workspaces: 2, reason: 'failed' })
+})
+
+it.each([
+  [new RemoteError('remote-access/denied', 'denied', { action: 'workspace/archiveIdleSessions', reason: 'denied' }), 'denied'],
+  [new RemoteError('workspace/archive-check-failed', 'check', {}), 'checkFailed'],
+  [new RemoteError('workspace/archive-write-failed', 'write', {}), 'writeFailed'],
+  [new RemoteError('gateway/internal', 'unknown', {}), 'failed'],
+] as const)('reports a task-day Host failure without hiding empty Workspaces: %s', async (failure, reason) => {
+  const b = await taskBench()
+  b.setWorkspaces(workspaceState([task('empty', [])]))
+  declare(b.slots, 'sidebar.workspaces', 'shell.overlay')
+  await b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ recentViewLimit: 10 })).await()
+  const browser = faceOf(b.slots.entries('sidebar.workspaces')[0]!) as WorkspaceBrowserInjected
+  const toast = faceOf(entry(b.slots, 'shell.overlay', 'workspace.row-toast')) as RowToastInjected
+  const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  onTestFinished(() => { warning.mockRestore() })
+  b.archiveIdleSessions.mockRejectedValueOnce(new WorkspaceArchiveError(failure))
+  await browser.archiveTaskDay(await confirmDay(b.ctx, browser))
+  expect(toast.hooks.toast.getSnapshot()).toMatchObject({ kind: 'taskDayArchiveFailed', workspaces: 1, reason })
+  expect(viewInstance(b.slots).getSnapshot().archivedEmptyTasks ?? []).toEqual([])
+  expect(browser.hooks.taskDayRequest.getSnapshot()).toBeNull()
+})
+
+it('reports one task-day receipt and hides only confirmed empty Workspaces', async () => {
+  const b = await taskBench()
+  const items = [task('mixed', ['busy', 'idle']), task('done', ['other']), task('empty', []), task('moved', [])]
+  b.setWorkspaces(workspaceState(items))
+  declare(b.slots, 'sidebar.workspaces', 'shell.overlay')
+  await b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ recentViewLimit: 10 })).await()
+  const browser = faceOf(b.slots.entries('sidebar.workspaces')[0]!) as WorkspaceBrowserInjected
+  const toast = faceOf(entry(b.slots, 'shell.overlay', 'workspace.row-toast')) as RowToastInjected
+  b.archiveIdleSessions.mockResolvedValueOnce({
+    newlyArchivedSessionIds: [sid('idle'), sid('other')], activeSessionIds: [sid('busy')], changedWorkspaceIds: ['moved' as WorkspaceId],
+  })
+  await browser.archiveTaskDay(await confirmDay(b.ctx, browser))
+  expect(viewInstance(b.slots).getSnapshot().archivedEmptyTasks).toEqual(['empty'])
+  const targets = items.map(({ workspaceId, title, sessionIds }) => ({ workspaceId, title, sessionIds }))
+  expect(b.archiveIdleSessions).toHaveBeenCalledExactlyOnceWith(targets)
+  const notice = toast.hooks.toast.getSnapshot()
+  expect(notice).toMatchObject({ kind: 'taskDayArchived', workspaces: 2, sessions: 2, active: 1, changed: 1 })
+  if (notice?.kind !== 'taskDayArchived') throw new Error('Missing task archive receipt')
+  const display = faceOf(b.slots.entries('workspace.toast').find(row => row.options.key === notice.kind)!) as ToastDisplayInjected<'taskDayArchived'>
+  const t = b.locale.bind('workspace')
+  expect(display.display(notice, t, toast.dismissToast)).toMatchObject({
+    tone: 'warning', text: [t('archiveDay.success', { workspaces: 2, sessions: 2 }), t('archiveDay.active', { sessions: 1 }),
+      t('archiveDay.changed', { workspaces: 1 })].join(' '),
+  })
 })
 
 it('archives a Workspace\'s Sessions from its menu and reports the outcome', async () => {

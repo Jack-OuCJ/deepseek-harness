@@ -49,7 +49,7 @@ import type { EmptyWorkspaceOwnerProps } from '@deepseek-ai/dsh-client-ui-conver
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { SessionSearchResultItem } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { RemoteHostFacts } from '@deepseek-ai/dsh-api-remotes/client'
-import type { IWorkspaces, SessionActivity, WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
+import type { IWorkspaces, SessionActivity, WorkspaceArchiveTarget, WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
 import type { WorkspaceShortcutState } from '../shortcuts.ts'
@@ -60,9 +60,23 @@ import type { createWorkspaceViewStore } from '../stores.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-context-menu/client' {
   interface ContextMenuTargetMap {
+    /** Task date heading, including folded Workspaces and Sessions without summaries. */
+    taskDay: TaskDayTarget
     /** Registered Workspace header; path and title belong to the clicked row. */
     workspace: { readonly workspaceId: WorkspaceId; readonly path: string; readonly displayTitle: string }
   }
+}
+
+/** Calendar date or Earlier, resolved against the clock when the user selects the action. */
+export interface TaskDayTarget {
+  readonly key: string
+}
+
+/** Localized label and unarchived membership captured when opening confirmation. */
+export interface TaskDayRequest {
+  readonly pending: boolean
+  readonly day: string
+  readonly workspaces: readonly WorkspaceArchiveTarget[]
 }
 
 /** One request for the existing Workspace rename or delete dialog. */
@@ -310,6 +324,7 @@ export type WorkspaceBrowserInjected = {
   settleWorkspaceAction: () => void
   hooks: DirectoryPickingInjected['hooks'] & {
     workspaceActionRequest: HostObservable<WorkspaceActionRequest | null>
+    taskDayRequest: HostObservable<TaskDayRequest | null>
     /** Instance id of the element that opened the shared context menu. */
     contextMenuOpener: HostObservable<string | null>
     /**
@@ -358,6 +373,10 @@ export type WorkspaceBrowserInjected = {
   notifyArchivedNotOpenable: () => void
   /** Rename a Host Workspace (rejects on name conflict; resolves on durability). */
   renameWorkspace: (workspaceId: WorkspaceId, title: string) => Promise<void>
+  /** Cancel an unsubmitted task day confirmation. */
+  settleTaskDay: () => void
+  /** Submit only the current confirmation once; ignore late replies after plugin unload. */
+  archiveTaskDay: (request: TaskDayRequest) => Promise<void>
   /** Delete only a Host Workspace registration; directory and Session logs remain. */
   deleteWorkspace: (workspaceId: WorkspaceId) => Promise<void>
   /**
@@ -396,6 +415,8 @@ export type RowToast =
   | { kind: 'workspaceSessionsActive'; count: number }
   /** Archiving a Workspace's Sessions failed for any other reason. */
   | { kind: 'workspaceSessionsArchiveFailed' }
+  | { kind: 'taskDayArchived'; workspaces: number; sessions: number; active: number; changed: number }
+  | { kind: 'taskDayArchiveFailed'; workspaces: number; reason: 'denied' | 'failed' | 'checkFailed' | 'writeFailed' }
   | { kind: 'readingFailed' }
   | { kind: 'sessionIdCopied' }
   | { kind: 'sessionIdCopyFailed' }

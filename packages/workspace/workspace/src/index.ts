@@ -14,6 +14,7 @@ import pLimit, { type LimitFunction } from 'p-limit'
 import type { SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import type { DomainGlobal, KvTable } from '@deepseek-ai/dsh-storage-domain'
+import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { WorkspaceEntity } from './entity.ts'
 import type { WorkspaceEntityHost } from './entity.ts'
 
@@ -21,10 +22,13 @@ export { WorkspaceMoveInvalidError } from './entity.ts'
 import { defaultWorkspaceTitle, fullyQualifiedWorkspacePath, realpathNormalize } from './paths.ts'
 import { workspaceDomainSpec } from './spec.ts'
 import type { WorkspaceDomainState, WorkspaceRecord } from './spec.ts'
-import type { SessionActivity, Workspace, WorkspaceId as WorkspaceIdBrand } from './types.ts'
+import type {
+  SessionActivity, Workspace, WorkspaceArchiveIdleSessionsResult, WorkspaceArchiveTarget, WorkspaceId as WorkspaceIdBrand,
+} from './types.ts'
 
 export type {
   SessionActivity, SessionActivityItem, SessionActivityKind, SessionActivityKindMap, Workspace,
+  WorkspaceArchiveIdleSessionsResult, WorkspaceArchiveTarget,
 } from './types.ts'
 export { workspaceDomainState, workspaceRecord, workspaceDomainSpec } from './spec.ts'
 export type { WorkspaceDomainState, WorkspaceRecord } from './spec.ts'
@@ -155,7 +159,8 @@ declare module '@deepseek-ai/cordis' {
      * archived. A listener prepends its own {@link SessionActivity} entries to
      * the result of `next()`; the registry's innermost callback returns an
      * empty list, so a composition without providers archives freely. Any
-     * non-empty result refuses the archive without a write.
+     * non-empty result excludes this Session from a batch or refuses the
+     * entire single-Session or single-Workspace archive.
      * @param request - the session about to be archived.
      * @param next - delegate to the remaining providers.
      * @mode waterfall
@@ -164,6 +169,18 @@ declare module '@deepseek-ai/cordis' {
       request: SessionActivityRequest,
       next: () => Promise<readonly SessionActivity[]>,
     ): Promise<readonly SessionActivity[]>
+    /**
+     * Hold waking input across a batch archive write. Reserve before calling
+     * `next()` and release after it settles, without waiting for a turn.
+     * @param reservation - Check a Session and its subagent ancestors; exclude any that cannot be held.
+     * @param next - Delegate to the remaining providers and the archive write.
+     * @returns the batch outcome after releasing reservations.
+     * @mode waterfall
+     */
+    'workspace/reserve-idle-sessions'(
+      reservation: { includes(header: SessionHeader): boolean; exclude(header: SessionHeader): void },
+      next: () => Promise<WorkspaceArchiveIdleSessionsResult>,
+    ): Promise<WorkspaceArchiveIdleSessionsResult>
     /**
      * Stop a session's running work because the caller archived it with
      * `stopActivity`; the archive set is durable when this dispatches. Each
@@ -314,23 +331,27 @@ export class WorkspaceRegistry extends Service {
   registerSessionGuard(guard: (sessionId: SessionId) => boolean): () => void {
     return this.ctx.on('workspace/session-guard', (header) => {
       try {
-        if (guard(header.id)) return true
-        const seen = new Set<SessionId>()
-        while (header.origin === 'subagent' && header.parentSession !== undefined) {
-          const parent = header.parentSession
-          if (seen.has(parent)) break
-          if (guard(parent)) return true
-          seen.add(parent)
-          const ancestor = this.ctx.get('sessions')?.get(parent)?.header ?? this.headers.get(parent)
-          if (ancestor === undefined) break
-          header = ancestor
-        }
-        return undefined
+        return this.matchesSession(header, guard) || undefined
       } catch (error) {
         this.ctx.logger.warn(`Session guard failed; blocking work for '${header.id}': ${String(error)}`)
         return true
       }
     }, { global: true })
+  }
+
+  private matchesSession(header: SessionHeader, matches: (id: SessionId) => boolean): boolean {
+    if (matches(header.id)) return true
+    const seen = new Set<SessionId>()
+    while (header.origin === 'subagent' && header.parentSession !== undefined) {
+      const parent = header.parentSession
+      if (seen.has(parent)) break
+      if (matches(parent)) return true
+      seen.add(parent)
+      const ancestor = this.ctx.get('sessions')?.get(parent)?.header ?? this.headers.get(parent)
+      if (ancestor === undefined) break
+      header = ancestor
+    }
+    return false
   }
 
   /** Open the domain, finish bootstrap when required, and rebuild the ordered cache. */
@@ -540,23 +561,112 @@ export class WorkspaceRegistry extends Service {
       const archived = new Set(this.requireState().archivedSessionIds)
       const candidates = entity.sessionIds.filter(id => !archived.has(id))
       if (candidates.length === 0) return []
-      const active: ActiveWorkspaceSession[] = []
-      for (const sessionId of candidates) {
-        const activity = await this.ctx.waterfall(
-          'workspace/session-activity', { sessionId }, () => Promise.resolve([]),
-        )
-        if (activity.length > 0) active.push({ sessionId, activity })
-      }
+      const active = await this.activeSessions(candidates)
       if (active.length > 0) throw new WorkspaceActiveSessionsError(workspaceId, active)
-      const state = this.requireState()
-      const added = new Set(candidates)
-      await this.setState({
-        ...state,
-        archivedSessionIds: [...state.archivedSessionIds, ...candidates],
-        pinnedSessionIds: state.pinnedSessionIds.filter(id => !added.has(id)),
-      })
+      await this.writeArchive(new Set(candidates))
       await Promise.all(candidates.map(sessionId => this.admitArchiveFollowUp(sessionId)))
       return candidates
+    })
+  }
+
+  /**
+   * Archive idle members in one write without stopping work or admitting archive cleanup.
+   * @param workspaces - confirmed Workspace titles and unarchived member sets.
+   * @returns the newly archived members, active members and skipped Workspaces.
+   * @throws `workspace/archive-check-failed` before writing if a provider fails, or
+   *   `workspace/archive-write-failed` if the archive and pin write fails. Neither commits the batch.
+   */
+  archiveIdleSessions(workspaces: readonly WorkspaceArchiveTarget[]): Promise<WorkspaceArchiveIdleSessionsResult> {
+    return this.enqueueOperation(async () => {
+      const archived = new Set(this.archivedSessionIds)
+      const selected = new Map<WorkspaceId, WorkspaceArchiveTarget>()
+      const changed = new Set<WorkspaceId>()
+      for (const target of workspaces) {
+        if (selected.has(target.workspaceId)) changed.add(target.workspaceId)
+        selected.set(target.workspaceId, target)
+      }
+      // Entity edits run on the domain write chain independently of this registry queue.
+      const confirmedMembers = (): SessionId[] => {
+        const members: SessionId[] = []
+        for (const [id, target] of selected) {
+          if (changed.has(id)) continue
+          const entity = this.entities.get(id)
+          if (entity === undefined || entity.hasPendingWrites || entity.title !== target.title) {
+            changed.add(id)
+            continue
+          }
+          const current = entity.sessionIds.filter(member => !archived.has(member))
+          const expected = new Set(target.sessionIds)
+          if (current.length !== target.sessionIds.length || !current.every(member => expected.has(member))) {
+            changed.add(id)
+            continue
+          }
+          for (const member of current) members.push(member)
+        }
+        return members
+      }
+      // A turn or owned job (including a descendant's) can start after its provider
+      // answered. Let it win until admission, then reserve only the committing ids.
+      const candidates = new Set(confirmedMembers())
+      let committing: ReadonlySet<SessionId> | undefined
+      const markActive = (id: SessionId): false => {
+        candidates.delete(id)
+        return false
+      }
+      const release = this.registerSessionGuard(id => committing?.has(id) ?? markActive(id))
+      let committed: WorkspaceArchiveIdleSessionsResult | undefined
+      let writeFailure: RemoteError | undefined
+      try {
+        for (const { sessionId } of await this.activeSessions([...candidates])) candidates.delete(sessionId)
+        return await this.ctx.waterfall('workspace/reserve-idle-sessions', {
+          includes: header => this.matchesSession(header, id => candidates.has(id)),
+          exclude: (header) => { this.matchesSession(header, markActive) },
+        }, async () => {
+          const confirmed = confirmedMembers()
+          const newlyArchivedSessionIds = confirmed.filter(id => candidates.has(id))
+          const activeSessionIds = confirmed.filter(id => !candidates.has(id))
+          committing = new Set(newlyArchivedSessionIds)
+          try {
+            if (committing.size > 0) await this.writeArchive(committing)
+          } catch (cause) {
+            // Maintenance replays pending wakes as soon as the reservation unwinds.
+            committing = undefined
+            writeFailure = new RemoteError('workspace/archive-write-failed', 'Could not save the archive and pin changes.', {}, { cause })
+            throw writeFailure
+          }
+          committed = { newlyArchivedSessionIds, activeSessionIds, changedWorkspaceIds: [...changed] }
+          return committed
+        })
+      } catch (cause) {
+        if (committed) {
+          this.ctx.logger.warn(`Failed to release idle Session reservations after archiving: ${String(cause)}`)
+          return committed
+        }
+        if (writeFailure) throw writeFailure
+        throw new RemoteError('workspace/archive-check-failed', 'Could not check Session activity. No Sessions were archived.', {}, { cause })
+      } finally {
+        release()
+      }
+    })
+  }
+
+  private async activeSessions(candidates: readonly SessionId[]): Promise<ActiveWorkspaceSession[]> {
+    const active: ActiveWorkspaceSession[] = []
+    for (const sessionId of candidates) {
+      const activity = await this.ctx.waterfall(
+        'workspace/session-activity', { sessionId }, () => Promise.resolve([]),
+      )
+      if (activity.length > 0) active.push({ sessionId, activity })
+    }
+    return active
+  }
+
+  private writeArchive(added: ReadonlySet<SessionId>): Promise<void> {
+    const state = this.requireState()
+    return this.setState({
+      ...state,
+      archivedSessionIds: [...state.archivedSessionIds, ...added],
+      pinnedSessionIds: state.pinnedSessionIds.filter(id => !added.has(id)),
     })
   }
 

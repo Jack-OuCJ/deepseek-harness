@@ -2,7 +2,7 @@
 
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+import { principalOf, Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-api-remote-access'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { WorkspaceCommands } from './commands.ts'
@@ -14,6 +14,8 @@ import type {
   WorkspaceArchiveValue,
   WorkspaceArchiveAllSessionsRequest,
   WorkspaceArchiveAllSessionsValue,
+  WorkspaceArchiveIdleSessionsRequest,
+  WorkspaceArchiveIdleSessionsValue,
   WorkspaceBaseline,
   WorkspaceCreateRequest,
   WorkspaceCreateValue,
@@ -185,6 +187,29 @@ export class WorkspaceController extends TypertRemoteService {
     request: WorkspaceArchiveAllSessionsRequest,
   ): Promise<WorkspaceArchiveAllSessionsValue> {
     return this.commands.archiveAllSessions(request)
+  }
+
+  /**
+   * Archive confirmed idle Sessions without stopping work or scheduling cleanup. Owner only.
+   * @param request - Workspace titles and unarchived members at confirmation.
+   * @returns the batch outcome and the owner's complete archive and pin sets.
+   * @throws `workspace/archive-check-failed` if activity checks fail or `workspace/archive-write-failed` if storage rejects the batch.
+   */
+  @Remote({
+    resources: {
+      workspace: request => request.workspaces.map(target => target.workspaceId),
+      session: request => request.workspaces.flatMap(target => target.sessionIds),
+    },
+  })
+  async archiveIdleSessions(request: WorkspaceArchiveIdleSessionsRequest): Promise<WorkspaceArchiveIdleSessionsValue> {
+    if (principalOf(this.ctx.invocation) !== undefined) {
+      throw new RemoteError('remote-access/denied', 'Only the owner can archive a batch of Sessions.', {
+        action: 'workspace/archiveIdleSessions', reason: 'no-allow',
+      })
+    }
+    const registry = this.ctx.workspaceRegistry
+    const result = await registry.archiveIdleSessions(request.workspaces)
+    return { result, archivedSessionIds: registry.archivedSessionIds, pinnedSessionIds: registry.pinnedSessionIds }
   }
 
   /**

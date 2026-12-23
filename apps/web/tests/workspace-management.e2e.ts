@@ -1051,9 +1051,53 @@ describe('web e2e: workspace management (create / rename / grouping / hover affo
   it.skipIf(MODE === 'record')('issued zero model calls and stayed clean', async () => {
     expect(tripwire.warnings).toEqual([])
     await assertFixtureInventory(SNAPSHOT_DIR, [
-      '.gitkeep', 'directory-browser.expected.md', 'new-session.expected.md',
+      '.gitkeep', 'archive-day.expected.md', 'directory-browser.expected.md', 'new-session.expected.md',
     ])
   })
+})
+
+it('web e2e: archives a collapsed Earlier group without opening its recorded Sessions', async () => {
+  const scaffold = await launchWebScaffold({ firstUse: true })
+  onTestFinished(() => scaffold.close())
+  const browser = await chromium.launch()
+  onTestFinished(() => browser.close())
+  const page = await newEnglishPage(browser)
+  const tripwire = watchConsole(page)
+  onTestFailed(() => saveFailureShot(page, 'web-e2e-task-day-archive'))
+  await page.clock.setFixedTime(Date.UTC(2026, 8, 16))
+  await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
+  const project = page.getByRole('button', { name: 'Choose workspace', exact: true })
+  await project.getByText('Default workspace', { exact: true }).waitFor()
+
+  const seed = await readFile(SEED, 'utf8')
+  const ids: SessionId[] = []
+  const registry = scaffold.ctx.workspaceRegistry
+  for (const day of ['20260710', '20260811']) {
+    const workspaceCwd = join(scaffold.workspaceCwd, day, 'task')
+    await mkdir(workspaceCwd, { recursive: true })
+    const id = await seedSession({ ...scaffold, workspaceCwd }, seed, `archive-${day}`)
+    const workspace = await registry.create(workspaceCwd, `[Agent] ${day}`)
+    await workspace.attachSession(id)
+    ids.push(id)
+  }
+  const earlier = page.getByRole('button', { name: 'Earlier', exact: true })
+  await page.getByText('[Agent] 20260811', { exact: true }).waitFor({ state: 'attached' })
+  expect(await earlier.getAttribute('aria-expanded')).toBe('false')
+  await earlier.click({ button: 'right' })
+  const action = page.getByRole('menuitem', { name: 'Archive all workspaces and sessions', exact: true })
+  await action.waitFor({ timeout: 5000 })
+  expect(await earlier.getAttribute('aria-expanded')).toBe('false')
+  await action.click()
+  await page.getByText('Earlier · Workspaces: 2 · Sessions: 2', { exact: true }).waitFor()
+  const dialog = await captureStableAria(page, '[role="dialog"]', scaffold.workspaceCwd)
+  await compareOrRefreshGolden(join(SNAPSHOT_DIR, 'archive-day.expected.md'), dialog, MODE)
+  await page.getByRole('button', { name: 'Confirm archive', exact: true }).click()
+  await earlier.waitFor({ state: 'detached' })
+  expect(new Set(registry.archivedSessionIds)).toEqual(new Set(ids))
+  for (const id of ids) expect((await readPersistedEvents(scaffold, id)).length).toBeGreaterThan(0)
+  expect(await project.innerText()).toContain('Default workspace')
+  expect(tripwire.pageErrors).toEqual([])
+  expect(tripwire.warnings).toEqual([])
 })
 
 describe('web e2e: New Session after an outdated blank cache', () => {

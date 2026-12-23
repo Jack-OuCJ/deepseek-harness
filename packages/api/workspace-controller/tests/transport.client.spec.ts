@@ -474,6 +474,28 @@ describe('WorkspaceController', () => {
     expect(mock.log.requests('workspace/delete')).toEqual([{ workspaceId: 'one' }])
   })
 
+  it('sends one confirmed batch and exposes only the receipt after updating the list', async ({ mock, start }) => {
+    const { remote, client } = await gatewayClient(mock, start)
+    const model = new ClientWorkspaceModel(remote.workspace)
+    const controller = new WorkspaceController(client.ctx, model)
+    const workspaces = [
+      { workspaceId: wid('one'), title: 'one', sessionIds: [sid('idle'), sid('busy')] },
+      { workspaceId: wid('two'), title: 'two', sessionIds: [] },
+    ]
+    model.replaceBaseline({ items: [], archivedSessionIds: [], pinnedSessionIds: [sid('idle'), sid('busy')] })
+    const result = { newlyArchivedSessionIds: [sid('idle')], activeSessionIds: [sid('busy')], changedWorkspaceIds: [wid('two')] }
+    mock.remote.workspace.archiveIdleSessions.mockResolvedValueOnce({
+      ok: true, value: { result, archivedSessionIds: [sid('idle')], pinnedSessionIds: [sid('busy')] },
+    })
+    await expect(controller.archiveIdleSessions(workspaces)).resolves.toEqual(result)
+    expect(mock.log.requests('workspace/archiveIdleSessions')).toEqual([{ workspaces }])
+    const snapshot = controller.list.getSnapshot()
+    expect(snapshot).toMatchObject({ archivedSessionIds: ['idle'], pinnedSessionIds: ['busy'] })
+    mock.remote.workspace.archiveIdleSessions.mockResolvedValueOnce(err(new RemoteError('gateway/internal', 'failed', {})))
+    await expect(controller.archiveIdleSessions(workspaces)).rejects.toBeInstanceOf(WorkspaceArchiveError)
+    expect(controller.list.getSnapshot()).toBe(snapshot)
+  })
+
   it('maps generated business failures to the command facade errors', async ({ mock, start }) => {
     const { remote, client } = await gatewayClient(mock, start)
     const controller = new WorkspaceController(client.ctx, new ClientWorkspaceModel(remote.workspace))

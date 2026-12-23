@@ -53,6 +53,7 @@ import {
 import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from './shortcuts.ts'
 import { sectionForWorkspace, type WorkspaceSection } from './task-days.ts'
 import { UiWorkspaceService } from './navigation.ts'
+import { registerTaskDayMenu } from './task-day-menu.ts'
 import { createViewOrderSync } from './pin-order.ts'
 import { createWorkspaceViewStore } from './stores.ts'
 import { WorkspaceBrowser } from './rows/WorkspaceBrowser.tsx'
@@ -397,7 +398,9 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
         run: () => { archiveAllSessions(workspaceId) } }]
     },
   }), 'workspace: archive sessions menu action')
+  const { taskDayRequest, settleTaskDay, archiveTaskDay } = registerTaskDayMenu(ctx, workspaces, viewInstance, notify)
   const browserInjected = (): WorkspaceBrowserInjected => ({
+    archiveTaskDay, settleTaskDay,
     settleWorkspaceAction: () => { workspaceActionRequest.set(null) },
     // Explicit group actions keep their target; unscoped New Session inherits
     // the current Session Workspace before the recent-Workspace fallback.
@@ -424,7 +427,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     requestAddWorkspace: shortcutControls.add,
     closeAddWorkspace: shortcutControls.closeAdd,
     setDirectoryBusy: shortcutControls.directoryBusy,
-    hooks: { workspaceActionRequest, contextMenuOpener: ctx.contextMenus.opener, directoryFlow: browserFlowSource, hostInfo,
+    hooks: { taskDayRequest, workspaceActionRequest, contextMenuOpener: ctx.contextMenus.opener, directoryFlow: browserFlowSource, hostInfo,
       workspaceShortcuts: shortcutControls.state, shortcuts: ctx.shortcuts.catalog },
   })
   const pickerInjected = (directoryFlow: HostObservable<boolean>) => (): WorkspacePickerInjected => ({

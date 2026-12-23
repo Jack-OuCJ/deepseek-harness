@@ -77,6 +77,12 @@ const unchangedSentinel = new Error('workspace record unchanged (internal sentin
 /** The single {@link Workspace} implementation; constructed only by the registry. */
 export class WorkspaceEntity implements Workspace {
   private record: WorkspaceRecord
+  private pendingWrites = 0
+
+  /** Whether a queued edit could invalidate the published title or members before an archive write. */
+  get hasPendingWrites(): boolean {
+    return this.pendingWrites > 0
+  }
 
   /**
    * @param host - Registry-owned table, session-path index, and header reads.
@@ -214,9 +220,9 @@ export class WorkspaceEntity implements Workspace {
    * rewrites the medium nor emits a change event.
    */
   private async mutate(fn: (record: WorkspaceRecord) => WorkspaceRecord): Promise<void> {
-    let next: WorkspaceRecord
+    this.pendingWrites++
     try {
-      next = await this.host.table().update(this.id, (current) => {
+      this.record = await this.host.table().update(this.id, (current) => {
         const changed = fn(current)
         const sessionIds = changed.sessionIds.filter(
           id => this.host.candidateMatches(id, changed.path),
@@ -229,7 +235,8 @@ export class WorkspaceEntity implements Workspace {
     } catch (error) {
       if (error === unchangedSentinel) return
       throw error
+    } finally {
+      this.pendingWrites--
     }
-    this.record = next
   }
 }

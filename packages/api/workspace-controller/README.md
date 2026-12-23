@@ -30,6 +30,8 @@ The Client entry provides `ClientWorkspaceModel` and `createWorkspaceStateStream
 
 The Client uses [Gateway opening retries](../gateway/README.md#client-service-clientremote-ctx-key-remote) for `workspace/follow`. If a baseline stalls, the model keeps any existing rows until a replacement baseline arrives. Waiting for later increments has no deadline. On `connection/resume` for the current connection, the Client renews an established subscription to recover missed Workspace membership, pin and archive changes. If a subscription is still opening, the Client lets its first snapshot arrive and then performs one refresh for all pending resume notifications.
 
+The owner can call `workspaces.archiveIdleSessions(workspaces)` with each confirmed Workspace id, stored title and complete unarchived Session list, including pins. One `workspace/archiveIdleSessions` request updates the Client archive and pin sets and reports newly archived Sessions, active Sessions and skipped Workspaces separately. The [registry](../../workspace/workspace/README.md#api-behavior) never stops work or schedules cleanup for this batch. `WorkspaceArchiveError.rpcError.code` distinguishes a failed activity check (`workspace/archive-check-failed`) from a failed archive and pin write (`workspace/archive-write-failed`). Neither commits the batch. If the reply is lost, check the refreshed list before retrying.
+
 `workspaces.create({ path, title })` uses the optional title only for a new registration. The Host trims it and rejects blank titles. Without a title, the registry uses the directory name. Registering an existing canonical path returns its Workspace without renaming it.
 
 <a id="first-use-workspace"></a>

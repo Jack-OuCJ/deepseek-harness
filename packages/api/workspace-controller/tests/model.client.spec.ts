@@ -7,6 +7,7 @@ import type {
   WorkspaceArchiveValue,
   WorkspaceArchiveAllSessionsRequest,
   WorkspaceArchiveAllSessionsValue,
+  WorkspaceArchiveIdleSessionsValue,
   WorkspaceCreateRequest,
   WorkspaceCreateValue,
   WorkspaceDeleteRequest,
@@ -71,6 +72,7 @@ function deferred<T>(): Deferred<T> {
 }
 
 class FakeWorkspaceRemote implements WorkspaceRemote {
+  readonly archiveIdleSessions = vi.fn<WorkspaceRemote['archiveIdleSessions']>()
   readonly initializeDefault = vi.fn<WorkspaceRemote['initializeDefault']>(async () => remoteOk({ workspace: workspace('default') }))
   readonly calls: Array<{ readonly method: string; readonly request: unknown }> = []
   onCreate: (request: WorkspaceCreateRequest) => Promise<RemoteResult<WorkspaceCreateValue>> = request =>
@@ -550,6 +552,49 @@ describe('ClientWorkspaceModel', () => {
     await pending
     expect(model.getSnapshot().archivedSessionIds).toEqual(['c'])
     expect(model.getSnapshot().pinnedSessionIds).toEqual(['kept'])
+  })
+
+  it('installs a batch receipt without overwriting newer archive or pin frames', async () => {
+    const remote = new FakeWorkspaceRemote()
+    const model = modelFor(remote)
+    const workspaces = [{ workspaceId: wid('one'), title: 'one', sessionIds: [sid('a'), sid('busy')] }]
+    baseline(model, [], [sid('done')], [sid('a'), sid('busy')])
+    const receipt = remoteOk({
+      result: { newlyArchivedSessionIds: [sid('a')], activeSessionIds: [sid('busy')], changedWorkspaceIds: [] },
+      archivedSessionIds: [sid('done'), sid('a')], pinnedSessionIds: [sid('busy')],
+    })
+    remote.archiveIdleSessions.mockResolvedValueOnce(receipt)
+    await expect(model.archiveIdleSessions(workspaces)).resolves.toEqual(receipt)
+    expect(model.getSnapshot()).toMatchObject({ archivedSessionIds: ['done', 'a'], pinnedSessionIds: ['busy'] })
+
+    const gate = deferred<RemoteResult<WorkspaceArchiveIdleSessionsValue>>()
+    remote.archiveIdleSessions.mockReturnValueOnce(gate.promise)
+    const pending = model.archiveIdleSessions(workspaces)
+    model.replaceArchived([sid('done')])
+    model.replacePinned([sid('other')])
+    gate.resolve(receipt)
+    await expect(pending).resolves.toEqual(receipt)
+    expect(model.getSnapshot()).toMatchObject({ archivedSessionIds: ['done'], pinnedSessionIds: ['other'] })
+  })
+
+  it.each([
+    { frame: 'archived', expectedPins: [] },
+    { frame: 'pinned', expectedPins: ['other'] },
+  ])('drops an archived pin when a $frame frame precedes the batch receipt', async ({ frame, expectedPins }) => {
+    const remote = new FakeWorkspaceRemote()
+    const model = modelFor(remote)
+    baseline(model, [], [], [sid('a')])
+    const gate = deferred<RemoteResult<WorkspaceArchiveIdleSessionsValue>>()
+    remote.archiveIdleSessions.mockReturnValueOnce(gate.promise)
+    const pending = model.archiveIdleSessions([{ workspaceId: wid('one'), title: 'one', sessionIds: [sid('a')] }])
+    if (frame === 'archived') model.replaceArchived([sid('a')])
+    else model.replacePinned([sid('other'), sid('a')])
+    gate.resolve(remoteOk({
+      result: { newlyArchivedSessionIds: [sid('a')], activeSessionIds: [], changedWorkspaceIds: [] },
+      archivedSessionIds: [sid('a')], pinnedSessionIds: [],
+    }))
+    await pending
+    expect(model.getSnapshot()).toMatchObject({ archivedSessionIds: ['a'], pinnedSessionIds: expectedPins })
   })
 
   it('keeps the newest row and places Workspaces missing from partial orders last', async () => {

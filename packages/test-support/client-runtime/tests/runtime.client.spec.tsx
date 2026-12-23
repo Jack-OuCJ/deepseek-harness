@@ -917,6 +917,28 @@ describe('workspaces action face', () => {
     await runtime.dispose()
   })
 
+  it('records confirmed batches, drops archived pins and supports active Session stubs', async () => {
+    const runtime = await SlotTestRuntime.create()
+    try {
+      const ws = runtime.workspaces
+      const idle = 'idle' as SessionId
+      const busy = 'busy' as SessionId
+      const target = { workspaceId: 'one' as WorkspaceId, title: 'one', sessionIds: [idle] }
+      await ws.pinSession(idle)
+      await ws.pinSession(busy)
+      await expect(ws.archiveIdleSessions([target])).resolves.toEqual({
+        newlyArchivedSessionIds: [idle], activeSessionIds: [], changedWorkspaceIds: [],
+      })
+      expect(ws.calls.at(-1)).toEqual({ method: 'archiveIdleSessions', args: [[target]] })
+      const refusal = { newlyArchivedSessionIds: [], activeSessionIds: [busy], changedWorkspaceIds: [] }
+      ws.stub('archiveIdleSessions', async () => refusal)
+      await expect(ws.archiveIdleSessions([{ ...target, sessionIds: [busy] }])).resolves.toEqual(refusal)
+      expect(ws.list.getSnapshot()).toMatchObject({ archivedSessionIds: [idle], pinnedSessionIds: [busy] })
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
   it('archives a Workspace\'s unarchived Sessions by default and honors a stub', async () => {
     const runtime = await SlotTestRuntime.create()
     const ws = runtime.workspaces

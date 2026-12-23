@@ -9,6 +9,8 @@ import type {
   WorkspaceArchiveValue,
   WorkspaceArchiveAllSessionsRequest,
   WorkspaceArchiveAllSessionsValue,
+  WorkspaceArchiveIdleSessionsValue,
+  WorkspaceArchiveTarget,
   WorkspaceBaseline,
   WorkspaceCreateRequest,
   WorkspaceCreateValue,
@@ -241,6 +243,29 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
       this.installArchived(result.value.archivedSessionIds)
       // The Host drops the archived Sessions' pins in the same durable write.
       const archived = new Set(result.value.newlyArchivedSessionIds)
+      this.installPinned(this.pinnedSessionIds.filter(id => !archived.has(id)))
+    }
+    return result
+  }
+
+  /**
+   * Apply a batch receipt unless a newer request or stream frame supersedes it.
+   * @param workspaces - confirmed Workspace titles and unarchived members.
+   * @returns generated Remote result.
+   */
+  async archiveIdleSessions(
+    workspaces: readonly WorkspaceArchiveTarget[],
+  ): Promise<RemoteResult<WorkspaceArchiveIdleSessionsValue>> {
+    const archiveSeq = ++this.archiveRequestSeq
+    const pinSeq = ++this.pinRequestSeq
+    const result = await this.remote.archiveIdleSessions({ workspaces })
+    if (!result.ok) return result
+    if (archiveSeq === this.archiveRequestSeq) this.installArchived(result.value.archivedSessionIds)
+    if (archiveSeq === this.archiveRequestSeq && pinSeq === this.pinRequestSeq) {
+      this.installPinned(result.value.pinnedSessionIds)
+    } else {
+      // The archive frame may precede the pin frame; preserve newer state but never show both flags.
+      const archived = new Set(this.archivedSessionIds)
       this.installPinned(this.pinnedSessionIds.filter(id => !archived.has(id)))
     }
     return result

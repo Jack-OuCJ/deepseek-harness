@@ -24,6 +24,10 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {
     /** No registration carries that Workspace identity. */
     'workspace/not-found': { readonly workspaceId: WorkspaceId }
+    /** Activity could not be verified. The batch made no archive write. */
+    'workspace/archive-check-failed': {}
+    /** The batch could not save its archive and pin changes. */
+    'workspace/archive-write-failed': {}
   }
 }
 
@@ -57,6 +61,22 @@ export interface SessionActivity {
   readonly kind: SessionActivityKind
   /** Active items of the family; absent for a family without per-item identity (`turn`). */
   readonly items?: readonly SessionActivityItem[]
+}
+
+/** Confirmed Workspace title and complete set of unarchived members, including pins, in any order. */
+export interface WorkspaceArchiveTarget {
+  readonly workspaceId: WorkspaceId
+  readonly title: string
+  readonly sessionIds: readonly SessionId[]
+}
+
+/** Neither Session list includes members of a Workspace skipped as a whole. */
+export interface WorkspaceArchiveIdleSessionsResult {
+  readonly newlyArchivedSessionIds: readonly SessionId[]
+  /** Reported activity (including active reminders), concurrent starts or Agents busy with maintenance. */
+  readonly activeSessionIds: readonly SessionId[]
+  /** Missing or repeated Workspaces, pending edits, or a mismatch in title or unarchived member set. */
+  readonly changedWorkspaceIds: readonly WorkspaceId[]
 }
 
 /**

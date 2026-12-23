@@ -1,6 +1,6 @@
 import { createUnpublishedSession, MemorySessionDataService, unsupportedModel, registerTestAgent } from '@deepseek-ai/dsh-agent-loop-testkit'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { type SessionId } from '@deepseek-ai/dsh-session'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
@@ -78,6 +78,38 @@ describe('Turn archive admission', () => {
     await stop(ctx, brandString<SessionId>('nobody'))
     expect(running.cancels).toEqual([[{ kind: 'user' }, undefined]])
     expect(idle.cancels).toEqual([])
+  })
+
+  it('holds creation only for matching Agents until the archive write settles', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+    await liveAgent(ctx, 'unrelated', 'idle')
+    const matched = Promise.withResolvers<undefined>()
+    const created = vi.fn()
+    let incoming: Promise<LiveAgent> | undefined
+    const reservation = {
+      includes: vi.fn(({ id }: { id: SessionId }) => {
+        if (id !== 'incoming') return false
+        matched.resolve(undefined)
+        return true
+      }),
+      exclude: vi.fn(),
+    }
+    await ctx.waterfall('workspace/reserve-idle-sessions', reservation, async () => {
+      incoming = liveAgent(ctx, 'incoming', 'idle').then((agent) => { created(); return agent })
+      await matched.promise
+      await liveAgent(ctx, 'outside', 'idle')
+      expect(created).not.toHaveBeenCalled()
+      return { newlyArchivedSessionIds: [], activeSessionIds: [], changedWorkspaceIds: [] }
+    })
+    await incoming
+    expect(created).toHaveBeenCalledOnce()
+    await liveAgent(ctx, 'after-release', 'idle')
+    expect(reservation.includes).toHaveBeenCalledTimes(3)
+    expect(reservation.exclude).not.toHaveBeenCalled()
   })
 
   it('stops answering once the registry fiber is disposed', async () => {

@@ -1,6 +1,6 @@
 /** Calendar grouping and labels for task Workspaces in the sidebar. */
 
-import type { WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
+import type { WorkspaceArchiveTarget, WorkspaceId, WorkspaceSnapshot, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { WorkspaceBrowserProps } from './contract/slots.ts'
 
 /** Workspace sections remain stable across date groups and view options. */
@@ -72,6 +72,31 @@ export function taskDay(workspace: WorkspaceView, today: number): string | undef
   if (sectionForWorkspace(workspace) !== 'tasks') return undefined
   const day = parentDay(workspace.path) ?? localDayKey(Date.parse(workspace.createdAt), 0)
   return day < localDayKey(today, -6) ? 'earlier' : day
+}
+
+/**
+ * Capture unarchived members before applying any sidebar projection.
+ * @param key - Calendar group of the clicked heading.
+ * @param today - Current local calendar reference in milliseconds.
+ * @param snapshot - Latest Host inventory, including Sessions without loaded summaries.
+ * @param archivedEmptyTasks - Empty task Workspaces hidden by this browser.
+ * @returns The exact members for both the confirmation and the Host's membership check.
+ */
+export function taskDayTargets(
+  key: string, today: number, snapshot: WorkspaceSnapshot, archivedEmptyTasks: readonly WorkspaceId[] | undefined,
+): WorkspaceArchiveTarget[] {
+  if (snapshot.phase !== 'ready' || snapshot.state === 'loading') return []
+  const archivedEmptyIds = new Set(archivedEmptyTasks)
+  const archived = new Set(snapshot.archivedSessionIds)
+  const targets: WorkspaceArchiveTarget[] = []
+  for (const workspace of snapshot.items) {
+    if (taskDay(workspace, today) !== key) continue
+    const { workspaceId, title, sessionIds } = workspace
+    const ids = sessionIds.filter(id => !archived.has(id))
+    if (!ids.length && (sessionIds.length || archivedEmptyIds.has(workspaceId))) continue
+    targets.push({ workspaceId, title, sessionIds: ids })
+  }
+  return targets
 }
 
 /**
