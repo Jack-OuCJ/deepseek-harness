@@ -121,7 +121,7 @@ export const inject = [
 export function apply(ctx: Context): void {
   const remotes = ctx.remote as unknown as SessionRemotes
   const connection = ctx.get('connection') as ConnectionHandle
-  const sessions = new ClientSessions(ctx, remotes, connection.recovery)
+  const sessions = new ClientSessions(ctx, remotes)
   ctx.remote.$on('api-session/added', (summary) => { sessions.handleSessionAdded(summary) })
   ctx.remote.$on('api-session/removed', (sessionId) => { sessions.handleSessionRemoved(sessionId) })
   ctx.remote.$on('api-session/status', (sessionId, running) => {
@@ -139,20 +139,12 @@ export function apply(ctx: Context): void {
     failed: (error) => { console.error('[session-controller] control stream failed:', error) },
   })
   const connected = (): void => {
-    if (connection.generation.getSnapshot() === undefined) {
-      sessions.handleDisconnected()
-      return
-    }
+    if (connection.generation.getSnapshot() === undefined) return
     // A ready control baseline may arrive before Cordis delivers connection/reset.
     sessions.handleConnected()
     control.restart()
     control.start()
   }
-  ctx.on('connection/resume', (generation) => {
-    if (generation !== connection.generation.getSnapshot()) return
-    control.restart()
-    sessions.handleResume(connection.generation)
-  })
   ctx.effect(() => connection.generation.subscribe(connected), 'session-controller.client.generation')
   connected()
   ctx.typert.contexts.registerClient('agent', {

@@ -123,7 +123,6 @@ export function createSessionControlStream(
 ): SessionControlStream {
   const stream = remote.$stream<SessionControlFrame>({
     name: 'session control stream',
-    retryOpening: true,
     open: signal => remote.session.control(signal),
     ended: accepted => accepted
       ? new RemoteStreamCarrierError('session control stream ended without a terminal result')
@@ -171,7 +170,6 @@ export class SessionEventStream extends RemoteJournalStream<
     const buffered: BufferedRecords = { records: [], hostHasMore: false }
     super(remote, {
       name: 'session event stream',
-      retryOpening: true,
       emptyCursor: -1,
       entries: page => page.records,
       hasMore: page => page.hasMore,
@@ -194,15 +192,6 @@ export class SessionEventStream extends RemoteJournalStream<
 
   private readonly activation: SessionEventStreamOptions['activation']
   private readonly buffered: BufferedRecords
-  private openedFollow: AbortSignal | undefined
-
-  /**
-   * Lifetime of the follow stream that supplied the last snapshot.
-   * @returns undefined before opening, then the signal aborted when that stream closes or is replaced.
-   */
-  get followSignal(): AbortSignal | undefined {
-    return this.openedFollow
-  }
 
   /**
    * Release the start of the published window into memory; later pages before the window return it without a
@@ -241,7 +230,6 @@ export class SessionEventStream extends RemoteJournalStream<
           )
         }
         assistantRevision = frame.assistantStream.revision
-        this.openedFollow = signal
         yield {
           type: 'opened',
           cursor: frame.cursor,

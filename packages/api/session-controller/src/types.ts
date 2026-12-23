@@ -193,18 +193,9 @@ export interface SessionListRequest {
   readonly cursor?: string
 }
 
-/**
- * Random, non-secret identifier for one Session Controller instance's owner view.
- * Only matching, present scopes link a list response to a control baseline across
- * connections. A scope grants no access and says nothing about list freshness.
- */
-export type SessionListScope = Branded<'session-list-scope'>
-
 /** Session list response value. */
 export interface SessionListValue {
   readonly items: readonly SessionSummary[]
-  /** Owner only. An absent scope cannot match a control baseline. */
-  readonly listScope?: SessionListScope
 }
 
 /** Session search request. */
@@ -513,8 +504,6 @@ export type SessionFollowFrame =
 /** Complete live control baseline emitted once per control stream generation. */
 export interface SessionControlBaseline {
   readonly projections: Readonly<Record<SessionId, SessionProjectionBaseline>>
-  /** Owner only. An absent scope cannot match a list response. */
-  readonly listScope?: SessionListScope
 }
 
 /**

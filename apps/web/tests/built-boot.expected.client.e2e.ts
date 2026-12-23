@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-// @vitest-environment-options {"url":"https://remote.example/"}
 // The built-bundle boot smoke: the assembled-jsdom test that owns the boot
 // graph itself. Other files share the same scaffolding (assembled-boot.client.ts) to
 // reach a surface only the built bundles expose; this one asserts that the
@@ -13,10 +12,8 @@
 // Controller, UI adapter, and Workspace graph can prove that transport-to-row
 // path end to end.
 import { resolve } from 'node:path'
-import { RegistryService } from '@deepseek-ai/cordis'
-import type { TestClient } from '@deepseek-ai/dsh-client-test-runtime/src/assembly/index.ts'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { expect, it, vi } from 'vitest'
+import { expect, it } from 'vitest'
 import { installAssembledBootEnv, mountAssembledApp } from './assembled-boot.client.ts'
 
 installAssembledBootEnv()
@@ -175,74 +172,6 @@ it('boots the built plugin graph and renders a fixture session end to end', asyn
   for (const plugin of ['@deepseek-ai/dsh-client-ui-layout', '@deepseek-ai/dsh-client-ui-sidebar', '@deepseek-ai/dsh-client-ui-conversation', '@deepseek-ai/dsh-client-ui-tool']) {
     expect(styleOwners).toContain(plugin)
   }
-})
-
-it('recovers the sidebar and selected conversation on one visit despite missing first responses', async () => {
-  const stale = Promise.withResolvers<unknown>()
-  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }))
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-  const advance = async (ms: number) => {
-    await act(async () => { await vi.advanceTimersByTimeAsync(ms) })
-  }
-  try {
-    const { mock } = mountAssembledApp({ remote: { stalledFirstReads: stale.promise, welcomeAcknowledged: true } })
-    await advance(0)
-    screen.getByRole('status', { name: 'Loading…' })
-    expect(mock.log.calls('session/list')).toHaveLength(1)
-    expect(mock.log.streams('workspace/follow')).toHaveLength(1)
-    expect(screen.queryByText('No sessions yet')).toBeNull()
-
-    await advance(30_000)
-    expect(mock.log.calls('session/list')).toHaveLength(2)
-    expect(mock.log.streams('workspace/follow')).toHaveLength(2)
-    expect(screen.queryByRole('status', { name: 'Loading…' })).toBeNull()
-    const tree = screen.getByRole('tree', { name: 'Sessions' })
-    const title = within(tree).getByText('Fixture 历史会话')
-    const priorFollows = mock.log.streams('session/follow').length
-    fireEvent.click(title)
-    await advance(0)
-    screen.getByText('Loading history…')
-    stale.resolve({ ok: true, value: { items: [] } })
-    await advance(30_000)
-    expect(screen.queryByText('Loading history…')).toBeNull()
-    within(tree).getByText('Fixture 历史会话')
-    screen.getByText('问题 74：todo_write 样本。')
-    expect(mock.log.streams('session/follow')).toHaveLength(priorFollows + 2)
-    expect(mock.log.streams('$events')).toHaveLength(1)
-  } finally {
-    stale.resolve({ ok: true, value: { items: [] } })
-    vi.useRealTimers()
-  }
-})
-
-it('shows a missed turn on page restore without selecting the conversation again', async () => {
-  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }))
-  using registration = vi.spyOn(RegistryService.prototype, 'plugin')
-  const { mock } = mountAssembledApp({ remote: { missedLastTurn: true, welcomeAcknowledged: true } })
-  const tree = await screen.findByRole('tree', { name: 'Sessions' }, { timeout: 10_000 })
-  const registry = registration.mock.contexts[0]
-  registration.mockRestore()
-  if (!(registry instanceof RegistryService)) throw new Error('expected the application registry')
-  fireEvent.click(await within(tree).findByText('Fixture 历史会话'))
-  await waitFor(() => { expect(document.querySelector('[data-sample="bash"]')).not.toBeNull() })
-  const missed = '问题 74：todo_write 样本。'
-  expect(screen.queryByText(missed)).toBeNull()
-  within(tree).getByText('Before background')
-  expect(within(tree).queryByText('Added while hidden')).toBeNull()
-  const before = mock.log.streams('session/follow').length
-  // The injected RPC carrier has no browser network watcher. Deliver the same-generation notification directly.
-  const connection = registry.ctx.get('connection') as TestClient['connection']
-  const generation = connection.generation.getSnapshot()
-  if (generation === undefined) throw new Error('expected a ready connection')
-  await act(async () => { registry.ctx.emit('connection/resume', generation) })
-  await screen.findByText(missed)
-  await within(tree).findByText('Added while hidden')
-  expect(within(tree).queryByText('Before background')).toBeNull()
-  expect(mock.log.calls('session/list')).toHaveLength(2)
-  expect(mock.log.streams('workspace/follow')).toHaveLength(2)
-  expect(mock.log.requests('session/observeState')).toEqual([{ request: { sessionId: 'fx-alpha' } }])
-  expect(mock.log.streams('session/follow')).toHaveLength(before + 1)
-  expect(mock.log.streams('$events')).toHaveLength(1)
 })
 
 it('boots without ui-chat and does not select another conversation view implicitly', async () => {

@@ -28,14 +28,6 @@ declare module '@deepseek-ai/cordis' {
      * @mode emit
      */
     'connection/reset'(): void
-    /**
-     * Emitted once when a hidden remote Web page returns to the foreground
-     * online with a ready connection, even if it was established while hidden.
-     * Consumers can refresh a baseline without replacing the physical carrier.
-     * @mode emit
-     * @param generation - current generation when the page resumed.
-     */
-    'connection/resume'(generation: ConnectionGeneration): void
   }
 }
 
@@ -168,8 +160,6 @@ export interface ConnectionHandle {
   readonly generation: ConnectionGenerationState
   /** Current recovery lifecycle for connection-specific consumers. */
   readonly state: ConnectionStateSource
-  /** Installation timing for remote baseline reads. Absent on local Hosts and Worker streams. */
-  readonly recovery?: Readonly<Required<ConnectionRecoveryConfig>>
   /** Generic logical RPC channels over the same Connection transport. */
   readonly rpc: ClientConnectionRpc
   /**
@@ -210,75 +200,24 @@ interface ConnectionOwner {
   readonly stopNetworkWatch: () => void
 }
 
-interface BrowserNetworkTarget extends EventTarget {
+interface BrowserNetworkTarget {
   readonly navigator?: { readonly onLine?: boolean }
-  readonly document?: EventTarget & Pick<Document, 'visibilityState'>
+  addEventListener(type: 'online' | 'offline', listener: () => void): void
+  removeEventListener(type: 'online' | 'offline', listener: () => void): void
 }
 
-function watchBrowserNetwork(ctx: Context, controller: ConnectionController, remote: ConnectionGenerationState | undefined): () => void {
+function watchBrowserNetwork(controller: ConnectionController): () => void {
   const browser = (globalThis as { readonly window?: BrowserNetworkTarget }).window
   const initiallyAvailable = browser?.navigator?.onLine
   if (browser === undefined || initiallyAvailable === undefined) return () => {}
-  let nextOnlineRefresh = 0
-  let offlineCheck: ReturnType<typeof setInterval> | undefined
-  const stopOfflineCheck = (): void => {
-    clearInterval(offlineCheck)
-    offlineCheck = undefined
-  }
-  const setAvailable = (available: boolean): void => {
-    if (available) stopOfflineCheck()
-    else if (remote !== undefined && offlineCheck === undefined) {
-      offlineCheck = setInterval(() => {
-        if (browser.navigator?.onLine === true) online()
-      }, controller.config.backoffMaxMs)
-    }
-    controller.setNetworkAvailable(available)
-  }
-  const online = (): void => {
-    setAvailable(true)
-    // An isolated online report can follow a missed offline event. A burst represents one network change.
-    const now = performance.now()
-    const refresh = now >= nextOnlineRefresh
-    nextOnlineRefresh = now + controller.config.backoffBaseMs
-    if (refresh && remote?.getSnapshot() !== undefined) controller.reconnect()
-  }
-  const offline = (): void => { setAvailable(false) }
-  const page = remote === undefined ? undefined : browser.document
-  let hidden = false
-  const hide = (): void => { hidden = true }
-  const resume = (): void => {
-    if (page?.visibilityState !== 'visible') return
-    const wasHidden = hidden
-    hidden = false
-    const available = browser.navigator?.onLine
-    if (available !== undefined) setAvailable(available)
-    if (available === true) {
-      nextOnlineRefresh = performance.now() + controller.config.backoffBaseMs
-      const generation = wasHidden ? remote?.getSnapshot() : undefined
-      if (generation !== undefined) ctx.emit('connection/resume', generation)
-    }
-  }
-  const visibilityChanged = (): void => {
-    if (page?.visibilityState === 'hidden') hide()
-    else resume()
-  }
-  setAvailable(initiallyAvailable)
+  const online = (): void => { controller.setNetworkAvailable(true) }
+  const offline = (): void => { controller.setNetworkAvailable(false) }
+  controller.setNetworkAvailable(initiallyAvailable)
   browser.addEventListener('online', online)
   browser.addEventListener('offline', offline)
-  if (page !== undefined) {
-    page.addEventListener('visibilitychange', visibilityChanged)
-    browser.addEventListener('pagehide', hide)
-    browser.addEventListener('pageshow', resume)
-  }
   return () => {
-    stopOfflineCheck()
     browser.removeEventListener('online', online)
     browser.removeEventListener('offline', offline)
-    if (page !== undefined) {
-      page.removeEventListener('visibilitychange', visibilityChanged)
-      browser.removeEventListener('pagehide', hide)
-      browser.removeEventListener('pageshow', resume)
-    }
   }
 }
 
@@ -286,12 +225,11 @@ function watchBrowserNetwork(ctx: Context, controller: ConnectionController, rem
  * Install one Context-owned Connection service from explicit composition inputs.
  * @param ctx - client Cordis context.
  * @param options - interaction participation, physical carrier, reconnect timing, and page location.
- * @throws If recovery settings are invalid, before publishing the service.
  */
 export function installConnection(ctx: Context, options: ConnectionInstallOptions = {}): void {
   const pageLocation = options.location
   const transport = options.transport
-  const recovery = resolveConnectionConfig(options.recovery)
+  const recovery = options.recovery ?? {}
   const interactions = options.interactions ?? (pageLocation === undefined ? 'none' : 'answer')
   const rpc = transport?.rpc ?? createWebConnectionRpc(transport?.fetch, transport?.openStream)
   let generationSource: ConnectionGenerationSource | undefined
@@ -331,13 +269,10 @@ export function installConnection(ctx: Context, options: ConnectionInstallOption
     publishGeneration(undefined)
     publishState(undefined)
   }
-  const isLoopback = transport?.ownsHost === true || pageLocation === undefined || isLoopbackHostname(pageLocation.hostname)
-  const remoteReads = !isLoopback && transport?.openStream === undefined
   const handle: ConnectionHandle = {
     interactions,
-    ...(remoteReads ? { recovery } : {}),
     openWebSocket: path => openConnectionWebSocket(path, transport?.createWebSocket, transport?.streamBaseUrl),
-    isLoopback,
+    isLoopback: transport?.ownsHost === true || pageLocation === undefined || isLoopbackHostname(pageLocation.hostname),
     generation: {
       getSnapshot: () => generation,
       subscribe: (listener) => {
@@ -391,11 +326,9 @@ export function installConnection(ctx: Context, options: ConnectionInstallOption
           sinks.onStateChange?.(state)
         },
       }, { ...recovery, ...config })
-      const defaultRemoteWeb = !handle.isLoopback && transport === undefined
-      const remote = defaultRemoteWeb ? handle.generation : undefined
       const current = {
         token, source, controller,
-        stopNetworkWatch: controller.config.followBrowserNetwork ? watchBrowserNetwork(ctx, controller, remote) : () => {},
+        stopNetworkWatch: controller.followsBrowserNetwork ? watchBrowserNetwork(controller) : () => {},
       }
       owner = current
       controller.start()
@@ -416,10 +349,9 @@ export function apply(ctx: Context, config: SyncedConfig<ConnectionConfig>): voi
   const globals = globalThis as ClientTransportGlobal
   const pageLocation = typeof location === 'undefined' ? undefined : location
   const transport = globals.__DSH_TRANSPORT__
-  const recovery = config.recovery.get()
   installConnection(ctx, {
     ...(transport === undefined ? {} : { transport }),
-    ...(recovery === undefined ? {} : { recovery }),
+    recovery: resolveConnectionConfig(config.recovery.get()),
     ...(pageLocation === undefined ? {} : { location: pageLocation }),
   })
 }

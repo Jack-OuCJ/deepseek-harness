@@ -130,8 +130,7 @@ export interface ISessions {
 
   /**
    * Refresh the Host-authoritative Session list.
-   * @returns settlement of this attempt, including a timeout, without waiting for background retries.
-   * Check the list phase for the first successful response.
+   * @returns completion of the current or newly started Session-list refresh.
    */
   refresh(): Promise<void>
   /**

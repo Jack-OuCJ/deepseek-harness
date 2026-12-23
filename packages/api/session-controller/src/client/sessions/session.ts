@@ -18,7 +18,6 @@ import type {
   SessionAssistantStreamBaseline,
   SessionProjectionBaseline,
   SessionRequestId,
-  SessionState,
 } from '../../types.ts'
 import type {
   BeginSubmissionInput, PendingSubmissionRetirement, SessionFace, SubmissionHandle,
@@ -113,8 +112,8 @@ export class Session implements SessionFace {
   private openPromise: Promise<void> | null = null
   /** A passive opening must not populate the catalog's long-lived projection store. */
   private readonly activation = { requested: false }
-  /** Cancelled activation and cursor checks can still be settling when another connection opens. */
-  private readonly eventRequests = new Set<Promise<void>>()
+  /** A new connection can open while the last one's cancelled activation is still settling. */
+  private readonly activationRequests = new Set<Promise<void>>()
   private passiveBaseline: ProjectionsBaseline | undefined
   /** Bumped by stream replacement to invalidate an in-flight doOpen. Stale
    *  passes drop all writes once the generation moves on. */
@@ -458,76 +457,12 @@ export class Session implements SessionFace {
       this.passiveBaseline = undefined
     }
     if (this.events !== events) return
-    void this.trackEventRequest(this.activateAgent(events))
-  }
-
-  /**
-   * Check a connected window against the Host's durable cursor once its follow snapshot arrives.
-   * @param signal - cancelled when the reader or Host generation changes.
-   * @returns after the first state sample or cancellation. A failed check is logged and leaves follow intact.
-   */
-  checkHistory(signal: AbortSignal): Promise<void> {
-    const events = this.events
-    if (signal.aborted || events === undefined || events.signal.aborted || this.removed) return Promise.resolve()
-    return this.trackEventRequest(this.checkWindow(events, AbortSignal.any([signal, events.signal])))
-  }
-
-  private async checkWindow(events: SessionEventStream, signal: AbortSignal): Promise<void> {
-    // A follow opened while hidden can still be delivering a snapshot taken before the last missed push.
-    if (events.followSignal?.aborted !== false) {
-      const ready = Promise.withResolvers<void>()
-      const finish = (): void => { ready.resolve() }
-      const unsubscribe = this.eventSource.subscribe(() => {
-        if (events.followSignal?.aborted === false) finish()
-      })
-      signal.addEventListener('abort', finish, { once: true })
-      try {
-        await ready.promise
-      } finally {
-        unsubscribe()
-        signal.removeEventListener('abort', finish)
-      }
-    }
-    const follow = events.followSignal
-    if (signal.aborted || this.removed || follow === undefined || follow.aborted) return
-    const lifetime = AbortSignal.any([signal, follow])
-    try {
-      await this.checkCursor(events, lifetime)
-    } catch (error) {
-      if (!lifetime.aborted) console.warn('[session-controller] Could not verify Session history. Reopen to refresh.', error)
-    }
-  }
-
-  private async checkCursor(events: SessionEventStream, signal: AbortSignal): Promise<void> {
-    const probe = this.remote.$stream<SessionState>({
-      name: 'session history check',
-      retryOpening: true,
-      open: opening => this.remote.session.observeState({ sessionId: this.sessionId }, opening),
-      ended: () => new RemoteError('gateway/internal', 'Session state stream ended before its first sample', {}),
-    })
-    const cancelled = Promise.withResolvers<void>()
-    const stop = (): void => { cancelled.resolve(probe.dispose()) }
-    signal.addEventListener('abort', stop, { once: true })
-    try {
-      const sample = await Promise.race([probe[Symbol.asyncIterator]().next(), cancelled.promise])
-      if (signal.aborted || this.removed || sample === undefined || sample.done) return
-      const { cursor } = sample.value.value
-      const last = this.eventSource.getSnapshot().entries.findLast(isDurableEntry)
-      if ((last?.event.seq ?? -1) < cursor) events.restart()
-    } finally {
-      signal.removeEventListener('abort', stop)
-      await probe.dispose()
-    }
-  }
-
-  private trackEventRequest(operation: Promise<void>): Promise<void> {
-    const request = operation.finally(() => { this.eventRequests.delete(request) })
-    this.eventRequests.add(request)
-    return request
+    const request = this.activateAgent(events).finally(() => { this.activationRequests.delete(request) })
+    this.activationRequests.add(request)
   }
 
   private async closeEvents(events: SessionEventStream | undefined): Promise<void> {
-    const requests = [...this.eventRequests]
+    const requests = [...this.activationRequests]
     try {
       await events?.dispose()
     } finally {
@@ -837,7 +772,7 @@ export class Session implements SessionFace {
   /**
    * Close the event connection and drop the window while keeping the Session object, including pending
    * submission echoes; the next `open()` connects as the first open did.
-   * @returns when the Remote iterator, activation requests, and history checks have settled.
+   * @returns when the Remote iterator and outstanding activation requests have settled.
    */
   async disconnect(): Promise<void> {
     if (this.openState === 'cold') return
@@ -859,7 +794,7 @@ export class Session implements SessionFace {
 
   /**
    * Stop the Session's live Remote source.
-   * @returns when the Remote iterator, activation requests, and history checks have settled.
+   * @returns when the Remote iterator and outstanding activation requests have settled.
    */
   async dispose(): Promise<void> {
     this.stopObservingInbox()

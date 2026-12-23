@@ -14,7 +14,6 @@ import {
   type ConnectionState,
 } from '../src/client/index.ts'
 import type { ConnectionRecoveryConfig } from '../src/recovery-config.ts'
-import { FakeGenerationSource } from './fake-generation.client.ts'
 import { syncedConnectionConfig as synced } from './synced-config.client.ts'
 
 type Win = {
@@ -31,25 +30,11 @@ afterEach(() => {
 
 class BrowserNetworkProbe extends EventTarget {
   readonly navigator = { onLine: true }
-  readonly document = Object.assign(new EventTarget(), { visibilityState: 'visible' })
-
-  setVisibility(state: 'hidden' | 'visible'): void {
-    this.document.visibilityState = state
-    this.document.dispatchEvent(new Event('visibilitychange'))
-  }
 
   setOnline(online: boolean): void {
     this.navigator.onLine = online
     this.dispatchEvent(new Event(online ? 'online' : 'offline'))
   }
-}
-
-function stubBrowser(hostname = 'remote.example'): BrowserNetworkProbe {
-  vi.useFakeTimers()
-  const browser = new BrowserNetworkProbe()
-  vi.stubGlobal('window', browser)
-  vi.stubGlobal('location', { hostname })
-  return browser
 }
 
 class GenerationProbe {
@@ -81,7 +66,8 @@ function installGeneration(handle: ConnectionHandle): GenerationProbe {
   return probe
 }
 
-async function mount(recovery?: ConnectionRecoveryConfig, ctx = new Context()): Promise<ConnectionHandle> {
+async function mount(recovery?: ConnectionRecoveryConfig): Promise<ConnectionHandle> {
+  const ctx = new Context()
   await ctx.plugin({ apply, inject: [] }, synced(recovery))
   const handle = ctx.get('connection') as ConnectionHandle | undefined
   if (handle === undefined) throw new Error('ctx.connection not provided')
@@ -90,13 +76,9 @@ async function mount(recovery?: ConnectionRecoveryConfig, ctx = new Context()): 
 
 describe('connection client apply', () => {
   it('uses Host-synced timing when Gateway starts without overrides', async () => {
-    stubBrowser()
-    const handle = await mount({ backoffBaseMs: 10, backoffMaxMs: 10, generationReadyTimeoutMs: 20 })
-    expect(handle.recovery).toEqual({
-      backoffBaseMs: 10, backoffMaxMs: 10, backoffFactor: 2,
-      generationReadyWarnMs: 3_000, generationReadyTimeoutMs: 20, followBrowserNetwork: true,
-    })
+    vi.useFakeTimers()
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const handle = await mount({ backoffBaseMs: 10, backoffMaxMs: 10, generationReadyTimeoutMs: 20 })
     const signals: AbortSignal[] = []
     handle.registerGenerationSource(signal => new Promise<void>((resolve) => {
       signals.push(signal)
@@ -328,225 +310,6 @@ describe('connection client apply', () => {
     }
   })
 
-  it('reports one same-generation resume on return from the background or page cache', async () => {
-    const browser = stubBrowser()
-    const ctx = new Context()
-    const handle = await mount(undefined, ctx)
-    const resumed = vi.fn()
-    const unsubscribe = ctx.on('connection/resume', resumed)
-    installGeneration(handle)
-    const requested = vi.fn()
-    const loop = handle.start({ onReconnectRequested: requested })
-    try {
-      await vi.advanceTimersByTimeAsync(0)
-      const generation = handle.generation.getSnapshot()
-      expect(generation).toBeDefined()
-      browser.dispatchEvent(new Event('pageshow'))
-      browser.setVisibility('hidden')
-      expect(resumed).not.toHaveBeenCalled()
-      browser.setVisibility('visible')
-      expect(handle.generation.getSnapshot()).toBe(generation)
-      browser.setOnline(true)
-      browser.setVisibility('visible')
-      browser.dispatchEvent(new Event('pageshow'))
-      expect(resumed).toHaveBeenCalledExactlyOnceWith(generation)
-
-      browser.dispatchEvent(new Event('pagehide'))
-      browser.dispatchEvent(new Event('pageshow'))
-      await vi.advanceTimersByTimeAsync(0)
-      expect(resumed).toHaveBeenCalledTimes(2)
-      expect(handle.generation.getSnapshot()).toBe(generation)
-      expect(requested).not.toHaveBeenCalled()
-    } finally {
-      loop.stop()
-      unsubscribe()
-      await vi.advanceTimersByTimeAsync(0)
-    }
-  })
-
-  it('resumes only the current generation when a handshake or reconnect finishes while hidden', async () => {
-    const browser = stubBrowser()
-    const ctx = new Context()
-    const handle = await mount({ backoffBaseMs: 100 }, ctx)
-    const resumed = vi.fn()
-    const unsubscribe = ctx.on('connection/resume', resumed)
-    const source = new FakeGenerationSource()
-    source.holdReady = true
-    handle.registerGenerationSource(source.source)
-    const requested = vi.fn()
-    const loop = handle.start({ onReconnectRequested: requested })
-    try {
-      await vi.advanceTimersByTimeAsync(0)
-      browser.setVisibility('hidden')
-      browser.setVisibility('visible')
-      expect(resumed).not.toHaveBeenCalled()
-      browser.setVisibility('hidden')
-      source.releaseReady()
-      await vi.advanceTimersByTimeAsync(0)
-      const first = handle.generation.getSnapshot()
-      expect(first?.id).toBe(1)
-      expect(resumed).not.toHaveBeenCalled()
-      browser.setVisibility('visible')
-      browser.dispatchEvent(new Event('pageshow'))
-      expect.soft(resumed).toHaveBeenCalledExactlyOnceWith(first)
-      resumed.mockClear()
-      expect(requested).not.toHaveBeenCalled()
-
-      browser.setVisibility('hidden')
-      browser.setOnline(false)
-      source.holdReady = false
-      browser.setOnline(true)
-      await vi.advanceTimersByTimeAsync(100)
-      const replacement = handle.generation.getSnapshot()
-      expect(replacement?.id).toBe(2)
-      browser.dispatchEvent(new Event('pagehide'))
-      browser.dispatchEvent(new Event('pageshow'))
-      expect(resumed).not.toHaveBeenCalled()
-      browser.setVisibility('visible')
-      browser.dispatchEvent(new Event('pageshow'))
-      browser.setOnline(true)
-      expect(handle.generation.getSnapshot()).toBe(replacement)
-      expect(requested).toHaveBeenCalledOnce()
-      expect(resumed).toHaveBeenCalledExactlyOnceWith(replacement)
-      expect(vi.getTimerCount()).toBe(0)
-    } finally {
-      loop.stop()
-      unsubscribe()
-      await vi.advanceTimersByTimeAsync(0)
-    }
-    expect(source.activeCount).toBe(0)
-  })
-
-  it('recovers from an online event without an offline event and coalesces a burst of reports', async () => {
-    const browser = stubBrowser()
-    const handle = await mount()
-    installGeneration(handle)
-    const requested = vi.fn()
-    const loop = handle.start({ onReconnectRequested: requested }, { backoffBaseMs: 100 })
-    try {
-      expect(handle.recovery?.backoffBaseMs).toBe(500)
-      await vi.advanceTimersByTimeAsync(0)
-      expect(handle.generation.getSnapshot()?.id).toBe(1)
-      browser.setOnline(true)
-      browser.setOnline(true)
-      await vi.advanceTimersByTimeAsync(0)
-      expect(handle.generation.getSnapshot()?.id).toBe(2)
-      for (let index = 0; index < 3; index++) {
-        await vi.advanceTimersByTimeAsync(99)
-        browser.setOnline(true)
-        expect(handle.generation.getSnapshot()?.id).toBe(2)
-      }
-      expect(requested).toHaveBeenCalledOnce()
-      await vi.advanceTimersByTimeAsync(100)
-      browser.setOnline(true)
-      await vi.advanceTimersByTimeAsync(0)
-      expect(handle.generation.getSnapshot()?.id).toBe(3)
-    } finally {
-      loop.stop()
-      await vi.advanceTimersByTimeAsync(0)
-    }
-  })
-
-  it('resumes the retry loop when a remote page missed the online event', async () => {
-    const browser = stubBrowser()
-    browser.navigator.onLine = false
-    const handle = await mount({ backoffBaseMs: 100 })
-    installGeneration(handle)
-    const requested = vi.fn()
-    const loop = handle.start({ onReconnectRequested: requested })
-    try {
-      browser.setVisibility('hidden')
-      browser.navigator.onLine = true
-      expect(handle.state.getSnapshot()).toBe('disconnected')
-      browser.setVisibility('visible')
-      expect(handle.state.getSnapshot()).toBe('connecting')
-      browser.setOnline(true)
-      await vi.advanceTimersByTimeAsync(100)
-      expect(handle.generation.getSnapshot()?.id).toBe(1)
-      expect(requested).toHaveBeenCalledOnce()
-
-      browser.setOnline(false)
-      browser.dispatchEvent(new Event('pageshow'))
-      await vi.advanceTimersByTimeAsync(100)
-      expect(handle.state.getSnapshot()).toBe('disconnected')
-      browser.navigator.onLine = true
-      browser.dispatchEvent(new Event('pageshow'))
-      await vi.advanceTimersByTimeAsync(100)
-      expect(handle.generation.getSnapshot()?.id).toBe(2)
-    } finally {
-      loop.stop()
-      await vi.advanceTimersByTimeAsync(0)
-    }
-  })
-
-  it('detects a missed online event after returning offline and stops checking on recovery or disposal', async () => {
-    const browser = stubBrowser()
-    const handle = await mount({ backoffBaseMs: 100, backoffMaxMs: 500 })
-    installGeneration(handle)
-    const requested = vi.fn()
-    const loop = handle.start({ onReconnectRequested: requested })
-    try {
-      await vi.advanceTimersByTimeAsync(0)
-      expect(vi.getTimerCount()).toBe(0)
-      browser.setVisibility('hidden')
-      browser.setOnline(false)
-      browser.setVisibility('visible')
-      await vi.advanceTimersByTimeAsync(500)
-      expect(handle.state.getSnapshot()).toBe('disconnected')
-      expect(requested).not.toHaveBeenCalled()
-      browser.navigator.onLine = true
-      await vi.advanceTimersByTimeAsync(499)
-      expect(handle.state.getSnapshot()).toBe('disconnected')
-      await vi.advanceTimersByTimeAsync(1)
-      expect(handle.state.getSnapshot()).toBe('connecting')
-      await vi.advanceTimersByTimeAsync(100)
-      expect(handle.generation.getSnapshot()?.id).toBe(2)
-      expect(requested).toHaveBeenCalledOnce()
-      expect(vi.getTimerCount()).toBe(0)
-      browser.setOnline(false)
-      expect(vi.getTimerCount()).toBe(1)
-    } finally {
-      loop.stop()
-      await vi.advanceTimersByTimeAsync(0)
-    }
-    expect(vi.getTimerCount()).toBe(0)
-  })
-
-  it.each([
-    { hostname: '127.0.0.1', transport: undefined },
-    { hostname: 'desktop.example', transport: { ownsHost: true } },
-    { hostname: 'worker.example', transport: { openStream: vi.fn() } },
-  ])('does not replace a healthy generation on resume at $hostname', async ({ hostname, transport }) => {
-    const browser = stubBrowser(hostname)
-    vi.stubGlobal('__DSH_TRANSPORT__', transport)
-    const ctx = new Context()
-    const handle = await mount(undefined, ctx)
-    const resumed = vi.fn()
-    const unsubscribe = ctx.on('connection/resume', resumed)
-    installGeneration(handle)
-    const loop = handle.start({})
-    try {
-      await vi.advanceTimersByTimeAsync(0)
-      browser.setVisibility('hidden')
-      browser.dispatchEvent(new Event('pagehide'))
-      browser.setVisibility('visible')
-      browser.dispatchEvent(new Event('pageshow'))
-      browser.setOnline(true)
-      expect(handle.generation.getSnapshot()?.id).toBe(1)
-      expect(handle.recovery).toBeUndefined()
-      expect(resumed).not.toHaveBeenCalled()
-      browser.setOnline(false)
-      browser.navigator.onLine = true
-      await vi.advanceTimersByTimeAsync(20_000)
-      expect(handle.state.getSnapshot()).toBe('disconnected')
-      expect(vi.getTimerCount()).toBe(0)
-    } finally {
-      loop.stop()
-      unsubscribe()
-      await vi.advanceTimersByTimeAsync(0)
-    }
-  })
-
   it('keeps connecting while the browser reports offline when recovery does not follow the browser network', async () => {
     vi.useFakeTimers()
     const browser = new BrowserNetworkProbe()
@@ -560,11 +323,7 @@ describe('connection client apply', () => {
       await vi.advanceTimersByTimeAsync(0)
       expect(handle.state.getSnapshot()).toBe('connected')
       browser.setOnline(false)
-      browser.setVisibility('hidden')
-      browser.setOnline(true)
-      browser.setVisibility('visible')
       expect(handle.state.getSnapshot()).toBe('connected')
-      expect(handle.generation.getSnapshot()?.id).toBe(1)
     } finally {
       loop.stop()
       probe.end()

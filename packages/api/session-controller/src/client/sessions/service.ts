@@ -1,6 +1,5 @@
 /** Client catalog and source-labelled ownership of exact Session generations. */
 import type { Context, Fiber } from '@deepseek-ai/cordis'
-import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
 import { SessionSeq, type SessionId, type SessionOrigin } from '@deepseek-ai/dsh-session/types'
 import { workspaceTitleOf } from '@deepseek-ai/dsh-util-workspace-path'
@@ -67,8 +66,6 @@ export interface SessionListState {
   byId: Record<SessionId, SessionSummary>
   /** Arrival lifecycle projected 1:1 from the manager snapshot (see SessionListPhase): empty-with-ready means "truly no sessions". */
   phase: SessionListPhase
-  /** The first list has not arrived and the last attempt failed. Cleared when a retry starts. */
-  initialLoadFailed?: true
   /** Shared projection values and explicit-read state, including unopened Sessions. */
   projectionsBySession: Readonly<Record<SessionId, SessionProjectionSnapshot>>
 }
@@ -181,9 +178,6 @@ interface ScopeRecord {
   binding: SessionBinding
   session: Session
   retention: SessionRetainInfo
-  /** References that each keep both the connection and a computation over its window. */
-  readers: number
-  check?: AbortController
   live: boolean
 }
 
@@ -278,16 +272,14 @@ export class ClientSessions implements ISessions {
   private closed = false
 
   /**
-   * @param rootCtx - client root context (scope fibers mount under it).
+   * @param ctx - client root context (scope fibers mount under it).
    * @param remote - generated Remote namespaces shared with every Session.
-   * @param recovery - list deadlines and retry timing; omission leaves each refresh unbounded and one-shot.
    */
   constructor(
     private readonly rootCtx: Context,
     remote: SessionRemotes,
-    recovery?: ConnectionHandle['recovery'],
   ) {
-    this.manager = new SessionManager(remote, recovery)
+    this.manager = new SessionManager(remote)
     this.list = createSnapshotStore<SessionListState>({
       ids: [], byId: {}, phase: 'pending', projectionsBySession: {},
     })
@@ -382,7 +374,7 @@ export class ClientSessions implements ISessions {
 
   /**
    * Refresh the real Session baseline, reusing an in-flight pull.
-   * @returns settlement of the current or newly started pull, without waiting for background retries.
+   * @returns completion of the current or newly started baseline pull.
    */
   refresh(): Promise<void> {
     return this.manager.refreshList()
@@ -423,7 +415,6 @@ export class ClientSessions implements ISessions {
    * @param sessionId - removed Session identity.
    */
   handleSessionRemoved(sessionId: Parameters<SessionManager['handleSessionRemoved']>[0]): void {
-    this.scopes.get(sessionId)?.check?.abort()
     this.manager.handleSessionRemoved(sessionId)
   }
 
@@ -449,34 +440,6 @@ export class ClientSessions implements ISessions {
    */
   handleSessionError(...args: Parameters<SessionManager['handleSessionError']>): void {
     this.manager.handleSessionError(...args)
-  }
-
-  /**
-   * Refresh catalog membership and check history only for windows with a connected reader.
-   * @param generation - changing the Host invalidates all pending checks.
-   */
-  handleResume(generation: ConnectionHandle['generation']): void {
-    this.manager.handleResume()
-    for (const record of this.scopes.values()) {
-      if (record.readers === 0) continue
-      record.check?.abort()
-      const check = new AbortController()
-      record.check = check
-      const unsubscribe = generation.subscribe(() => { check.abort() })
-      const stopObservingRemoval = record.session.subscribe(() => {
-        if (record.session.getSnapshot().removed) check.abort()
-      })
-      void record.session.checkHistory(check.signal).finally(() => {
-        stopObservingRemoval()
-        unsubscribe()
-        if (record.check === check) delete record.check
-      })
-    }
-  }
-
-  /** Withdraw the previous control baseline before the next handshake. */
-  handleDisconnected(): void {
-    this.manager.handleDisconnected()
   }
 
   /** Rebuild the Session baseline and every opened window after connection. */
@@ -622,16 +585,10 @@ export class ClientSessions implements ISessions {
     const record = this.scopes.get(id) ?? this.materializeScope(id)
     const use = { source, facets, connected }
     record.retention = shiftRetention(record.retention, use, 1)
-    const reader = connected && facets.length > 0
-    if (reader) record.readers++
     const reference = new ClientSessionReference(id, record, () => {
       if (!record.live) return
       const before = record.retention
       record.retention = shiftRetention(before, use, -1)
-      if (reader) {
-        record.readers--
-        if (record.readers === 0) record.check?.abort()
-      }
       if (record.retention.referenceCount === 0) {
         this.retireScope(id, record)
         return
@@ -689,7 +646,6 @@ export class ClientSessions implements ISessions {
       binding,
       session,
       retention: EMPTY_RETAIN_INFO,
-      readers: 0,
       live: true,
     }
     this.scopes.set(id, record)
@@ -701,7 +657,7 @@ export class ClientSessions implements ISessions {
   private projectList(): void {
     const previousById = this.list.getSnapshot().byId
     const {
-      items, phase, state, projectionsBySession,
+      items, phase, projectionsBySession,
     } = this.manager.getListSnapshot()
     const ids: SessionId[] = []
     const byId: Record<SessionId, SessionSummary> = {}
@@ -770,10 +726,7 @@ export class ClientSessions implements ISessions {
         ...(title === undefined ? {} : { title, displayTitle: title }),
       }
     }
-    this.list.set({
-      ids, byId, phase, projectionsBySession,
-      ...(phase === 'pending' && state === 'error' ? { initialLoadFailed: true as const } : {}),
-    })
+    this.list.set({ ids, byId, phase, projectionsBySession })
   }
 
   private startScopeDrop(
