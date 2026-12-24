@@ -279,7 +279,8 @@ function saveFailureDetail(error: AttachmentError, attachments: AttachmentStore,
 }
 
 /**
- * Register the `read_image` tool into the given context. The composing plugin
+ * Register `read_image` for read-only use. Saving the result as an attachment
+ * does not modify the source file. The composing plugin
  * owns the attachments gate: `src/index.ts` calls this inside
  * `ctx.inject(['attachments'], …)` so the tool exists only while a durable
  * store is mounted. Execution still re-checks `ctx.get('attachments')` for
@@ -291,6 +292,7 @@ function saveFailureDetail(error: AttachmentError, attachments: AttachmentStore,
 export function applyReadImageTool(ctx: Context, selection: CallFileSelection): void {
   ctx.tools.register(defineTool({
     name: 'read_image',
+    readOnly: true,
     description: 'Read a PNG/JPEG/WebP/GIF file and return the image itself. '
       + 'Large images are downscaled automatically; do not install image libraries or create thumbnails to inspect an image.',
     parameters: {
