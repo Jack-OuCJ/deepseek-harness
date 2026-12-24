@@ -12,6 +12,7 @@ import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import AttachmentStore from '@deepseek-ai/dsh-attachment'
 import SandboxedFileSystem from '@deepseek-ai/dsh-fs-sandbox'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import SandboxPolicyService, { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
@@ -38,7 +39,7 @@ afterEach(async () => {
   await rm(workspace, { recursive: true, force: true })
 })
 
-async function setupWalled(script: Script): Promise<{ ctx: Context; parent: Agent }> {
+async function setupWalled(script: Script): Promise<{ ctx: Context; parent: Agent; adapter: MockAdapter }> {
   const ctx = new Context()
   contexts.push(ctx)
   await mountAgentLoopTestDependencies(ctx)
@@ -49,13 +50,14 @@ async function setupWalled(script: Script): Promise<{ ctx: Context; parent: Agen
   await ctx.plugin(ToolFs)
   await ctx.plugin(ApprovalService)
   await ctx.plugin(AgentLoop, {})
-  ctx.llm.registerAdapter(['mock'], new MockAdapter(script))
+  const adapter = new MockAdapter(script)
+  ctx.llm.registerAdapter(['mock'], adapter)
   const parent = await ctx.agentLoop.create(
     brandString<SessionId>('parent'),
     { provider: 'mock', model: 'mock' },
     { cwd: workspace },
   )
-  return { ctx, parent }
+  return { ctx, parent, adapter }
 }
 
 function spawnRequest(parent: Agent) {
@@ -94,12 +96,15 @@ describe('read-only role policy', () => {
       toolCallResponse('write-file', 'write', { file_path: file, content: 'unexpected overwrite' }),
       textResponse('finished'),
     ]
-    const { ctx, parent } = await setupWalled(script)
+    const { ctx, parent, adapter } = await setupWalled(script)
+    // Only registration needs the store here; the mock model never requests an image.
+    ctx.provide('attachments', AttachmentStore.prototype)
     setSandboxMode(parent.session, 'danger-full-access')
     const run = await startPreparedActivation({
       ...spawnRequest(parent), role: { instructions: 'Inspect the file.', permission: 'read-only' },
     })
     expect((await run.result).stopReason).toBe('completed')
+    expect(adapter.requests[0]?.tools?.map(tool => tool.name).sort()).toEqual(['read', 'read_image'])
     const child = run.localAgent
     expect(child.session.snapshotEvents()).toEqual(expect.arrayContaining([
       expect.objectContaining({ type: 'sandbox/mode', data: { mode: 'read-only', source: 'delegation' } }),

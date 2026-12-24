@@ -198,7 +198,7 @@ Prefix-stable while the registered tools, plugin scope, restrictions, and guidan
 
 #### What the model sees
 
-The model sees the generated [`read`, `read_image`, `write`, and `edit` schemas](../../../docs/tool-catalog.md#deepseek-aidsh-tool-fs), with snake_case arguments. The image tool appears only while a durable attachment store is mounted; its schema is route-independent, and the strict gate refuses at execution. Scoped tool restrictions can remove any definition for one agent.
+The model sees the generated [`read`, `read_image`, `write`, and `edit` schemas](../../../docs/tool-catalog.md#deepseek-aidsh-tool-fs), with snake_case arguments. Read-only subagent roles admit only `read` and `read_image` from this package. The image tool appears only while a durable attachment store is mounted; execution requires a model that declares image input. Scoped tool restrictions can remove any definition for one agent.
 
 #### Token effect
 
