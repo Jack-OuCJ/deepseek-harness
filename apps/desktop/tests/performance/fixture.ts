@@ -1,6 +1,6 @@
 /** Isolated long Session for Desktop diagnostics. No Agent, model or tool runs during seeding. */
 import { createHash } from 'node:crypto'
-import { mkdir, realpath } from 'node:fs/promises'
+import { mkdir, realpath, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { createUnpublishedSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
@@ -97,7 +97,7 @@ async function loadWorkspaceIndex(ctx: Context, home: string, workspace: string)
   await ctx.plugin(WorkspaceRegistry)
   const entries = ctx.workspaceRegistry.list()
   const [entry] = entries
-  if (entries.length !== 1 || entry?.path !== workspace || await entry.status() !== 'ok'
+  if (entries.length !== 1 || entry?.path !== workspace || !(await stat(entry.path)).isDirectory()
     || entry.sessionIds.length !== 1 || entry.sessionIds[0] !== SESSION_ID) {
     throw new Error('Desktop fixture: workspace index does not own the sample Session')
   }

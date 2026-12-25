@@ -18,7 +18,7 @@ import { checkpointRowsOf, createDetachedSession, createUnpublishedSession, Memo
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt, { renderContextSnapshot, renderPrompt } from '@deepseek-ai/dsh-system-prompt'
-import type { ToolExecHostService } from '@deepseek-ai/dsh-tool-exec-host'
+import type { ExecHostPolicyService } from '@deepseek-ai/dsh-exec-host-policy'
 import type { WorkingDirectoryService } from '@deepseek-ai/dsh-working-directory'
 import { brandString } from '@deepseek-ai/dsh-brand'
 
@@ -347,11 +347,11 @@ describe('sandbox:policy request context', () => {
     ['the model cannot switch hosts', false, { id: 'build', cwd: '/srv/app' }, '/srv/app'],
     ['the model can switch hosts', true, { id: 'build', cwd: '/srv/app' }, '/projects/current'],
     ['this machine is selected', false, undefined, '/projects/current'],
-    ['no tool-exec-host service reports the mode', undefined, { id: 'build', cwd: '/srv/app' }, '/projects/current'],
-  ] as const)('roots workspace-write at a selected execution host only while it is the only machine (%s)', async (name, allowHostSwitch, selected, root) => {
+    ['no exec-host-policy service reports the mode', undefined, { id: 'build', cwd: '/srv/app' }, '/projects/current'],
+  ] as const)('roots workspace-write at a selected execution host only while it is the only machine (%s)', async (name, canSwitch, selected, root) => {
     const ctx = await promptMounted({ mode: 'workspace-write', workspaceRoot: '/fallback', additionalWritableRoots: ['/projects/shared'] })
     ctx.provide('workingDirectory', { get: () => '/projects/current', host: () => selected } satisfies Pick<WorkingDirectoryService, 'get' | 'host'>)
-    if (allowHostSwitch !== undefined) ctx.provide('toolExecHosts', { allowHostSwitch } satisfies Pick<ToolExecHostService, 'allowHostSwitch'>)
+    if (canSwitch !== undefined) ctx.provide('execHostPolicy', { canSwitchHosts: () => canSwitch } satisfies Pick<ExecHostPolicyService, 'canSwitchHosts'>)
     const text = await policyContext(ctx, await session(fixtureCtx, `sess-host-${name.replaceAll(' ', '-')}`, '/projects/current'))
     expect(text).toContain(`may modify files under the session workspace: ${JSON.stringify(root)}.`)
     // Calls on an execution host carry no extra writable directories of this machine.
@@ -362,9 +362,12 @@ describe('sandbox:policy request context', () => {
     const ctx = await promptMounted({ mode: 'workspace-write', additionalWritableRoots: ['/shared'] })
     onTestFinished(() => ctx.fiber.dispose())
     ctx.provide('workingDirectory', { get: () => '/local', host: () => ({ id: 'build', cwd: '/srv/app' }) } satisfies Pick<WorkingDirectoryService, 'get' | 'host'>)
-    ctx.provide('toolExecHosts', { allowHostSwitch: false } satisfies Pick<ToolExecHostService, 'allowHostSwitch'>)
     const active = await session(fixtureCtx, 'sess-host-pinned', '/local')
+    const switchable = await session(fixtureCtx, 'sess-host-switchable', '/local')
+    ctx.provide('execHostPolicy', { canSwitchHosts: owner => owner === switchable } satisfies Pick<ExecHostPolicyService, 'canSwitchHosts'>)
     ctx.sandboxPolicy.pinWorkspaceRoot(active, '/local')
+    ctx.sandboxPolicy.pinWorkspaceRoot(switchable, '/pinned')
+    expect(await policyContext(ctx, switchable)).toContain('session workspace: "/pinned". Additional writable directories: ["/shared"].')
     expect(await policyContext(ctx, active)).toBe(
       'Current DSH file policy: workspace-write. The session workspace is pinned to another host. It does not authorize writes on the selected execution host.',
     )
@@ -436,5 +439,43 @@ describe('the sandbox/mode session kit', () => {
     const modeEvents = session.snapshotEvents().filter(e => e.type === 'sandbox/mode')
     expect(modeEvents).toHaveLength(1)
     expect(modeEvents[0]?.data).toEqual({ mode: 'danger-full-access' })
+  })
+})
+
+describe('execution-scoped sandbox mode inheritance', () => {
+  it('inherits execution-scoped mode via parent token, yields to explicit mode, and cleans up on release', async ({ onTestFinished }) => {
+    const ctx = await mounted({ mode: 'read-only' })
+    onTestFinished(() => ctx.fiber.dispose())
+    const active = await session(fixtureCtx, 'exec-inherit', '/moved')
+    ctx.sandboxPolicy.pinWorkspaceRoot(active, '/authorized')
+    ctx.sandboxPolicy.registerWritableRoot(active, '/extra')
+    const parentToken = Symbol('run_code')
+
+    expect(ctx.sandboxPolicy.resolve({ session: active, parent: parentToken }).mode).toBe('read-only')
+
+    const release = ctx.sandboxPolicy.registerExecutionMode(parentToken, 'workspace-write')
+    expect(ctx.sandboxPolicy.resolve({ session: active, parent: parentToken })).toEqual({
+      mode: 'workspace-write', workspaceRoot: '/authorized', pinnedWorkspaceRoot: '/authorized', sessionId: active.id,
+    })
+    expect(ctx.sandboxPolicy.resolve({ session: active, parent: parentToken, mode: 'danger-full-access' }).mode).toBe('danger-full-access')
+
+    release()
+    expect(ctx.sandboxPolicy.resolve({ session: active, parent: parentToken }).mode).toBe('read-only')
+  })
+
+  it('prefers parent execution mode over a non-default session override and restores session mode on release', async ({ onTestFinished }) => {
+    const ctx = await mounted({ mode: 'read-only' })
+    onTestFinished(() => ctx.fiber.dispose())
+    const active = await session(fixtureCtx, 'exec-session-override')
+    setSandboxMode(active, 'workspace-write')
+    const parentToken = Symbol('run_code')
+
+    expect(ctx.sandboxPolicy.resolve({ session: active, parent: parentToken }).mode).toBe('workspace-write')
+
+    const release = ctx.sandboxPolicy.registerExecutionMode(parentToken, 'danger-full-access')
+    expect(ctx.sandboxPolicy.resolve({ session: active, parent: parentToken }).mode).toBe('danger-full-access')
+
+    release()
+    expect(ctx.sandboxPolicy.resolve({ session: active, parent: parentToken }).mode).toBe('workspace-write')
   })
 })

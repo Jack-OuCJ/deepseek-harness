@@ -1596,7 +1596,6 @@ describe('dsh-subagent-acp', () => {
       executionEnv: true,
       agentOptions: false,
       agentPreset: false,
-      outputSchema: false,
       depthLimit: false,
     })
   })

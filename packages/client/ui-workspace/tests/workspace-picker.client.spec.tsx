@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {
-  WorkspaceId, WorkspaceSnapshot, WorkspaceView,
+  EnvironmentId, WorkspaceId, WorkspaceSnapshot, WorkspaceView,
 } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import { allowAllAccess, bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
@@ -28,7 +28,7 @@ const t: WorkspacePickerProps['t'] = makeTranslate(zh, commonZh)
 const wid = (id: string) => id as WorkspaceId
 function workspace(id: string, title = id): WorkspaceView {
   return {
-    workspaceId: wid(id), path: `/projects/${id}`, title, sessionIds: [],
+    workspaceId: wid(id), defaultEnvironmentId: `env-${id}` as EnvironmentId, path: `/projects/${id}`, title, sessionIds: [],
     createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
   }
 }
@@ -288,6 +288,14 @@ describe('WorkspacePicker', () => {
     expect(screen.getAllByRole('menuitem').map(entry => entry.textContent))
       .toEqual(['Shared second/Shared', '添加工作区…'])
     fireEvent.click(screen.getByRole('menuitem', { name: 'Shared second/Shared' }))
+    expect(b.onPick).toHaveBeenCalledWith(wid('beta'))
+  })
+
+  it('distinguishes Workspaces by id when both title and main folder match', () => {
+    const b = mount(['alpha', 'beta'].map(id => ({ ...workspace(id, 'Shared'), path: '/shared' })))
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索工作区' }), { target: { value: 'beta' } })
+    expect(screen.queryByRole('menuitem', { name: 'Shared alpha' })).toBeNull()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Shared beta' }))
     expect(b.onPick).toHaveBeenCalledWith(wid('beta'))
   })
 

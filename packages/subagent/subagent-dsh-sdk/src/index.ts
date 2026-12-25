@@ -1,13 +1,8 @@
 /**
- * Out-of-process SDK subagent backend. Each child is a complete DeepSeek
- * Harness runtime in its own process — own named profile and patch composition,
- * session, model route, and tools — driven over stdio JSON-RPC through the
- * TypeScript SDK client, so it shares no Cordis context. It accepts the
- * provider/model/reasoning/maxTokens subset of `agentOptions` and inherits the
- * parent's saved speed preference. The child retains its parent's origin directory
- * while starting in the directory selected by the subagent service. This plugin uses named
- * exports only; a default would hide its loader metadata (see
- * `docs/postmortem/0001-acp-default-export-drops-inject.md`).
+ * Runs each child in a separate process over SDK stdio JSON-RPC. Only provider, model, reasoning and
+ * maxTokens overrides are supported. The child inherits the parent's speed preference and origin directory,
+ * starting in the directory selected by the subagent service. Keep named exports for the Loader.
+ * @see [Process boundary](../README.md#process-boundary)
  * @module @deepseek-ai/dsh-subagent-dsh-sdk
  */
 

@@ -16,6 +16,13 @@ import type { ToolStep } from './step.ts'
  */
 export interface ToolRegistry {
   /**
+   * Intersect the registrations this root receives with the enclosing root's
+   * live `admitsRegistration` filter. No enclosing selection adds no limit;
+   * an unloaded selection admits nothing until replaced. Omit to replace
+   * the enclosing root without inheriting its filter.
+   */
+  readonly inheritRegistrationFilter?: true
+  /**
    * Optional pure predicate a filtering root uses for included registrations.
    * `ctx.tools` applies the same predicate to their system prompt guidance.
    * @param tool - the resolved registration in the viewing scope.

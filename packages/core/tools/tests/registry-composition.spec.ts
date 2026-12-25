@@ -98,6 +98,46 @@ describe('root registries', () => {
     expect(assembly.tools.map(schema => schema.name)).toEqual(['mine', 'read'])
   })
 
+  it('intersects an opting-in root with the live native allow list before policy and prompt assembly', async () => {
+    const ctx = await mount({ root: false })
+    const { scope, agent } = await agentScope(ctx, 'limited')
+    const read = { ...tool('read'), guidance: { order: 'TOOL_READ', text: 'Read a file.' } } as const
+    const image = tool('read_image')
+    ctx.tools.register(read)
+    scope.ctx.tools.register(image)
+    const native = await ctx.plugin(NativeRoot, { allow: ['read_image'] })
+    expect(ctx.tools.getRegistration('read', agent)).toBe(read)
+    expect(ctx.tools.admitsRegistration(read, agent)).toBe(false)
+    const overlay = Object.assign(new NativeToolRegistry(), { inheritRegistrationFilter: true as const })
+    scope.ctx.tools.setRoot(overlay)
+    const step = ToolStep.capture(ctx.tools, agent)
+    expect(step.declarations).toEqual([image])
+    const assembly = await ctx.systemPrompt.assemble({ scope: agent, toolStep: step })
+    expect(assembly.sections.find(section => section.name === 'tool:read')?.text).toBe('')
+    const seen: string[] = []
+    ctx.on('tools/pre-execute', (exec, next) => { seen.push(exec.name); return next() })
+    expect((await call(ctx, 'read', agent)).error?.info?.code).toBe('UNKNOWN_TOOL')
+    expect(seen).toEqual([])
+    expect(text(await call(ctx, 'read_image', agent, step))).toBe('ran:read_image')
+    await native.dispose()
+    expect(ctx.tools.getAll(agent)).toEqual([])
+    await ctx.plugin(NativeRoot, { allow: ['read'] })
+    expect(ctx.tools.getAll(agent)).toEqual([read])
+    expect(ctx.tools.admitsRegistration(read, agent)).toBe(true)
+    expect((await call(ctx, 'read_image', agent, step)).error?.info?.code).toBe('UNKNOWN_TOOL')
+    expect(seen).toEqual(['read_image'])
+  })
+
+  it('rejects a registration filter that reads its own root instead of recursing', async () => {
+    const ctx = await mount({ root: false })
+    const read = tool('read')
+    ctx.tools.register(read)
+    ctx.tools.setRoot(Object.assign(new NativeToolRegistry(), {
+      admitsRegistration: (definition: ToolDefinition) => ctx.tools.admitsRegistration(definition),
+    }))
+    expect(() => ctx.tools.admitsRegistration(read)).toThrow(ToolCompositionError)
+  })
+
   it('selects the nearest root and keeps an unloaded root unavailable', async () => {
     const ctx = await mount()
     const preset = await presetScope(ctx)
@@ -390,6 +430,26 @@ describe('model-direct calls to tools a root binds only in programs', () => {
     const ghost = await call(ctx, 'ghost', agent)
     expect(ghost.error).toEqual({ message: 'unknown tool "ghost"', info: { name: 'ToolNotFoundError', code: 'UNKNOWN_TOOL' } })
     expect(seen).toEqual(['pre:ghost', 'approval', 'guard:ghost', 'execute:ghost', 'post:ghost'])
+  })
+
+  it('reads a scope registration through getRegistration while get resolves only root entries', async () => {
+    const ctx = await mount({ root: false })
+    const { scope, agent } = await agentScope(ctx, 'a')
+    const read = tool('read')
+    ctx.tools.register(read)
+    ctx.tools.setRoot(programRoot([tool('program')]))
+    expect(ctx.tools.get('read', agent)).toBeUndefined()
+    expect(names(ctx.tools.getAll(agent))).toEqual(['program'])
+    expect(ctx.tools.getRegistration('read', agent)).toBe(read)
+    // A nearer registration shadows it for that scope only.
+    const shadow = tool('read', 'shadow')
+    scope.ctx.tools.register(shadow)
+    expect(ctx.tools.getRegistration('read', agent)).toBe(shadow)
+    expect(ctx.tools.getRegistration('read')).toBe(read)
+    // A restriction hides the inherited registration from the viewing scope.
+    const restricted = await agentScope(ctx, 'b')
+    restricted.scope.ctx.tools.restrict({ deny: ['read'] })
+    expect(ctx.tools.getRegistration('read', restricted.agent)).toBeUndefined()
   })
 
   it('fails only the call whose refusal check meets an ambiguity that appears during the step', async () => {

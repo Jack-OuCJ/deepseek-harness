@@ -6,20 +6,20 @@
   en: 3d828004dee084c6
   zh: f71296b677691151
 /subagents/capabilities-and-activation-requests:
-  en: b2666239ca306c3d
-  zh: ede626feb254f556
+  en: f3e963860282f742
+  zh: b86936181fb9a868
 /subagents/local-children-and-activations:
-  en: 74579f3857990366
-  zh: c4b7a8f340acdfe4
+  en: f1b213aaaaa84ff2
+  zh: 360c41fae6a1aa49
 /subagents/agent-names:
   en: 55b2912080a2b021
   zh: d234521ecce44275
 /subagents/messages-interruption-and-model-selection:
-  en: 595ba2cccc183fbc
-  zh: c7c1e71b171a84f2
+  en: 96138a0f582c3bd5
+  zh: deaba33420e49c8c
 /subagents/durable-enumeration:
-  en: e02e1703b183594c
-  zh: 130d475a4304f453
+  en: f656b49b6f8fd414
+  zh: 789887ddab123d61
 /subagents/results-and-backend-handles:
   en: 69ea5bed7d9fb64a
   zh: b187a822b813e80a

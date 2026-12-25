@@ -136,8 +136,17 @@ export class ToolsService extends Service implements ToolRegistry {
   private readonly guidanceTools = new Map<string, ToolDefinition[]>()
   /** The registrations each scope sees, which every selected root includes. */
   private readonly registrations: ToolSource = {
-    get: (name, scope) => this.registered(name, scope),
+    get: (name, scope) => this.getRegistration(name, scope),
     getAll: scope => listToolCandidates(this.visible(scope)),
+  }
+
+  /** Filtering roots inherit predicates, not the enclosing root's entries (which may be programs). */
+  private readonly filteredRegistrations: ToolSource = {
+    get: (name, scope) => {
+      const tool = this.getRegistration(name, scope)
+      return tool !== undefined && this.registrationFilter(scope)(tool) ? tool : undefined
+    },
+    getAll: scope => this.registrations.getAll(scope).filter(this.registrationFilter(scope)),
   }
 
   constructor(ctx: Context) {
@@ -337,14 +346,17 @@ export class ToolsService extends Service implements ToolRegistry {
   }
 
   /**
-   * Resolve one registration as a scope sees it: nearer contributions shadow
-   * farther ones, and a restricted inherited tool reads as absent.
-   * @param name - the tool name as registered or included.
-   * @param scope - the viewing scope (the agent); omitted selects the unscoped view.
+   * Resolve one visible registration as a scope sees it, without going through
+   * the selected root. Nearer contributions shadow farther ones, and a
+   * restricted inherited tool reads as absent. A tool that confines another
+   * reads the definition it will shadow here: a PTC root binds registrations
+   * in programs without offering them as root entries.
+   * @param name - the registered or included tool name.
+   * @param scope - the viewing Agent or preset; omitted selects the unscoped view.
    * @returns the registration the scope resolves, or undefined when none is visible.
-   * @throws ToolCompositionError when the deciding scope offers several definitions.
+   * @throws ToolCompositionError when the deciding scope offers several definitions for the name.
    */
-  private registered(name: string, scope: ScopeKey | undefined): ToolDefinition | undefined {
+  getRegistration(name: string, scope?: ScopeKey): ToolDefinition | undefined {
     return resolveToolCandidate(name, this.read(() => {
       const layers = this.layers.chainLayers(scope)
       const own = this.layers.peek(scope)
@@ -369,9 +381,21 @@ export class ToolsService extends Service implements ToolRegistry {
    * @throws ToolCompositionError when the deciding scope offers conflicting definitions for this name.
    */
   admitsRegistration(tool: ToolDefinition, scope?: ScopeKey): boolean {
-    if (this.registered(tool.name, scope) !== tool) return false
-    const root = this.rootSelection(scope)?.registry
-    return root?.admitsRegistration?.(tool) ?? true
+    return this.getRegistration(tool.name, scope) === tool && this.registrationFilter(scope)(tool)
+  }
+
+  /** Re-read the selected roots on every query so unloading a filter never widens access. */
+  private registrationFilter(scope: ScopeKey | undefined): (tool: ToolDefinition) => boolean {
+    const filters: Array<(tool: ToolDefinition) => boolean> = []
+    for (const key of [...scopeChainOf(scope), this.unscoped]) {
+      const selection = this.roots.get(key)
+      if (selection === undefined) continue
+      const root = selection.registry
+      if (root === undefined) return () => false
+      if (root.admitsRegistration !== undefined) filters.push(root.admitsRegistration.bind(root))
+      if (!root.inheritRegistrationFilter) break
+    }
+    return tool => this.read(() => filters.every(admits => admits(tool)))
   }
 
   /**
@@ -460,7 +484,8 @@ export class ToolsService extends Service implements ToolRegistry {
     return this.ctx.effect(function* (this: ToolsService) {
       // A root that reads ctx.tools fails this probe instead of later queries.
       const undo = this.callRoot(() => {
-        const removeInclusion = this.includedRoots.has(registry) ? undefined : registry.include(this.registrations)
+        const source = registry.inheritRegistrationFilter ? this.filteredRegistrations : this.registrations
+        const removeInclusion = this.includedRoots.has(registry) ? undefined : registry.include(source)
         try {
           resolveToolList(registry.getAll(scope))
         } catch (error: unknown) {
@@ -581,7 +606,7 @@ export class ToolsService extends Service implements ToolRegistry {
       reject: (exec) => {
         // Only a registered tool the root does not offer directly, such as a program binding, is refused.
         if (this.callRoot(() => root.get(exec.name, exec.agent)) !== undefined) return undefined
-        if (this.registered(exec.name, exec.agent) === undefined) return undefined
+        if (this.getRegistration(exec.name, exec.agent) === undefined) return undefined
         // A step's declarations count only while the batch's root still offers them,
         // so a root replaced during the step cannot name the refused tool.
         const callable = exec.toolStep === undefined

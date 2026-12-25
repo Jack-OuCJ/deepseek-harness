@@ -27,6 +27,9 @@
       "path": "../../core/agent"
     },
     {
+      "path": "../../core/scope"
+    },
+    {
       "path": "../../core/system-prompt"
     },
     {

@@ -619,7 +619,7 @@ describe('web e2e: sidebar search alignment and row action targets', () => {
       for (const point of first.points.slice(0, 4)) {
         // Edge clicks exercise the enlarged target rather than the glyph's center.
         await page.mouse.click(point.x, point.y)
-        await menu.getByRole('menuitem', { name: 'Rename', exact: true }).waitFor()
+        await menu.getByRole('menuitem', { name: 'Edit workspace…', exact: true }).waitFor()
         expect(await selectedRows.evaluateAll(rows => rows.map(row => row.getAttribute('data-row-key')))).toEqual(selectedKeys)
         expect(await row.getAttribute('aria-expanded')).toBe(expanded)
         await page.keyboard.press('Escape')

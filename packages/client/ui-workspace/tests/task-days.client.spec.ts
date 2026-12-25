@@ -7,6 +7,7 @@ import { taskDay, taskDayLabel, todayKey } from '../src/client/task-days.ts'
 const at = (day: number): number => new Date(2026, 11, day, 12).getTime()
 const workspace = (overrides: Partial<WorkspaceView> = {}): WorkspaceView => ({
   workspaceId: 'task' as WorkspaceView['workspaceId'],
+  defaultEnvironmentId: 'env-task' as WorkspaceView['defaultEnvironmentId'],
   title: '[Agent] Example task',
   path: '/work/task',
   sessionIds: [],

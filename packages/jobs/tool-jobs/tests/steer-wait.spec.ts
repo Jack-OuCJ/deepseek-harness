@@ -174,6 +174,24 @@ describe('next-step input during a background result wait', () => {
     } finally { await h.dispose() }
   })
 
+  it('reports an interrupted wait only to the owning Agent and global listeners', async ({ onTestFinished }) => {
+    const h = await setup(undefined, relayConfig)
+    onTestFinished(() => h.dispose())
+    const other = await h.ctx.agents.create({ sessionId: brandString<SessionId>('other'), agentOptions: { provider: 'mock', model: 'mock' } })
+    onTestFinished(() => other.dispose())
+    const own = vi.fn()
+    const unrelated = vi.fn()
+    h.agent.ctx.on('tool-jobs/wait', own)
+    other.agent.ctx.on('tool-jobs/wait', unrelated)
+    h.agent.followup(message('start'))
+    await h.registered.promise
+    h.agent.steer(relay())
+    await h.agent.whenIdle()
+    expect(h.waits).toMatchObject([{ sessionId: h.agent.id, jobId: h.id, reason: 'interrupted' }])
+    expect(own).toHaveBeenCalledExactlyOnceWith(h.waits[0])
+    expect(unrelated).not.toHaveBeenCalled()
+  })
+
   it('waits past the ordinary cap for a terminal nonzero exit with an explicit relay budget', async () => {
     const h = await setup(undefined, relayConfig)
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })

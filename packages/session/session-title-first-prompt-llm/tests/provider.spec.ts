@@ -1,4 +1,7 @@
 import AgentRegistry, { AgentModel, modelSelectionProjectionDefinition, type Agent } from '@deepseek-ai/dsh-agent'
+import { AuxiliaryModel } from '@deepseek-ai/dsh-auxiliary-model'
+import * as ModelSlot from '@deepseek-ai/dsh-auxiliary-model/slot'
+import { liveConfig } from '../../../settings/settings/tests/live-config.ts'
 import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import LlmRuntime, { createUserMessage, LlmAdapter, type ReasoningEffortId, type ToolCallId } from '@deepseek-ai/dsh-llm'
@@ -56,8 +59,6 @@ const LLM_CONFIG = {
   maxInputBytes: 1_000,
   maxOutputTokens: 32,
   timeoutMs: 1_000,
-  provider: 'title-route',
-  model: 'title-model',
 } as const
 
 /** Exact first-prompt system instruction pinned here so a shared prompt cannot change it silently. */
@@ -89,6 +90,10 @@ async function harness(
   await ctx.plugin(SessionTitleService, TITLE_CONFIG)
   const adapter = new RecordingAdapter(script, reasoningEfforts, speeds)
   ctx.llm.registerAdapter(['title-route'], adapter)
+  await ctx.plugin(AuxiliaryModel)
+  await liveConfig(ctx, { ...ModelSlot, name: 'auxiliary-model-session-title' }, {
+    model: { provider: 'title-route', model: 'title-model' },
+  })
   await ctx.plugin(providerPlugin, LLM_CONFIG)
   return { ctx, adapter }
 }
@@ -301,6 +306,10 @@ describe('first-prompt LLM title provider', () => {
       registered = provider
       return register(provider)
     }
+    await ctx.plugin(AuxiliaryModel)
+    await liveConfig(ctx, { ...ModelSlot, name: 'auxiliary-model-session-title' }, {
+      model: { provider: 'title-route', model: 'title-model' },
+    })
     await ctx.plugin(providerPlugin, LLM_CONFIG)
     await expect(registered!.generate({
       session: await createUnpublishedSession(ctx, { id: brandString<SessionId>('empty-first-provider') }),

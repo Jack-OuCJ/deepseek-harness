@@ -11,7 +11,6 @@ import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { ContentBlock, MessageId } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import type { ObjectJsonSchema } from '@deepseek-ai/dsh-tools'
 
 /** Current concurrency capacity of one subagent tree; observing it reserves no slots. */
 export interface SubagentCapacity {
@@ -50,7 +49,8 @@ export interface SubagentActivationSpec extends Omit<SubagentStartRequest, 'labe
   /**
    * Directory requested by the model for a fresh local child. Unlike trusted Host `cwd`, this
    * selects the child's original project and is confined to the parent's active directory unless
-   * the parent has Full access. Mutually exclusive with `cwd`; omit to use ordinary startup.
+   * the parent has Full access. Requires the local host to be selected and allowed. The child
+   * stays on that host. Mutually exclusive with `cwd`; omit to use ordinary startup.
    */
   readonly modelCwd?: string
   /** Cancellation before publication; callers own later cancellation through dispose. */
@@ -147,7 +147,6 @@ export interface SubagentCapabilities {
   readonly agentOptions: boolean
   /** Supports selecting a preset independently of the parent's composition. */
   readonly agentPreset: boolean
-  readonly outputSchema: boolean
   readonly depthLimit: boolean
   /** Fresh local children may start in a model-selected directory without inheriting parent history. */
   readonly cwd?: true
@@ -170,7 +169,11 @@ export interface SubagentRoleOverlay {
  * shares these task options and defines its own label and cancellation policy.
  */
 export interface SubagentStartRequest {
-  /** Trusted Host selection; relative paths resolve against the parent's current directory. Omission inherits that directory at start. */
+  /**
+   * Trusted Host directory; relative paths resolve against the parent's current directory. Omission inherits that
+   * directory at start. A local child that starts on its parent's execution host starts in its parent's directory:
+   * a `cwd` whose normalized path differs from that directory fails the start with `EXEC_HOST_CWD_UNSUPPORTED`.
+   */
   readonly cwd?: string
   /**
    * Independent preset id; omission joins the parent's current generation.
@@ -205,12 +208,6 @@ export interface SubagentStartRequest {
    * before initializing the separate child runtime.
    */
   readonly agentOptions?: AgentOptions
-  /**
-   * Object-rooted JSON Schema within `assertObjectJsonSchema`'s enforced subset. Start rejects
-   * unsupported schemas or providers without the capability. Data must be plain host-realm JSON;
-   * a successful child returns the matching value as {@link SubagentResult.structured}.
-   */
-  readonly outputSchema?: ObjectJsonSchema
   /**
    * Optional absolute delegation-depth cap for the child being started: its
    * computed depth must be less than or equal to this non-negative safe
@@ -261,15 +258,6 @@ export interface SubagentResult {
    * assistant text stream, or `[]` when the child produced neither.
    */
   readonly output: readonly ContentBlock[]
-  /**
-   * The structured result after a requested `outputSchema` was successfully
-   * satisfied. Requesting a schema does not guarantee presence: a provider can
-   * end with `stopReason: 'error'` when the child fails or finishes without a
-   * valid capture. The structured value is validated against the requested
-   * output schema by the provider; `unknown` here because the seam is
-   * schema-agnostic.
-   */
-  readonly structured?: unknown
   /**
    * Provider-authored, non-assistant detail about why a non-`completed`
    * result ended, such as a failure or a user stop. Providers keep this text

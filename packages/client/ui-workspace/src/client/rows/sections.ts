@@ -30,37 +30,50 @@ export function useCalendarDay(): number {
 /**
  * Only workspaces in the same section and date can be ancestors or drag siblings.
  * @param workspaces - Full inventory, including rows hidden by the archive filter.
+ * @param orderedWorkspaces - Visible rows with the Session order used for dragging.
  * @param nest - Which sections honor folder ancestry within each tree.
  * @param today - Local calendar reference in milliseconds.
- * @returns Tree membership and parents, independent of Session activity.
+ * @returns Visible drag buckets and parents, plus tree membership for the full inventory.
  */
-export function workspaceTrees(workspaces: readonly WorkspaceView[], nest: Record<WorkspaceSection, boolean>, today: number): {
+export function workspaceTrees(
+  workspaces: readonly WorkspaceView[], orderedWorkspaces: readonly WorkspaceView[],
+  nest: Record<WorkspaceSection, boolean>, today: number,
+): {
   buckets: Map<string, WorkspaceView[]>
   treeKey: (id: string) => string
   parents: Map<string, WorkspaceId | undefined>
 } {
-  const buckets = new Map<string, WorkspaceView[]>()
   const keys = new Map<string, string>([[UNGROUPED_KEY, 'recent']])
+  const treeKey = (id: string) => keys.get(id) ?? 'projects'
+  const folders = new Map<string, Map<string, WorkspaceId | undefined>>()
   for (const workspace of workspaces) {
     const day = taskDay(workspace, today)
     if (day !== undefined) keys.set(workspace.workspaceId, day)
+    if (!nest[day === undefined ? 'projects' : 'tasks']) continue
+    // Hiding an archived Workspace cannot make a shared main folder unambiguous.
     const key = day ?? 'projects'
+    const ids = folders.get(key) ?? new Map<string, WorkspaceId | undefined>()
+    ids.set(workspace.path, ids.has(workspace.path) ? undefined : workspace.workspaceId)
+    folders.set(key, ids)
+  }
+  const buckets = new Map<string, WorkspaceView[]>()
+  for (const workspace of orderedWorkspaces) {
+    const key = treeKey(workspace.workspaceId)
     const bucket = buckets.get(key)
     if (bucket) bucket.push(workspace)
     else buckets.set(key, [workspace])
   }
   const parents = new Map<string, WorkspaceId | undefined>()
   for (const [key, bucket] of buckets) {
-    if (nest[key === 'projects' ? 'projects' : 'tasks']) {
-      const ids = new Map(bucket.map(workspace => [workspace.path, workspace.workspaceId]))
-      const paths = [...ids.keys()]
-      for (const workspace of bucket) {
-        const path = owningParentFolder(workspace.path, paths)
-        if (path !== undefined) parents.set(workspace.workspaceId, ids.get(path))
-      }
+    const ids = folders.get(key)
+    if (!ids) continue
+    const paths = bucket.map(workspace => workspace.path).filter(path => ids.get(path) !== undefined)
+    for (const workspace of bucket) {
+      const path = owningParentFolder(workspace.path, paths)
+      if (path !== undefined) parents.set(workspace.workspaceId, ids.get(path))
     }
   }
-  return { buckets, treeKey: (id: string) => keys.get(id) ?? 'projects', parents }
+  return { buckets, treeKey, parents }
 }
 
 /**

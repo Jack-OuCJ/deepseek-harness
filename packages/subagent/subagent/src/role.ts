@@ -2,7 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { assembleContextFor, type Agent } from '@deepseek-ai/dsh-agent'
 import type { PromptPresentation } from '@deepseek-ai/dsh-system-prompt'
-import { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools'
+import { RUN_CODE_NAME, ToolCompositionError } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition, ToolRegistry } from '@deepseek-ai/dsh-tools'
 import { SubagentError } from './error.ts'
 import type { SubagentRoleOverlay } from './types.ts'
@@ -46,14 +46,15 @@ function permitsReadOnly(tool: ToolDefinition | undefined): tool is ToolDefiniti
 function readOnlyRoot(): ToolRegistry {
   let registrations: Pick<ToolRegistry, 'get' | 'getAll'> | undefined
   return {
+    inheritRegistrationFilter: true,
     admitsRegistration: permitsReadOnly,
     /* v8 ignore next 3 -- ToolsService registers on its scoped registration source, never on this root. */
     register() {
-      throw new Error('Register read-only tools through ctx.tools')
+      throw new ToolCompositionError('Register read-only tools through ctx.tools')
     },
     include(registry) {
       /* v8 ignore next -- ToolsService includes its source at most once per root. */
-      if (registrations !== undefined) throw new Error('The read-only root already has a registration source')
+      if (registrations !== undefined) throw new ToolCompositionError('The read-only root already has a registration source')
       registrations = registry
       return () => { registrations = undefined }
     },
@@ -91,8 +92,15 @@ export function applyChildRole(ctx: Context, role: SubagentRoleOverlay): void {
   }, { prepend: true })
   if (role.permission === 'read-only') {
     ctx.tools.setRoot(readOnlyRoot())
-    ctx.tools.guard(exec => permitsReadOnly(exec.definition)
-      ? undefined
-      : `Tool "${exec.name}" is not available to this read-only subagent.`)
+    ctx.tools.guard((exec) => {
+      const tool = exec.definition
+      // Host registries wrap the admitted registration; an alternate pipeline must not bypass the wrapper.
+      if (permitsReadOnly(tool) && ctx.tools.admitsRegistration(tool.origin ?? tool, exec.agent)
+        && ctx.tools.get(exec.name, exec.agent) === tool) return undefined
+      return {
+        reason: `Tool "${exec.name}" is not available to this read-only subagent.`,
+        info: { name: 'ToolNotFoundError', code: 'UNKNOWN_TOOL' },
+      }
+    })
   }
 }

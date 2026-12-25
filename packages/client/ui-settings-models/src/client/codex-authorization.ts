@@ -30,7 +30,7 @@ export interface CodexAuthorizationControls {
 }
 
 function authorizationRemote(ctx: Context): Context['remote']['authorization'] | undefined {
-  return ctx.get('remote.authorization') as Context['remote']['authorization'] | undefined
+  return ctx.get('remote:authorization') as Context['remote']['authorization'] | undefined
 }
 
 /**

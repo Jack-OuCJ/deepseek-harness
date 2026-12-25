@@ -1,12 +1,7 @@
 /**
- * Model-facing `job_output`, `job_list`, and `job_kill` tools over
- * `ctx.jobs`. Loading the plugin attaches the controller required by
- * producers. It also delivers completions the model has not already
- * collected to the owning agent: injected into a busy owner's next step, or
- * opening a turn on an idle one under the default `wakeup` delivery, unbounded
- * unless `maxConsecutiveWakes` caps it per owner. A notice carries the job's
- * output and result when it fits `inlineOutputBytes`, and `job_output`
- * withdraws a notice still pending.
+ * Registers job controls and delivers uncollected completions to the owning agent. Reading output
+ * withdraws a pending notice. Only wake idle owners within their configured wake limit.
+ * @see [Completion notices](../README.md#completion-notices)
  * @module @deepseek-ai/dsh-tool-jobs
  */
 
@@ -19,7 +14,8 @@ import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools'
 import type { GenericCallView, ToolDefinition, ToolExecution } from '@deepseek-ai/dsh-tools'
 import type { JobId } from '@deepseek-ai/dsh-jobs'
 import type { JobEvent, JobView, JobRead } from '@deepseek-ai/dsh-jobs'
-import { agentCarrier, type Agent } from '@deepseek-ai/dsh-agent'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { scopeTarget, type Scoped } from '@deepseek-ai/dsh-scope'
 import { publicJob, renderModelDelta, statusLine } from './render.ts'
 import type { PublicJobSnapshot } from './render.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -48,7 +44,7 @@ declare module '@deepseek-ai/cordis' {
      * @param event - IDs, explicit timeout if supplied, effective budget, elapsed milliseconds and outcome.
      * @mode emit
      */
-    'tool-jobs/wait'(this: ReturnType<typeof agentCarrier>, event: JobWaitEvent): void
+    'tool-jobs/wait'(this: Scoped<Agent>, event: JobWaitEvent): void
   }
 }
 
@@ -388,17 +384,9 @@ export function apply(ctx: Context, config: Config): void {
     }
   }
 
-  // A busy owner is injected: the notice waits in its next-step inbox, which
-  // the turn cannot close over, so jobs settling together cost one step. An
-  // idle owner is woken instead, because an undelivered notice is a completion
-  // the model never learns about. Either way, disposal before delivery
-  // discards it with the owner, and a teardown settlement has no reader left.
-  // A settlement this plugin's own released wait is about to collect is
-  // skipped too, so the model receives it once, in that tool result.
-  //
-  // The registry routes each settlement to the scope this plugin was mounted
-  // under, so a mount under one preset never sees another preset's agents;
-  // this listener owns delivery, not the choice of whom to deliver to.
+  // A busy owner receives completion in the next step. An idle owner may need a wake. Discard notices
+  // during teardown and skip settlements already collected by this plugin's wait so the model sees
+  // each result once.
   /**
    * Deliver one settlement that no caller already collected.
    * @param event - the settlement to announce.
@@ -515,14 +503,8 @@ export function apply(ctx: Context, config: Config): void {
           const budgetMs = args.timeout_ms === undefined ? waitDefault : Math.min(args.timeout_ms, cap)
           wait = { budgetMs, startedAt: performance.now(), reason: 'error' }
           const input = new AbortController()
-          // FIXME: this treats an inbox insertion whose source is `user` as a
-          // user steer, but the source only says who authored the message: hooks,
-          // subagents, and future hosts also deliver current-step input, and a
-          // plugin may label its own context as `user`. The decision to stop
-          // waiting belongs to the operation that delivered the input, not to
-          // this consumer; a shared steer signal (a broadcast or AbortSignal
-          // raised by the user-input entry points) should let waiters subscribe
-          // and decide locally instead. Tracked in #5965.
+          // FIXME: A user source identifies authorship, not steering intent. Waiters need an explicit
+          // signal from the operation that delivered the input. Tracked in #5965.
           const checkInput = (): void => {
             if (agent === undefined || input.signal.aborted) return
             const steer = agent.inbox.nextStep.find(({ source }) => source.kind === 'user'
@@ -579,7 +561,7 @@ export function apply(ctx: Context, config: Config): void {
         endReleasedRead?.()
         if (wait !== undefined && agent !== undefined) {
           try {
-            ctx.emit(agentCarrier(agent), 'tool-jobs/wait', Object.freeze({
+            ctx.emit(scopeTarget(agent, agent), 'tool-jobs/wait', Object.freeze({
               sessionId: agent.id, callId: exec.callId, jobId: id,
               ...args.timeout_ms === undefined ? {} : { requestedMs: args.timeout_ms },
               budgetMs: wait.budgetMs, elapsedMs: Math.round(performance.now() - wait.startedAt), reason: wait.reason,
@@ -611,7 +593,7 @@ export function apply(ctx: Context, config: Config): void {
       }],
     },
     execute(_args, exec) {
-      const jobs = ctx.jobs.list(exec.agent?.id)
+      const jobs = ctx.jobs.list(exec.agent?.id).filter(job => !job.attached)
       return Promise.resolve(jobs.map(publicJob))
     },
     presentCall: () => presentJobCall('List background jobs', 'read'),
