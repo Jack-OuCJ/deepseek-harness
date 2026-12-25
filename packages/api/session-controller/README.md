@@ -100,9 +100,9 @@ References keep local Session data, scoped Contexts, and history streams alive, 
 
 GUI model selection requires the exact provider/model pair in the available catalog; unavailable choices reject with `session/model-unavailable`. Prompt admission retains the saved route without a catalog availability gate, so request execution reports missing credentials or unavailable models. Availability never substitutes another model or rewrites a Session selection.
 
-A successful `selectModel` response acknowledges the recorded Session selection without waiting for the default profile setting to save. The loop registers its projection; a change applies to the next step while a prepared step retains its captured choice. Default saves run in the background in submission order; a failure logs a warning and leaves the Session selection intact. A Session with no recorded selection or request reads the last successfully saved default through live `AgentOptions` accessors. An explicit choice is recorded even when it equals that default. Omitting reasoning effort clears the explicit effort and lets each request use the adapter default.
+`selectModel` records a choice for the next step. A prepared step keeps its captured choice. The Host saves the default model and effort in the background. A Session with no recorded selection or request reads the live default through `AgentOptions`. The Host records explicit choices even when they match the default. Omitting effort on model selection restores the adapter default.
 
-A `selectModel` request with `speed` changes only the current Session model’s speed. The Host rejects a stale model or unsupported tier and leaves the selected reasoning effort and profile default intact.
+A `selectModel` request with `speed` waits for the provider/model preference write without changing the default route or effort. The Host rejects stale models and unsupported tiers before saving. A failed profile write logs a warning and leaves the Session choice intact. Creating a conversation without a recorded choice or switching models restores the target route’s saved speed, otherwise Standard. Resuming a Session or changing effort preserves its own speed.
 
 -----
 

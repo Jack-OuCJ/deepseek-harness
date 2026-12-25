@@ -531,14 +531,31 @@ Owns the default model selection independently of any Host or transport. Each op
 currentSelection(): ModelSelection
 
 /**
- * Save the complete default model selection. A deployment without a configuration
+ * Read a model’s speed preference independently of the default route.
+ * @param route - provider and provider-owned model id.
+ * @returns the saved acceleration tier, or undefined for Standard.
+ */
+speedFor(route: Pick<ModelSelection, 'provider' | 'model'>): ModelSpeed | undefined
+
+/**
+ * Save a speed without changing the default model or effort. Standard removes the override.
+ * @param route - provider and provider-owned model id.
+ * @param speed - validated user selection.
+ * @returns fulfillment after the optional profile write settles.
+ */
+saveSpeed(route: Pick<ModelSelection, 'provider' | 'model'>, speed: ModelSpeed): Promise<void>
+
+/**
+ * Save the default route and effort without replacing speed preferences. A deployment without a configuration
  * editor keeps its composition entry. Saves commit in submission order; a failed
  * save rejects its caller without blocking later saves.
  * @param next - resolved selection accepted by an entry point.
  * @returns fulfillment after the optional profile write settles.
  */
-async saveSelection(next: ModelSelection): Promise<void>
+saveSelection(next: ModelSelection): Promise<void>
 ```
+
+Types: [ModelSpeed](llm-streaming.zh.md)
 
 Source: [`packages/core/agent-default-model/src/index.ts`](../../packages/core/agent-default-model/src/index.ts)
 

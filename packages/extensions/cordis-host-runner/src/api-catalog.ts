@@ -131,8 +131,20 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'a detached provider, model, and optional reasoning selection.',
       },
       {
-        signature: 'async saveSelection(next: ModelSelection): Promise<void>',
-        description: 'Save the complete default model selection. A deployment without a configuration editor keeps its composition entry. Saves commit in submission order; a failed save rejects its caller without blocking later saves.',
+        signature: 'speedFor(route: Pick<ModelSelection, \'provider\' | \'model\'>): ModelSpeed | undefined',
+        description: 'Read a model’s speed preference independently of the default route.',
+        parameters: [{ name: 'route', description: 'provider and provider-owned model id.' }],
+        returns: 'the saved acceleration tier, or undefined for Standard.',
+      },
+      {
+        signature: 'saveSpeed(route: Pick<ModelSelection, \'provider\' | \'model\'>, speed: ModelSpeed): Promise<void>',
+        description: 'Save a speed without changing the default model or effort. Standard removes the override.',
+        parameters: [{ name: 'route', description: 'provider and provider-owned model id.' }, { name: 'speed', description: 'validated user selection.' }],
+        returns: 'fulfillment after the optional profile write settles.',
+      },
+      {
+        signature: 'saveSelection(next: ModelSelection): Promise<void>',
+        description: 'Save the default route and effort without replacing speed preferences. A deployment without a configuration editor keeps its composition entry. Saves commit in submission order; a failed save rejects its caller without blocking later saves.',
         parameters: [{ name: 'next', description: 'resolved selection accepted by an entry point.' }],
         returns: 'fulfillment after the optional profile write settles.',
       },
@@ -4347,7 +4359,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         signature: '@Remote(\'selectModel\') selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue>',
         description: 'Select a model or change the current model speed after resuming the Session.',
         parameters: [{ name: 'request', description: 'Session identity and requested model selection.' }],
-        returns: 'the normalized selection installed for the Session, without waiting for default persistence.',
+        returns: 'the Session selection after a speed save settles; default model saves run in the background.',
       },
       {
         signature: '@Remote(\'rename\') rename(request: SessionRenameRequest): Promise<SessionRenameValue>',

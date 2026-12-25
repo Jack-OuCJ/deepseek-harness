@@ -11,7 +11,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { ModelSelection } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import type { ModelSpeed, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-config-editor'
 
 declare module '@deepseek-ai/cordis' {
@@ -29,6 +29,15 @@ export interface Config {
   model: Volatile<string>
   /** Adapter-owned reasoning effort; omission follows the provider default. */
   reasoningEffort: Volatile<string | undefined>
+  /** Accelerated preferences by exact provider and model. Missing routes use Standard. */
+  modelSpeeds: Volatile<Array<{
+    /** Registered provider route. */
+    provider: string
+    /** Provider-owned model id. */
+    model: string
+    /** Last accelerated tier selected for this route. */
+    speed: Exclude<ModelSpeed, 'standard'>
+  }>>
 }
 
 /** Project stored settings onto the Agent-facing selection type. */
@@ -53,6 +62,11 @@ export class AgentDefaultModelConfig extends Service {
     provider: z.string().required().volatile(),
     model: z.string().required().volatile(),
     reasoningEffort: z.string().volatile(),
+    modelSpeeds: z.array(z.object({
+      provider: z.string().required(),
+      model: z.string().required(),
+      speed: z.union(['fast', 'ultrafast'] as const).required(),
+    })).default([]).volatile(),
   })
 
   constructor(private readonly ownerContext: Context, private config: Config) {
@@ -74,22 +88,50 @@ export class AgentDefaultModelConfig extends Service {
   }
 
   /**
-   * Save the complete default model selection. A deployment without a configuration
+   * Read a model’s speed preference independently of the default route.
+   * @param route - provider and provider-owned model id.
+   * @returns the saved acceleration tier, or undefined for Standard.
+   */
+  speedFor(route: Pick<ModelSelection, 'provider' | 'model'>): ModelSpeed | undefined {
+    return this.config.modelSpeeds.get().findLast(item => item.provider === route.provider && item.model === route.model)?.speed
+  }
+
+  /**
+   * Save a speed without changing the default model or effort. Standard removes the override.
+   * @param route - provider and provider-owned model id.
+   * @param speed - validated user selection.
+   * @returns fulfillment after the optional profile write settles.
+   */
+  saveSpeed(route: Pick<ModelSelection, 'provider' | 'model'>, speed: ModelSpeed): Promise<void> {
+    const { provider, model } = route
+    return this.save((current) => {
+      const modelSpeeds = this.config.modelSpeeds.get().filter(item => item.provider !== provider || item.model !== model)
+      if (speed !== 'standard') modelSpeeds.push({ provider, model, speed })
+      return { ...current, modelSpeeds }
+    })
+  }
+
+  /**
+   * Save the default route and effort without replacing speed preferences. A deployment without a configuration
    * editor keeps its composition entry. Saves commit in submission order; a failed
    * save rejects its caller without blocking later saves.
    * @param next - resolved selection accepted by an entry point.
    * @returns fulfillment after the optional profile write settles.
    */
-  async saveSelection(next: ModelSelection): Promise<void> {
-    const entry = this.ownerContext.fiber.entry
-    if (entry === undefined) return
-    const editor = this.ctx.get('configEditor')
-    if (editor === undefined) return
+  saveSelection(next: ModelSelection): Promise<void> {
     const config = {
       provider: next.provider, model: next.model,
       ...next.reasoningEffort === undefined ? {} : { reasoningEffort: String(next.reasoningEffort) },
     }
-    const saved = this.saves.then(() => editor.edit(entry, () => config))
+    return this.save(({ reasoningEffort: _previous, ...current }) => ({ ...current, ...config }))
+  }
+
+  private async save(change: (current: Record<string, unknown>) => Record<string, unknown>): Promise<void> {
+    const entry = this.ownerContext.fiber.entry
+    if (entry === undefined) return
+    const editor = this.ctx.get('configEditor')
+    if (editor === undefined) return
+    const saved = this.saves.then(() => editor.edit(entry, change))
     this.saves = saved.catch(() => {})
     await saved
   }

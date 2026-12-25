@@ -33,6 +33,29 @@ it('persists complete selections through its owning profile entry', async () => 
   expect(standalone.agentDefaultModel.currentSelection().model).toBe('original')
 })
 
+it('keeps speeds separate by provider and model across overlapping saves and profile restarts', async () => {
+  const { configurationFixture } = await import('../../../settings/settings/tests/configuration-fixture.ts')
+  const { ctx, start } = await configurationFixture({ hmr: false })
+  const first = { provider: 'a', model: 'b/c' }
+  const second = { provider: 'a/b', model: 'c' }
+  const defaults = ctx.agentDefaultModel
+  await Promise.all([
+    defaults.saveSpeed(first, 'fast'),
+    defaults.saveSelection(second),
+    defaults.saveSpeed(second, 'ultrafast'),
+  ])
+  const restored = (await start()).agentDefaultModel
+  expect(restored.currentSelection()).toEqual(second)
+  expect(restored.speedFor(first)).toBe('fast')
+  expect(restored.speedFor(second)).toBe('ultrafast')
+  expect(restored.speedFor({ ...first, model: second.model })).toBeUndefined()
+  await restored.saveSpeed(first, 'standard')
+  const final = (await start()).agentDefaultModel
+  expect(final.speedFor(first)).toBeUndefined()
+  expect(final.speedFor(second)).toBe('ultrafast')
+  expect(final.currentSelection()).toEqual(second)
+})
+
 it('serializes overlapping saves and continues after a rejected write', async () => {
   const { configurationFixture } = await import('../../../settings/settings/tests/configuration-fixture.ts')
   const { ctx } = await configurationFixture({ hmr: false })

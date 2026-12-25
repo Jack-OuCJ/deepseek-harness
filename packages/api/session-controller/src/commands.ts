@@ -158,17 +158,17 @@ export class SessionCommandController {
   }
 
   /**
-   * Validate and record a model or speed selection. Model and effort changes also save a profile default.
+   * Record an accepted choice. Speed saves settle before the next model switch can read them.
    * @param request - Session identity and requested model selection.
-   * @returns the normalized selection recorded for the Session, without waiting for default persistence.
+   * @returns the Session selection without waiting for default route and effort persistence.
    */
   async selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue> {
     const agent = await this.resolveAgent(request.sessionId)
     return this.agents.serializeImageAdmission(agent, async () => {
       try {
         let effort: ReasoningEffortId | undefined
+        const current = agent.model.current()
         if (request.speed !== undefined) {
-          const current = agent.model.current()
           if (current?.provider !== request.provider || current.model !== request.model) {
             throw new RemoteError('model-selection/stale-model', 'The Session model changed. Reopen its model menu.', { sessionId: request.sessionId })
           }
@@ -191,15 +191,26 @@ export class SessionCommandController {
             { sessionId: request.sessionId },
           )
         }
-        agent.model.select(selected)
-        if (request.speed === undefined) {
-          void this.ctx.agentDefaultModel.saveSelection(selected).catch((error: unknown) => {
-            this.ctx.logger.warn(
-              `session-controller: model selection changed for the Session but the default was not saved: ${String(error)}`,
-            )
-          })
+        const defaults = this.ctx.agentDefaultModel
+        const warn = (error: unknown) => {
+          this.ctx.logger.warn(
+            `session-controller: model selection changed for the Session but the default was not saved: ${String(error)}`,
+          )
         }
-        return { selected: { ...selected } }
+        if (request.speed !== undefined) {
+          agent.model.select(selected)
+          await defaults.saveSpeed(selected, request.speed).catch(warn)
+          return { selected }
+        }
+        let next = selected
+        if (current?.provider !== selected.provider || current.model !== selected.model) {
+          // An omitted speed keeps the Session's previous tier, even on another route.
+          const speed = defaults.speedFor(selected)
+          if (speed !== undefined || current?.speed !== undefined) next = { ...selected, speed: speed ?? 'standard' }
+        }
+        agent.model.select(next)
+        void defaults.saveSelection(selected).catch(warn)
+        return { selected: next }
       } catch (error) {
         if (remoteErrorOf(error) !== undefined) throw error
         throw new RemoteError(

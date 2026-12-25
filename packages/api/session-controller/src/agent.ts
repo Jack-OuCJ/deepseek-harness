@@ -429,6 +429,14 @@ export class ApiSessionAgentController {
   }
 
   private created(agent: Agent): ApiSessionCreated {
+    const defaults = this.ctx.agentDefaultModel
+    const route = defaults.currentSelection()
+    const speed = defaults.speedFor(route)
+    if (speed !== undefined) {
+      const { modelSelection } = this.ctx.sessionProjections.getProjections(agent.session, ['modelSelection']).values
+      // Reusing a blank Session must not replace a choice made before its first prompt.
+      if (modelSelection?.next === null) agent.model.select({ ...route, speed })
+    }
     return { agent, agentPreset: this.presetForSession(agent.session) }
   }
 
