@@ -84,7 +84,7 @@ describe('dsh-tool-subagent model selection', () => {
     const disposeProvider = ctx.subagents.registerProvider({
       name: 'local',
       capabilities: {
-        agentOptions: supportsOverrides, agentPreset: false, outputSchema: true, depthLimit: true,
+        agentOptions: supportsOverrides, agentPreset: false, depthLimit: true,
         ...hostRoles === undefined ? {} : { role: true },
       },
       inheritsParentContext: false,
@@ -186,7 +186,7 @@ describe('dsh-tool-subagent model selection', () => {
         disposeProvider()
         ctx.subagents.registerProvider({
           name: 'local',
-          capabilities: { agentOptions: true, agentPreset: false, outputSchema: true, depthLimit: true, role: true },
+          capabilities: { agentOptions: true, agentPreset: false, depthLimit: true, role: true },
           inheritsParentContext: false,
           continuable: true,
         })
@@ -360,6 +360,9 @@ describe('dsh-tool-subagent model selection', () => {
     expect(() => {
       assertAllowedModelSelection(policy, parent, parent)
     }).toThrow('alpha/parent-model')
+    expect(() => {
+      assertAllowedModelSelection(undefined, undefined, parent)
+    }).toThrow('explicit selection is limited to the parent route')
     expect(() => {
       assertAllowedModelSelection(undefined, parent, parent)
     }).not.toThrow()
@@ -691,11 +694,12 @@ describe('dsh-tool-subagent model selection', () => {
     },
   )
 
-  it('compares explicit routes with the parent choice before request use', async () => {
+  it('discovers and authorizes the new parent route before its first request', async () => {
     const requests: SubagentStartRequest[] = []
     const ctx = await setup({
       provider: 'mock',
       withModelSelection: true,
+      hostSelectionEnabled: false,
       agentOptions: { reasoningEffort: brandString<ReasoningEffortId>('high') },
     }, { onStart: (request) => { requests.push(request) } })
     ctx.llm.registerAdapter(['current-provider'], new MockAdapter([], REASONING))
@@ -708,6 +712,19 @@ describe('dsh-tool-subagent model selection', () => {
       reason: 'initial',
     })
     parent.model.select({ provider: 'current-provider', model: 'current-model' })
+
+    const discovered = await executeToolFixture(ctx, {
+      callId: brandString<ToolCallId>('pending-parent-model'),
+      name: 'list_subagent_models',
+      arguments: { provider: 'current-provider' },
+      agent: parent,
+      signal: new AbortController().signal,
+    })
+    expect(text(discovered)).toContain('current-provider/current-model')
+    const previous = await callSubagent(ctx, {
+      description: 'previous route', prompt: 'work', provider: 'created-provider', model: 'created-model',
+    })
+    expect(previous.error?.info).toEqual({ name: 'SubagentError', code: 'MODEL_ROUTE_NOT_ALLOWED' })
 
     const result = await callSubagent(ctx, {
       description: 'same current route',
@@ -747,7 +764,7 @@ describe('dsh-tool-subagent model selection', () => {
 
   it('rejects preflight without an effective provider and model', async () => {
     const ctx = await setup({ provider: 'mock' })
-    await expect(preflightChildLlmRoute(ctx.llm, {}, undefined, AbortSignal.abort()))
+    await expect(preflightChildLlmRoute(ctx.llm, undefined, undefined, AbortSignal.abort()))
       .rejects.toMatchObject({
         name: 'ToolContextUnavailableError',
         code: 'TOOL_CONTEXT_UNAVAILABLE',

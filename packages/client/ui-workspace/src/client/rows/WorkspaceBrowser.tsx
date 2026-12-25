@@ -1,18 +1,7 @@
 /**
- * The workspace/session browsing region filling the sidebar shell's
- * `sidebar.workspaces` hole: section header (title + view options + add
- * workspace), search, the pinned section, the grouped tree or flat list, and
- * the workspace dialogs. Wide state renders the full browser; rail state renders the two
- * region icons (search / add workspace) as 36px controls on the shell's shared
- * rail entry path, each requesting expansion through the owner share. Adding
- * is the header button's one action, so it raises the directory flow with no
- * menu in between; the flow and its error dialog live in WorkspacePicker
- * (same package — direct composition, no slot between them). A Session row's
- * menu extensions and hover buttons are the `sidebar.workspaces.session.menu.item`
- * and `sidebar.workspaces.session.row.action` lists rendered through this
- * entry's `renderSlot`; the actions in them, this package's own included,
- * are slot entries with their own behavior, so this component threads no
- * action callbacks and hosts no action surface.
+ * Renders workspace browsing and search in the sidebar. Rail actions request expansion from the shell. The
+ * shared picker owns the add flow and errors, and Session row actions come from registered contributions.
+ * @see [Header actions](../../../README.md#header-actions)
  */
 import {
   Component, type ComponentProps, createRef, type CSSProperties, type ReactNode, type RefObject,
@@ -47,7 +36,7 @@ import { TASK_FLAT_ORDER_KEY, SIDEBAR_SECTIONS, type SessionGroupBy, type Sideba
 import { taskDayLabel, todayKey, type WorkspaceSection } from '../task-days.ts'
 import { useSectionDrag } from './section-drag.ts'
 import { sectionGroups, useCalendarDay, useSectionView, workspaceTrees } from './sections.ts'
-import { WorkspacePickFlow } from '../WorkspacePicker.tsx'
+import { WorkspacePickFlow, type WorkspacePickFlowHandle } from '../WorkspacePicker.tsx'
 import css from './WorkspaceBrowser.module.css'
 
 /**
@@ -999,7 +988,7 @@ export function WorkspaceBrowser({
   preload,
   requestSessionRename,
   notifyArchivedNotOpenable,
-  renameWorkspace, useWorkspaceActionRequest, settleWorkspaceAction,
+  useWorkspaceActionRequest, settleWorkspaceAction,
   deleteWorkspace,
   useTaskDayRequest, settleTaskDay, archiveTaskDay,
   insertWorkspaceBefore,
@@ -1008,6 +997,7 @@ export function WorkspaceBrowser({
   searchSessions,
   searchResultLimit,
   useDirectoryFlow,
+  useHeaderActionCount,
   useHostInfo,
   useShortcuts,
   useWorkspaceShortcuts,
@@ -1040,9 +1030,9 @@ export function WorkspaceBrowser({
   const workspaceStreamState = useWorkspaces(state => state.state)
   const archivedSessionIds = useWorkspaces(state => state.archivedSessionIds)
   const pinnedSessionIds = useWorkspaces(state => state.pinnedSessionIds)
-  // Live occupancy of this surface's directory-flow hole (the same source the
-  // flow reads): a composition without a picking affordance can add nothing.
   const directoryFlowAvailable = useDirectoryFlow(occupied => occupied)
+  const headerActionCount = useHeaderActionCount(count => count)
+  const headerActions = wide ? headerActionCount : 0
   const groupExpansion = useStore(s => s.groupExpansion)
   // Archived sessions are not openable: the row stays visible under the
   // filter but a click explains instead of navigating.
@@ -1125,6 +1115,10 @@ export function WorkspaceBrowser({
   // states; the menu anchors on this button).
   const wsPickerOpen = shortcutState.addRequested
   const wsPlusRef = useRef<HTMLButtonElement>(null)
+  const pickFlow = useRef<WorkspacePickFlowHandle>(null)
+  // The flow below adopts a header action's directory as it adopts one of its own picks. An action that answers
+  // after this region is gone finds no flow and adds nothing.
+  const addWorkspace = useCallback(async (path: string): Promise<boolean> => await pickFlow.current?.adopt(path) ?? false, [])
   const workspaceActionRequest = useWorkspaceActionRequest(value => value)
 
   const openSearchResult = useCallback((sessionId: SessionId): void => {
@@ -1248,9 +1242,9 @@ export function WorkspaceBrowser({
   const orderedWorkspaces = useMemo(() => [...projects.orderedWorkspaces, ...tasks.orderedWorkspaces],
     [projects.orderedWorkspaces, tasks.orderedWorkspaces])
   const { buckets, treeKey, parents } = useMemo(
-    () => workspaceTrees(orderedWorkspaces, {
+    () => workspaceTrees(workspaces, orderedWorkspaces, {
       projects: projects.groupBy === 'workspace-tree', tasks: tasks.groupBy === 'workspace-tree',
-    }, today), [orderedWorkspaces, projects.groupBy, tasks.groupBy, today],
+    }, today), [workspaces, orderedWorkspaces, projects.groupBy, tasks.groupBy, today],
   )
   const { byTree, days } = useMemo(() => {
     const ancestors = new Set(parents.values())
@@ -1380,7 +1374,11 @@ export function WorkspaceBrowser({
           </button>
         </Tooltip>
       )}
-      {/* Add flow + its error dialog (same package — direct composition). */}
+      {section === 'projects' && headerActions > 0 && (
+        <div className={css.headerActionList} style={{ '--workspace-header-action-count': headerActions } as CSSProperties}>
+          {renderSlot('sidebar.workspaces.header.action', { busy: shortcutState.directoryBusy, addWorkspace })}
+        </div>
+      )}
       {section === 'projects' && <WorkspacePickFlow
         t={t}
         open={wsPickerOpen}
@@ -1391,6 +1389,7 @@ export function WorkspaceBrowser({
         useDirectoryFlow={useDirectoryFlow}
         renderDirectoryFlow={renderDirectoryFlow}
         addOnly
+        ref={pickFlow}
         onBusyChange={setDirectoryBusy}
         side="right"
         onPick={pickWorkspace}
@@ -1575,7 +1574,7 @@ export function WorkspaceBrowser({
         {taskDayRequest !== null && <TaskDayArchive request={taskDayRequest} archiveTaskDay={archiveTaskDay}
           settleTaskDay={settleTaskDay} t={t} />}
         {workspaceActionRequest !== null && <WorkspaceDialogs key={`${workspaceActionRequest.action}/${workspaceActionRequest.workspaceId}`}
-          request={workspaceActionRequest} workspaces={workspaces} renameWorkspace={renameWorkspace} deleteWorkspace={deleteWorkspace}
+          request={workspaceActionRequest} workspaces={workspaces} deleteWorkspace={deleteWorkspace}
           settleWorkspaceAction={settleWorkspaceAction} t={t} />}
       </div>
     </BrowseSections>

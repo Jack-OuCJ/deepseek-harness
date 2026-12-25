@@ -17,7 +17,7 @@ import { HarnessError } from '@deepseek-ai/dsh-error'
 import LlmRuntime, { createUserMessage, LlmError } from '@deepseek-ai/dsh-llm'
 import type { ReasoningEffortId, ToolCallId } from '@deepseek-ai/dsh-llm'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
-import { executeToolBatch, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
+import { executeToolBatch, NativeToolRegistry, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
@@ -302,6 +302,40 @@ describe('local child roles', () => {
     expect(adapter.requests).toEqual([])
   })
 
+  it('keeps inherited tool exclusions for read-only roles in declarations and alternate pipelines', async () => {
+    const { ctx, parent, adapter } = await setup(['hang'], {}, 'no-root')
+    const execute = vi.fn(() => Promise.resolve('must not execute'))
+    const excluded = defineTool({
+      name: 'excluded', description: 'Excluded read', parameters: {}, readOnly: true,
+      guidance: { order: 'TOOL_READ', text: 'Guidance for excluded read.' },
+      output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] }, execute,
+    })
+    ctx.tools.register(excluded)
+    const root = new NativeToolRegistry()
+    ctx.tools.setRoot({
+      admitsRegistration: tool => tool.name !== 'excluded',
+      include: source => root.include(source),
+      register: tool => root.register(tool),
+      get: (name, scope) => name === 'excluded' ? undefined : root.get(name, scope),
+      getAll: scope => root.getAll(scope).filter(tool => tool.name !== 'excluded'),
+    })
+    const started = await ctx.subagents.startActivation({ ...startSpec(parent), role })
+    const child = ctx.agents.get(started.childId)!
+    expect(ctx.tools.admitsRegistration(excluded, child)).toBe(false)
+    expect(ctx.tools.getAll(child)).toEqual([])
+    const call = { type: 'tool-call' as const, id: brandString<ToolCallId>('excluded'), name: 'excluded', arguments: '{}' }
+    const input = { calls: [call], agent: child, signal: new AbortController().signal }
+    const direct = await ctx.tools.execute(input)
+    const alternate = await executeToolBatch(input, new ToolExecutionPipeline(ctx, { get: () => excluded }))
+    for (const batch of [direct, alternate]) {
+      expect(batch.results[0]?.result.error?.info).toEqual({ name: 'ToolNotFoundError', code: 'UNKNOWN_TOOL' })
+    }
+    expect(execute).not.toHaveBeenCalled()
+    await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+    expect(JSON.stringify(adapter.requests[0]?.messages)).not.toContain('Guidance for excluded read.')
+    await started.dispose()
+  })
+
   it('rejects a live unaudited replacement until its scoped registration is removed', async () => {
     const { ctx, parent } = await setup(['hang'])
     const execute = vi.fn(() => Promise.resolve('must not execute'))
@@ -324,6 +358,7 @@ describe('local child roles', () => {
     const alternate = await executeToolBatch(input, new ToolExecutionPipeline(ctx, { get: () => unmarkedRead }))
     const text: unknown = expect.stringContaining('read-only subagent')
     expect(alternate.results[0]?.result.content).toMatchObject([{ text }])
+    expect(alternate.results[0]?.result.error?.info).toEqual({ name: 'ToolNotFoundError', code: 'UNKNOWN_TOOL' })
     expect(execute).not.toHaveBeenCalled()
 
     unregisterReplacement()

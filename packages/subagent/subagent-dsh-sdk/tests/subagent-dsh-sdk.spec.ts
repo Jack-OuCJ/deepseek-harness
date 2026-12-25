@@ -888,7 +888,6 @@ describe('dsh-subagent-dsh-sdk provider', () => {
       agentOptions: true,
       executionEnv: true,
       agentPreset: false,
-      outputSchema: false,
       depthLimit: false,
     })
     await fiber.dispose()

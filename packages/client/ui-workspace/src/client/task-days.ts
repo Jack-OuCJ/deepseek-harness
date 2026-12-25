@@ -80,7 +80,7 @@ export function taskDay(workspace: WorkspaceView, today: number): string | undef
  * @param today - Current local calendar reference in milliseconds.
  * @param snapshot - Latest Host inventory, including Sessions without loaded summaries.
  * @param archivedEmptyTasks - Empty task Workspaces hidden by this browser.
- * @returns The exact members for both the confirmation and the Host's membership check.
+ * @returns The titles, main directories and unarchived members the Host checks against the preview.
  */
 export function taskDayTargets(
   key: string, today: number, snapshot: WorkspaceSnapshot, archivedEmptyTasks: readonly WorkspaceId[] | undefined,
@@ -94,7 +94,7 @@ export function taskDayTargets(
     const { workspaceId, title, sessionIds } = workspace
     const ids = sessionIds.filter(id => !archived.has(id))
     if (!ids.length && (sessionIds.length || archivedEmptyIds.has(workspaceId))) continue
-    targets.push({ workspaceId, title, sessionIds: ids })
+    targets.push({ workspaceId, title, mainDirectory: workspace.path, sessionIds: ids })
   }
   return targets
 }

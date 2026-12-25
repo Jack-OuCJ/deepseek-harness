@@ -54,6 +54,7 @@
       - listitem:
         - button "修改关闭当前页面／窗口快捷键"
         - text: 关闭当前页面／窗口 ⌥ ⌘ W
+      - listitem: 在文件中查找 ⌘ F
       - listitem:
         - button "修改打开模型菜单快捷键"
         - text: 打开模型菜单 ⌥ ⇧ ⌘ M
