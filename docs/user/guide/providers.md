@@ -30,7 +30,7 @@ Add or edit `openai-codex`, then select **Sign in with ChatGPT**. Choose a sign-
 
 The green dot beside `openai-codex` means DSH has saved a ChatGPT credential. To switch accounts or reauthorize after a subscription change, edit the provider, select **Sign out** beside **Signed in**, then sign in again. This removes DSH's saved credential without changing the model settings or signing you out of ChatGPT in the browser.
 
-For a Codex Responses model, open **Speed** in the model menu to choose **Standard**, **Fast**, or **Ultrafast** for this session. The adapter requests the corresponding service tier (`default`, `priority`, or `ultrafast`). The provider decides whether to accept it and how to bill it. The choice does not change your default model.
+For a Codex Responses model, open **Speed** in the model menu to choose **Standard**, **Fast**, or **Ultrafast**. DSH remembers your choice separately for each provider and model and restores it when you start a conversation or switch back to that model. This does not change your default model. The adapter requests the corresponding service tier (`default`, `priority`, or `ultrafast`). The provider decides whether to accept it and how to bill it.
 
 ## Add a custom model API
 

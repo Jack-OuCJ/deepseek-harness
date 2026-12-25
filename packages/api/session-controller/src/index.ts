@@ -244,7 +244,7 @@ export class SessionController extends TypertRemoteService {
   /**
    * Select a model or change the current model speed after resuming the Session.
    * @param request - Session identity and requested model selection.
-   * @returns the normalized selection installed for the Session, without waiting for default persistence.
+   * @returns the Session selection after a speed save settles; default model saves run in the background.
    */
   @Remote('selectModel')
   selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue> {

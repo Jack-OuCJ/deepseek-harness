@@ -54,7 +54,7 @@ const selection = ctx.agentDefaultModel.currentSelection()
 await ctx.agentDefaultModel.saveSelection({ provider, model, reasoningEffort: 'high' })
 ```
 
-Without a configuration editor, `saveSelection()` is a no-op. The service does not validate catalog membership; the consumer opening a model request owns availability diagnostics.
+`saveSpeed(route, speed)` stores an accelerated tier in `modelSpeeds` for that provider and model without changing the default route or effort. Standard removes the entry. `speedFor(route)` returns `undefined` when no override exists. Both save methods share one write queue and do nothing without a configuration editor. The caller checks model availability.
 
 -----
 

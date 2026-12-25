@@ -54,7 +54,7 @@ const selection = ctx.agentDefaultModel.currentSelection()
 await ctx.agentDefaultModel.saveSelection({ provider, model, reasoningEffort: 'high' })
 ```
 
-没有配置编辑器时，`saveSelection()` 不执行写入。此服务不验证目录成员资格；发起模型请求的消费者负责可用性诊断。
+`saveSpeed(route, speed)` 将该提供方和模型的加速档位保存到 `modelSpeeds`，不更改默认模型或推理强度。选择标准档会删除对应记录。没有记录时，`speedFor(route)` 返回 `undefined`。两种保存操作共用一个写入队列，没有配置编辑器时均不写入。调用方负责检查模型是否可用。
 
 -----
 

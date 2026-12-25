@@ -159,6 +159,14 @@ function expectValue<T>(result: { ok: true; value: T } | { ok: false }): T {
   return result.value
 }
 
+function registerSpeedModel(ctx: Context, route: { provider: string; model: string }): void {
+  ctx.llm.registerAdapter([route.provider], new class extends CatalogAdapter {
+    override async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+      return { ...await super.resolveModel(provider, model), speeds: ['standard', 'fast', 'ultrafast'] }
+    }
+  }('OpenAI Codex', [{ provider: route.provider, id: route.model, name: route.model }], REASONING))
+}
+
 function registerTextOnly(ctx: Context): void {
   ctx.llm.registerAdapter(['text-only'], new class extends CatalogAdapter {
     override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
@@ -176,19 +184,15 @@ function currentSelection(ctx: Context, sessionId: SessionId) {
 }
 
 describe('Web session model selection', () => {
-  it('applies a supported speed to the current Session and keeps profile defaults speed-free', async () => {
+  it('restores speed on model switches without changing the default route or accepting stale choices', async () => {
+    const { configurationFixture } = await import('../../../settings/settings/tests/configuration-fixture.ts')
+    const { ctx } = await configurationFixture({ hmr: false })
     const codex = { provider: 'openai-codex', model: 'gpt-6.2-sol' }
-    const { ctx, agent, sessionId } = await harness({ ...codex, reasoningEffort: brandString<ReasoningEffortId>('high') })
-    onTestFinished(() => ctx.fiber.dispose())
-    ctx.llm.registerAdapter([codex.provider], new class extends CatalogAdapter {
-      override async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
-        return { ...await super.resolveModel(provider, model), speeds: ['standard', 'fast', 'ultrafast'] }
-      }
-    }('OpenAI Codex', [{ provider: codex.provider, id: codex.model, name: 'GPT-6.2 Sol' }], REASONING))
-    const saveDefaultModelSelection = vi.fn()
+    const { agent, sessionId } = await harness({ ...codex, reasoningEffort: brandString<ReasoningEffortId>('high') }, ctx)
+    registerSpeedModel(ctx, codex)
+    const initial = ctx.agentDefaultModel.currentSelection()
     const remote = await createSessionTestRemote(ctx, {
-      defaultModelSelection: () => ({ ...codex, reasoningEffort: brandString<ReasoningEffortId>('max') }),
-      saveDefaultModelSelection,
+      defaultModelSelection: () => initial,
       cwd: '/tmp',
     })
 
@@ -196,7 +200,8 @@ describe('Web session model selection', () => {
       selected: { ...codex, reasoningEffort: 'high', speed: 'ultrafast' },
     })
     expect(agent.model.current()).toEqual({ ...codex, reasoningEffort: 'high', speed: 'ultrafast' })
-    expect(saveDefaultModelSelection).not.toHaveBeenCalled()
+    expect(ctx.agentDefaultModel.currentSelection()).toEqual(initial)
+    expect(ctx.agentDefaultModel.speedFor(codex)).toBe('ultrafast')
 
     const different = { provider: 'deepseek-official', model: 'deepseek-chat' }
     expect((await remote.selectModel({ sessionId, ...different })).ok).toBe(true)
@@ -208,8 +213,12 @@ describe('Web session model selection', () => {
       ok: false,
       error: { code: 'model-selection/unsupported-speed' },
     })
-    expect(agent.model.current()).toEqual({ ...different, speed: 'ultrafast' })
-    expect(saveDefaultModelSelection.mock.calls).toEqual([[different]])
+    expect(agent.model.current()).toEqual({ ...different, speed: 'standard' })
+    expect(ctx.agentDefaultModel.speedFor(different)).toBeUndefined()
+    expectValue(await remote.selectModel({ sessionId, ...codex }))
+    expect(agent.model.current()).toEqual({ ...codex, speed: 'ultrafast' })
+    expectValue(await remote.selectModel({ sessionId, ...codex, speed: 'standard' }))
+    expect(ctx.agentDefaultModel.speedFor(codex)).toBeUndefined()
   })
 
   it('validates an ordered image batch before persisting any member', async () => {
@@ -450,18 +459,10 @@ describe('Web session model selection', () => {
     await ctx.fiber.dispose()
   })
 
-  it('follows default changes until an explicit selection through the Web create entrypoint', async () => {
-    const { ctx, agent: template } = await harness()
-    onTestFinished(() => ctx.fiber.dispose())
-    let stored = { provider: 'deepseek-official', model: 'deepseek-chat' }
-    const remote = await createSessionTestRemote(ctx, {
-      defaultModelSelection: () => stored,
-      saveDefaultModelSelection: (selection) => { stored = selection },
-      cwd: '/tmp',
-    })
+  function installAgentFactory(ctx: Context, template: Agent) {
     ctx.agents.setFactory({
       async createAgent(ownerCtx, options) {
-        const session = await createLiveSession(ctx, { id: options.sessionId })
+        const session = await createLiveSession(ctx, { id: options.sessionId, meta: options.meta ?? {} })
         const agentOptions = options.agentOptions ?? {}
         const projection = await ownerCtx.sessionProjections.register(modelSelectionProjectionDefinition)
         const model = new AgentModel(() => projection.stateOf(session), session, agentOptions)
@@ -473,6 +474,47 @@ describe('Web session model selection', () => {
       resume: () => Promise.reject(new Error('unexpected resume')),
       createFromData: () => Promise.reject(new Error('unexpected createFromData')),
     })
+  }
+
+  it('seeds the first request from the saved speed without rewriting a previous Session', async () => {
+    const { configurationFixture } = await import('../../../settings/settings/tests/configuration-fixture.ts')
+    const { ctx } = await configurationFixture({ hmr: false })
+    const { agent: template } = await harness(undefined, ctx)
+    const route = { provider: 'openai-codex', model: 'gpt-6.3-astra' }
+    await ctx.agentDefaultModel.saveSelection(route)
+    registerSpeedModel(ctx, route)
+    ctx.provide('workspaceRegistry', { archivedSessionIds: [] } as never)
+    const remote = await createSessionTestRemote(ctx, { defaultModelSelection: () => route, cwd: '/tmp' })
+    installAgentFactory(ctx, template)
+    expectValue(await remote.selectModel({ sessionId: template.id, ...route, speed: 'fast' }))
+    const first = expectValue(await remote.create({ cwd: '/tmp' }))
+    const agent = ctx.agents.get(first.sessionId)!
+    expect(agent.model.current()).toEqual({ ...route, speed: 'fast' })
+    expect(ctx.sessionProjections.getProjections(agent.session).values.modelSelection?.speed).toBe('fast')
+    expectValue(await remote.selectModel({ sessionId: template.id, ...route, speed: 'ultrafast' }))
+    const second = expectValue(await remote.create({ cwd: '/tmp' }))
+    expect(ctx.agents.get(second.sessionId)?.model.current()).toEqual({ ...route, speed: 'ultrafast' })
+    expect(await remote.create({ cwd: '/tmp', sessionId: first.sessionId })).toEqual({
+      ok: true, value: { sessionId: first.sessionId },
+    })
+    expect(agent.model.current()).toEqual({ ...route, speed: 'fast' })
+    expectValue(await remote.selectModel({ sessionId: first.sessionId, ...route, reasoningEffort: 'max' }))
+    expect(agent.model.current()).toEqual({ ...route, reasoningEffort: 'max', speed: 'fast' })
+    expectValue(await remote.selectModel({ sessionId: template.id, ...route, speed: 'standard' }))
+    const third = expectValue(await remote.create({ cwd: '/tmp' }))
+    expect(ctx.agents.get(third.sessionId)?.model.current()?.speed).toBeUndefined()
+  })
+
+  it('follows default changes until an explicit selection through the Web create entrypoint', async () => {
+    const { ctx, agent: template } = await harness()
+    onTestFinished(() => ctx.fiber.dispose())
+    let stored = { provider: 'deepseek-official', model: 'deepseek-chat' }
+    const remote = await createSessionTestRemote(ctx, {
+      defaultModelSelection: () => stored,
+      saveDefaultModelSelection: (selection) => { stored = selection },
+      cwd: '/tmp',
+    })
+    installAgentFactory(ctx, template)
     const first = expectValue(await remote.create({ cwd: '/tmp' }))
     const second = expectValue(await remote.create({ cwd: '/tmp' }))
     const agent = ctx.agents.get(first.sessionId)!
