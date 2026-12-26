@@ -20,6 +20,15 @@ vi.mock('node:fs/promises', async importOriginal => ({
 }))
 
 describe('installer preparation preserves application dependencies', () => {
+  it('only enables deployment in the staged unsigned Mac application', async () => {
+    const { createElectronBuilderConfig } = await import('../scripts/electron-builder-config.mjs')
+    const env = { DSH_DESKTOP_APP_ID: 'com.deepseek.harness', DSH_DESKTOP_UNSIGNED: '1' }
+    const staged = { ...env, DSH_DESKTOP_STAGE_LOCAL: '1' }
+    expect(createElectronBuilderConfig(env, 'darwin', 'arm64').extraMetadata).not.toHaveProperty('dshLocalDeployment')
+    expect(createElectronBuilderConfig(staged, 'linux', 'x64').extraMetadata).not.toHaveProperty('dshLocalDeployment')
+    expect(createElectronBuilderConfig(staged, 'darwin', 'arm64').extraMetadata).toHaveProperty('dshLocalDeployment', true)
+  })
+
   it('stages a local Linux AppImage with a named executable and no publish provider', async () => {
     const { createElectronBuilderConfig } = await import('../scripts/electron-builder-config.mjs')
     const config = createElectronBuilderConfig({ DSH_DESKTOP_APP_ID: 'com.deepseek.harness', DSH_DESKTOP_UNSIGNED: '1' }, 'linux', 'x64')

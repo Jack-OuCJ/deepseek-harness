@@ -22,11 +22,15 @@ function run(args) {
 }
 `
 
-function requireLocalBundle(path: string): void {
+/**
+ * Reject a symlink, non-directory or unexpected application identifier.
+ * @param path - Existing macOS app bundle.
+ */
+export function requireLocalBundle(path: string): void {
   if (!lstatSync(path).isDirectory()) throw new Error(`Not an application directory: ${path}`)
   const identifier = execFileSync('/usr/bin/plutil', [
     '-extract', 'CFBundleIdentifier', 'raw', '-expect', 'string', '-o', '-', join(path, 'Contents', 'Info.plist'),
-  ], { encoding: 'utf8' }).trim()
+  ], { encoding: 'utf8', env: {}, timeout: 5000 }).trim()
   if (identifier !== localUnsignedPackageEnvironment({}).DSH_DESKTOP_APP_ID) {
     throw new Error(`Not a local DeepSeek Harness build: ${path} (${identifier})`)
   }
@@ -38,6 +42,33 @@ function requireStopped(path: string): void {
 }
 
 /**
+ * Load the synchronous Darwin operation before the final process check.
+ * @returns An atomic rename that exchanges two entries when replacing, or requires an absent destination otherwise.
+ */
+export async function loadMacOSRename(): Promise<(source: string, destination: string, replacing: boolean) => void> {
+  if (process.platform !== 'darwin') throw new Error('Local app installation requires macOS')
+  const koffi = (await import('koffi')).default
+  const rename = koffi.load(null).func('int renamex_np(const char *, const char *, unsigned int)')
+  return (source, destination, replacing) => {
+    if (rename(source, destination, replacing ? RENAME_SWAP : RENAME_EXCL) !== 0) {
+      throw new Error(`Cannot publish the new app: ${getSystemErrorMessage(-koffi.errno())}`)
+    }
+  }
+}
+
+/**
+ * Report leftover staging independently of the installation outcome.
+ * @param staging - Private directory whose contents are no longer needed for recovery.
+ */
+export function cleanInstallStaging(staging: string): void {
+  try {
+    rmSync(staging, { recursive: true, force: true })
+  } catch (error) {
+    console.warn(`desktop package: could not clean local install staging ${staging}:`, error)
+  }
+}
+
+/**
  * Copy an assembled local build into a private sibling directory before publishing it.
  * @param source - App bundle that passed the packaging runtime checks.
  * @param applications - Applications directory in the invoking user's home.
@@ -46,9 +77,7 @@ function requireStopped(path: string): void {
 export async function installMacOSLocalApp(source: string, applications: string): Promise<string> {
   const destination = join(applications, LOCAL_APP_NAME)
   try {
-    if (process.platform !== 'darwin') throw new Error('Local app installation requires macOS')
-    const koffi = (await import('koffi')).default
-    const rename = koffi.load(null).func('int renamex_np(const char *, const char *, unsigned int)')
+    const rename = await loadMacOSRename()
     mkdirSync(applications, { recursive: true })
     if (!lstatSync(applications).isDirectory()) throw new Error(`Not a real directory: ${applications}`)
     const staging = mkdtempSync(join(applications, '.dsh-local-install-'))
@@ -61,15 +90,9 @@ export async function installMacOSLocalApp(source: string, applications: string)
         requireLocalBundle(destination)
         requireStopped(destination)
       }
-      if (rename(stagedApp, destination, replacing ? RENAME_SWAP : RENAME_EXCL) !== 0) {
-        throw new Error(`Cannot publish the new app: ${getSystemErrorMessage(-koffi.errno())}`)
-      }
+      rename(stagedApp, destination, replacing)
     } finally {
-      try {
-        rmSync(staging, { recursive: true, force: true })
-      } catch (error) {
-        console.warn(`desktop package: could not clean local install staging ${staging}:`, error)
-      }
+      cleanInstallStaging(staging)
     }
     return destination
   } catch (cause) {

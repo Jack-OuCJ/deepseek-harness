@@ -23,9 +23,9 @@ type InvokeHandler = (event: InvokeEvent, ...args: unknown[]) => unknown
 const fileDrag = vi.hoisted(() => ({ dispose: vi.fn<() => Promise<void>>(), install: vi.fn() }))
 vi.mock('../src/file-drag.ts', () => ({ installDesktopFileDrag: () => { fileDrag.install(); return fileDrag.dispose } }))
 
-const sharedTextures = vi.hoisted(() => ({ reset: vi.fn(async () => {}) }))
+const sharedTextures = vi.hoisted(() => ({ reset: vi.fn(async () => {}), dispose: vi.fn(async () => {}) }))
 vi.mock('../src/shared-texture/main.ts', () => ({
-  createDesktopSharedTextures: () => ({ channel: { attach: () => () => false }, reset: sharedTextures.reset, dispose: async () => {} }),
+  createDesktopSharedTextures: () => ({ channel: { attach: () => () => false }, ...sharedTextures }),
 }))
 
 vi.mock('../src/web-document.ts', () => ({
@@ -173,6 +173,8 @@ const harness = await vi.hoisted(async () => {
     }
   }
   class FakeHost {
+    readonly pid = 707
+    readonly approveDeployment = vi.fn(async (_phrase: string, _signal: AbortSignal) => {})
     readonly updateTasks = vi.fn(async (_action: 'inspect' | 'lock' | 'unlock'): Promise<'session' | 'background' | null> => null)
     readonly inspectQuit = vi.fn(async () => ({ activeTasks: false, scheduledTasks: false }))
     url = 'http://127.0.0.1:3080/'
@@ -181,6 +183,7 @@ const harness = await vi.hoisted(async () => {
     readonly exited = deferred()
     readonly stopping = deferred()
     readonly start = vi.fn(() => { hostStarted.resolve(); return this.ready.promise.then(() => ({ url: this.url, injections: [], authenticationCookie: 'dsh-desktop-session=test-private' })) })
+    readonly stopForDeployment = vi.fn(() => { this.stopping.resolve(); return this.exited.promise })
     readonly stop = vi.fn(() => {
       this.stopping.resolve()
       this.ready.reject(new Error('child stopped'))
@@ -1921,6 +1924,122 @@ describe('desktop main startup', () => {
     expect(window.show).toHaveBeenCalledOnce()
     expect(window.focus).toHaveBeenCalledOnce()
     expect(harness.windows[0]).toBe(window)
+  })
+
+  async function localDeployment(local = true) {
+    const home = harness.app.getPath('home')
+    const bundle = join(home, 'Applications', 'DeepSeek Harness Local Dev.app', 'Contents')
+    const resourcesPath = join(bundle, 'Resources')
+    const asar = join(resourcesPath, 'app.asar')
+    mkdirSync(asar, { recursive: true })
+    const commit = 'b'.repeat(40)
+    writeFileSync(join(asar, 'package.json'), JSON.stringify({ version: '1.2.0-alpha.1', dshBuildCommit: commit,
+      dshBuildDirty: false, dshLocalDeployment: local }))
+    vi.spyOn(harness.app, 'getAppPath').mockReturnValue(asar)
+    vi.stubEnv('DSH_HOME', join(home, '.dsh'))
+    vi.stubGlobal('process', { ...process, platform: 'darwin', resourcesPath, execPath: join(bundle, 'MacOS', 'DeepSeek Harness') })
+    const cancel = vi.fn()
+    const start = vi.spyOn(await import('../src/local-deployment.ts'), 'startLocalDeployment').mockResolvedValue({ cancel, close: async () => {} })
+    const host = await readyWorkspace()
+    return { host, start, cancel, commit }
+  }
+
+  it('uses the booted build and finishes deployment cleanup before the application exit', async () => {
+    const { host, start, commit } = await localDeployment()
+    expect(start).toHaveBeenCalledOnce()
+    const options = start.mock.calls[0]![0]
+    expect(options).toMatchObject({ version: '1.2.0-alpha.1', commit })
+    const owner = options.host()
+    expect(owner).toMatchObject({ hostPid: 707, port: 3080 })
+    if (!owner || owner === 'starting') throw new Error('Expected a ready Host')
+    const signal = new AbortController().signal
+    await owner.approve('challenge', signal)
+    expect(host.approveDeployment).toHaveBeenCalledWith('challenge', signal)
+    const quit = options.quit()
+    await host.stopping.promise
+    expect(host.stopForDeployment).toHaveBeenCalledOnce()
+    expect(host.stop).not.toHaveBeenCalled()
+    expect(host.inspectQuit).not.toHaveBeenCalled()
+    expect(harness.dialog.showMessageBox).not.toHaveBeenCalled()
+    expect(harness.windows[0]!.hide).toHaveBeenCalledOnce()
+    host.exited.resolve()
+    await quit
+    expect(harness.app.quit).not.toHaveBeenCalled()
+    options.exit()
+    await harness.quitCompleted.promise
+  })
+
+  it('never serves deployment requests from packages without the local build marker', async () => {
+    const { start } = await localDeployment(false)
+    expect(start).not.toHaveBeenCalled()
+  })
+
+  it('cancels deployment authorization while a manual quit owns inspection or confirmation', async () => {
+    const { host, start, cancel } = await localDeployment()
+    const options = start.mock.calls[0]![0]
+    const inspected = Promise.withResolvers<{ activeTasks: boolean; scheduledTasks: boolean }>()
+    host.inspectQuit.mockReturnValueOnce(inspected.promise)
+    const answer = Promise.withResolvers<{ response: number }>()
+    harness.dialog.showMessageBox.mockReturnValueOnce(answer.promise)
+    cancel.mockClear()
+    harness.app.quit()
+    try {
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(options.host()).toBeUndefined()
+      inspected.resolve({ activeTasks: true, scheduledTasks: false })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(harness.dialog.showMessageBox).toHaveBeenCalledOnce()
+      expect(options.host()).toBeUndefined()
+    } finally {
+      inspected.resolve({ activeTasks: false, scheduledTasks: false })
+      answer.resolve({ response: 1 })
+    }
+    await vi.advanceTimersByTimeAsync(0)
+    expect(options.host()).toBeDefined()
+    expect(host.stop).not.toHaveBeenCalled()
+  })
+
+  it('refuses a clean handoff on resource failure and prevents repeated quit from bypassing in-flight cleanup', async () => {
+    const { host, start } = await localDeployment()
+    const options = start.mock.calls[0]![0]
+    harness.platformDispose.mockRejectedValueOnce(new Error('storage cleanup failed'))
+    const result = expect(options.quit()).rejects.toThrow('storage cleanup failed')
+    try {
+      await host.stopping.promise
+      const event = { preventDefault: vi.fn() }
+      harness.app.emit('before-quit', event)
+      expect(event.preventDefault).toHaveBeenCalledOnce()
+      expect(host.stopForDeployment).toHaveBeenCalledOnce()
+      host.exited.resolve()
+      await result
+    } finally { options.exit() }
+  })
+
+  it('retains all deployment failures across sequential and parallel cleanup', async () => {
+    const { host, start } = await localDeployment()
+    const options = start.mock.calls[0]![0]
+    const { OperationJournal } = await import('../src/operation-journal.ts')
+    vi.spyOn(OperationJournal.prototype, 'enqueue').mockReturnValue(true)
+    vi.spyOn(OperationJournal.prototype, 'drain').mockResolvedValue(false)
+    host.options.onPluginOperation!(parsePluginOperationRecord({ runId: 'c254ab28-97c9-4382-95e6-2db9c66f98c8', transportDropped: 0,
+      operation: { id: 'c254ab28-97c9-4382-95e6-2db9c66f98c9', time: '2026-10-20T00:00:00.000Z',
+        reason: 'bundle', phase: 'started', target: 'test', stage: 'enable' } })!)
+    const storage = new Error('storage failed')
+    const texture = new Error('texture failed')
+    const stop = new DesktopHostUncleanExitError('Host failed')
+    const drag = new Error('file drag failed')
+    harness.platformDispose.mockRejectedValueOnce(storage)
+    sharedTextures.dispose.mockRejectedValueOnce(texture)
+    fileDrag.dispose.mockRejectedValueOnce(drag)
+    try {
+      const errors: unknown = expect.arrayContaining([storage, stop, texture, drag,
+        expect.objectContaining({ message: 'Desktop operation journal did not drain' })])
+      const result = expect(options.quit()).rejects.toMatchObject({ code: 'DESKTOP_DEPLOYMENT_CLEANUP', errors })
+      await host.stopping.promise
+      expect(sharedTextures.dispose).not.toHaveBeenCalled()
+      host.exited.reject(stop)
+      await result
+    } finally { options.exit() }
   })
 
   it('hides the workspace before intentional Host shutdown can look like reconnection', async () => {

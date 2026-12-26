@@ -63,11 +63,20 @@ export async function stageMacOSLocalBuild(targetRoot: string, build: () => Prom
  * @returns Installed app path. Failed installations retain the pending bundle for retry.
  */
 export async function installStagedMacOSBuild(targetRoot: string, applications: string): Promise<string> {
+  return withStagedMacOSBuild(targetRoot, pending => installMacOSLocalApp(pending, applications))
+}
+
+/**
+ * @param targetRoot - Target directory shared with the local packaging command.
+ * @param action - Operation holding the build lock until settlement, including any confirmation wait.
+ * @returns Operation result; rejects before invoking it if no staged app is available or the lock is busy.
+ */
+export async function withStagedMacOSBuild<T>(targetRoot: string, action: (pending: string) => Promise<T>): Promise<T> {
   return withPendingBuild(targetRoot, async (directory) => {
     const pending = pendingApp(directory)
     if (!lstatSync(pending, { throwIfNoEntry: false })?.isDirectory()) {
       throw new Error('No verified local app is ready to install. Run: pnpm run package:desktop:mac:local')
     }
-    return installMacOSLocalApp(pending, applications)
+    return action(pending)
   })
 }

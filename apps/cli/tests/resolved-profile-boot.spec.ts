@@ -88,7 +88,7 @@ describe('runProfile with an application-owned profile', () => {
     }
   })
 
-  it('uses shared layers, runtime resolution, and shutdown', async () => {
+  it.each(['shutdown', 'dispose', 'plugin-error', 'concurrent-errors'] as const)('uses shared layers, runtime resolution, and %s', async (mode) => {
     const home = mkdtempSync(join(tmpdir(), 'dsh-resolved-profile-'))
     homes.push(home)
     mkdirSync(join(home, 'runtime'))
@@ -138,7 +138,7 @@ describe('runProfile with an application-owned profile', () => {
     const environment = createLaunchEnvironmentSnapshot([{ source: 'process', values: { HTTPS_PROXY: 'http://localhost:8080' } }])
     const runtime = { profile, installAnchor: join(home, 'runtime/package.json') }
     try {
-      const { shutdown } = await runProfile({
+      const running = await runProfile({
         environment, profile: 'desktop', resolvedProfile: runtime,
         patchFiles: [relative(process.cwd(), overlay)], args: ['--port', '0', '--no-open'],
       })
@@ -170,7 +170,28 @@ describe('runProfile with an application-owned profile', () => {
         runtimeVersion: getDshRuntimeVersion(), telemetryModeEnv: 'FEEDBACK_ONLY',
         dir: home, patchPath: profilePatch, installAnchor: runtime.installAnchor, overlayPaths: [overlay],
       })
-      await shutdown.shutdown(0)
+      if (mode === 'shutdown') {
+        await running.shutdown.shutdown(0)
+        await expect(running.dispose()).rejects.toThrow('already stopping')
+      } else if (mode === 'plugin-error' || mode === 'concurrent-errors') {
+        const failure = new Error('database close failed')
+        const proxy = new Error('proxy close failed')
+        const exporters = [...ctx.logger.exporters.keys()]
+        ctx.logger.error('earlier unrelated error')
+        ctx.effect(() => async () => { await Promise.resolve(); throw failure })
+        if (mode === 'concurrent-errors') disposeProxy.mockRejectedValueOnce(proxy)
+        const pending = running.dispose()
+        expect(running.dispose()).toBe(pending)
+        if (mode === 'concurrent-errors') await expect(pending).rejects.toMatchObject({ errors: [failure, proxy] })
+        else await expect(pending).rejects.toBe(failure)
+        expect([...ctx.logger.exporters.keys()]).toEqual(exporters)
+      } else {
+        const failure = new Error('proxy cleanup failed')
+        disposeProxy.mockRejectedValueOnce(failure)
+        await expect(running.dispose()).rejects.toBe(failure)
+        await expect(running.dispose()).rejects.toBe(failure)
+        expect(process.exitCode).toBe(oldExitCode)
+      }
       expect(dispose).toHaveBeenCalledOnce()
       expect(disposeProxy).toHaveBeenCalledOnce()
     } finally {

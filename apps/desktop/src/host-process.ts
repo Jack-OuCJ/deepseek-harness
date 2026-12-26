@@ -4,6 +4,8 @@ import { spawn, type ChildProcess, type Serializable } from 'node:child_process'
 import { DesktopParentAuthentication } from './parent-authentication.ts'
 import { join } from 'node:path'
 import { z } from 'zod'
+import { HarnessError } from '@deepseek-ai/dsh-error'
+import { DEPLOYMENT_CONSENT_MS, deploymentErrorFields, restoreDeploymentError } from './deployment-protocol.ts'
 import type { PlatformSession } from '@deepseek-ai/dsh-deepseek-account'
 import { desktopNodeEnvironment } from './node-environment.ts'
 import { parsePluginOperationRecord, type PluginOperationRecord, type PluginOperationRunId } from '@deepseek-ai/dsh-plugin-manager/diagnostic'
@@ -53,7 +55,11 @@ interface PlatformSessionEvent {
 type DesktopHostEvent = ReadyEvent | FatalEvent | PlatformSessionEvent | {
   readonly type: 'starting'
   readonly runId: PluginOperationRunId
-} | { readonly type: 'shutdown-complete' } | {
+} | { readonly type: 'shutdown-complete' } | { readonly type: 'deployment-complete' } | {
+  readonly type: 'deployment-consent'
+  readonly requestId: number
+  readonly error?: string
+} | {
   readonly type: 'file-drag-resource'
   readonly requestId: number
   readonly resource: { readonly path: string; readonly sha256: string; readonly size: number } | null
@@ -106,6 +112,10 @@ function isDesktopHostEvent(message: unknown): message is DesktopHostEvent {
       return runIdSchema.safeParse(candidate.runId).success
     case 'shutdown-complete':
       return true
+    case 'deployment-complete':
+      return Object.keys(candidate).length === 1
+    case 'deployment-consent':
+      return Number.isSafeInteger(candidate.requestId) && Object.keys(candidate).length === 2
     case 'ready':
       return isOwnedHostUrl(candidate.url)
     case 'platform-session': {
@@ -231,6 +241,8 @@ export class DesktopHostProcess {
   private failureReported = false
   private stopping = false
   private shutdownCompleted = false
+  private deploymentStop: Promise<void> | undefined
+  private deploymentFailure: ((error: Error) => void) | undefined
   private nextControlId = 1
   private readonly controlRequests = new Map<number, {
     resolve: (response: DesktopHostControlResponse) => void
@@ -277,7 +289,14 @@ export class DesktopHostProcess {
     child.stderr?.setEncoding('utf8')
     child.stderr?.on('data', (chunk: string) => { this.stderr = (this.stderr + chunk).slice(-MAX_HOST_DIAGNOSTIC_CHARS) })
     child.stdout?.pipe(process.stdout)
-    const receivers = channels.map(channel => channel.attach(child, {
+    // Feature channels may request termination for invalid IPC, but must not escalate deployment cleanup.
+    const channelChild: DesktopHostChild = {
+      pid: child.pid,
+      get connected() { return child.connected },
+      send: (message, callback) => child.send(message, callback),
+      kill: signal => !this.deploymentStop && child.kill(signal),
+    }
+    const receivers = channels.map(channel => channel.attach(channelChild, {
       fail: (error) => { this.fail(error) },
       stopping: () => this.stopping,
     }))
@@ -296,7 +315,7 @@ export class DesktopHostProcess {
       if (receivers.some(receive => receive(message))) return
       if (!isDesktopHostEvent(message)) {
         this.fail(new Error('dsh desktop host sent an invalid IPC event'))
-        child.kill('SIGTERM')
+        channelChild.kill('SIGTERM')
         return
       }
       if (message.type === 'starting') {
@@ -304,7 +323,7 @@ export class DesktopHostProcess {
           this.runId = message.runId
           void this.#authentication.deliver(child).catch((error: unknown) => {
             this.fail(error instanceof Error ? error : new Error(String(error)))
-            child.kill('SIGTERM')
+            channelChild.kill('SIGTERM')
           })
         }
       }
@@ -314,15 +333,22 @@ export class DesktopHostProcess {
           this.readyResolve({ url: message.url, injections: message.injections, authenticationCookie })
         }, (error: unknown) => {
           this.fail(error instanceof Error ? error : new Error(String(error)))
-          child.kill('SIGTERM')
+          channelChild.kill('SIGTERM')
         })
       }
       else if (message.type === 'platform-session') this.options.onPlatformSession?.(message.session)
-      else if (message.type === 'shutdown-complete') {
-        if (this.stopping) this.shutdownCompleted = true
+      else if (message.type === 'shutdown-complete' || message.type === 'deployment-complete') {
+        const expected = this.deploymentStop ? 'deployment-complete' : 'shutdown-complete'
+        if (this.stopping && message.type === expected) this.shutdownCompleted = true
         else this.fail(new Error('dsh desktop host acknowledged an unrequested shutdown'))
       }
       else if (message.type === 'fatal') {
+        if (this.deploymentStop) {
+          const failure = deploymentErrorFields.safeParse(message)
+          if (failure.success) this.fail(restoreDeploymentError(failure.data))
+          else this.fail(new HarnessError('Invalid deployment failure from Host', 'DESKTOP_DEPLOYMENT_IPC', { cause: failure.error }))
+          return
+        }
         const error = new DesktopHostFatalError(message.message, message.diagnostic)
         // The Host's typed rejection is rebuilt as the cause, so recovery routes on its name and code as it would in the Host.
         const rejected = parseCredentialsDocumentFailure(message.credentialsDocument)
@@ -340,6 +366,7 @@ export class DesktopHostProcess {
     child.once('error', (error) => { this.fail(error) })
     this.exitPromise = new Promise<void>((resolve) => {
       child.once('close', (code) => {
+        this.deploymentFailure = undefined
         const suffix = this.stderr.trim() === '' ? '' : `: ${this.stderr.trim()}`
         if (code !== 0 && code !== null) this.fail(new Error(`dsh desktop host exited with ${String(code)}${suffix}`))
         else this.fail(new Error(`dsh desktop host stopped${suffix}`))
@@ -347,6 +374,23 @@ export class DesktopHostProcess {
       })
     })
     return this.readyPromise
+  }
+
+  /** PID of the connected Host, absent during teardown or after failure. */
+  get pid(): number | undefined {
+    if (!this.child?.connected || this.failureReported || this.stopping) return undefined
+    return this.child.pid
+  }
+
+  /**
+   * @param phrase - One pending connection's exact challenge.
+   * @param signal - Cancel the Host listener when the connection ends or expires.
+   * @returns Completion only for a matching Host reply; rejects on timeout, cancellation or IPC failure.
+   */
+  async approveDeployment(phrase: string, signal: AbortSignal): Promise<void> {
+    const response = await this.control({ type: 'deployment-consent', phrase }, DEPLOYMENT_CONSENT_MS,
+      'Deployment consent expired', 'desktop deployment', signal)
+    if (response.type !== 'deployment-consent') throw new HarnessError('Unexpected consent response', 'DESKTOP_DEPLOYMENT_IPC')
   }
 
   /**
@@ -386,7 +430,8 @@ export class DesktopHostProcess {
 
   private async control(
     request: { readonly type: 'update-tasks'; readonly action: 'inspect' | 'lock' | 'unlock' } | { readonly type: 'quit-inspection' }
-      | { readonly type: 'file-drag-resource'; readonly address: string },
+      | { readonly type: 'file-drag-resource'; readonly address: string }
+      | { readonly type: 'deployment-consent'; readonly phrase: string },
     deadlineMs: number, deadlineMessage: string, operation: string, signal?: AbortSignal,
   ): Promise<DesktopHostControlResponse> {
     const child = this.child
@@ -397,6 +442,9 @@ export class DesktopHostProcess {
     const requestId = this.nextControlId++
     let timer: ReturnType<typeof setTimeout> | undefined
     const abort = (): void => {
+      if (request.type === 'deployment-consent' && child.connected) {
+        child.send({ type: 'deployment-cancel', requestId }, (error) => { if (error) console.error('Desktop consent cancellation failed', error) })
+      }
       if (request.type === 'file-drag-resource' && child.connected) child.send({ type: 'file-drag-cancel', requestId }, (_error) => {
         // The request still rejects locally if the Host has disconnected.
       })
@@ -418,12 +466,42 @@ export class DesktopHostProcess {
   }
 
   /**
-   * Request teardown and await child exit, escalating termination when needed.
-   * @param requireGraceful - Reject update handoff after forced termination or unsuccessful child exit.
+   * Request an acknowledged natural exit without ever escalating to signals.
+   * @returns The same teardown result for all subsequent stops, including failures and timeouts.
+   */
+  stopForDeployment(): Promise<void> {
+    return this.deploymentStop ??= this.requestDeploymentStop()
+  }
+
+  private async requestDeploymentStop(): Promise<void> {
+    const child = this.child
+    if (!child?.connected || !this.exitPromise || this.failureReported || this.stopping) {
+      throw new HarnessError('Desktop Host unavailable for deployment', 'DESKTOP_DEPLOYMENT_IPC')
+    }
+    this.stopping = true
+    this.options.onPlatformSession?.(null)
+    const failed = Promise.withResolvers<never>()
+    this.deploymentFailure = failed.reject
+    const timeout = 60_000
+    const deadline = performance.now() + timeout
+    child.send({ type: 'deployment-shutdown' }, (error) => { if (error) failed.reject(error) })
+    if (!await exitsWithin(Promise.race([this.exitPromise, failed.promise]), timeout) || performance.now() >= deadline) {
+      throw new HarnessError('Host shutdown timed out; deployment cancelled', 'DESKTOP_DEPLOYMENT_TIMEOUT')
+    }
+    this.child = undefined
+    if (!this.shutdownCompleted || child.exitCode !== 0 || child.signalCode !== null) {
+      throw new DesktopHostUncleanExitError('Desktop Host did not confirm a clean deployment shutdown')
+    }
+  }
+
+  /**
+   * Request teardown and await child exit. Join any deployment stop without escalation.
+   * @param requireGraceful - True rejects update handoff after escalation or unsuccessful exit.
    * @returns Completion of owned process teardown. DesktopHostUncleanExitError confirms exit but refuses installation;
    * other failures do not confirm exit.
    */
   async stop(requireGraceful = false): Promise<void> {
+    if (this.deploymentStop) return this.deploymentStop
     const child = this.child
     if (child === undefined) return
     this.stopping = true
@@ -446,6 +524,7 @@ export class DesktopHostProcess {
   }
 
   private fail(error: Error): void {
+    this.deploymentFailure?.(error)
     if (this.runId !== undefined) Object.assign(error, { hostRunId: this.runId })
     this.options.onPlatformSession?.(null)
     this.readyReject(error)
