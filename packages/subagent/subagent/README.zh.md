@@ -254,7 +254,7 @@ Your final answer is delivered automatically if your parent is still online. Inc
 
 #### 模型看到什么
 
-进程内子 agent 的运行时上下文在沙箱策略和审批策略之后包含下方的 `subagent:delegation` 声明。只读角色改为接收[只读提示](#role-instructions-and-tools)。
+进程内子 agent 的运行时上下文在沙箱策略和审批策略之后包含下方的 `subagent:delegation` 声明。只读角色改为接收下文“角色指令与工具”中的只读提示。
 
 ##### 委派范围声明
 
@@ -270,7 +270,6 @@ You are a delegated subagent: your permission scope was fixed when you were star
 
 子级内部前缀稳定：该声明在子 agent 生命周期内绝不变化，因此只写入第一份运行时上下文快照一次。父级侧不会直接使缓存失效；具名工具消费方共同负责请求前缀的任何变化。
 
-<a id="role-instructions-and-tools"></a>
 ### 角色指令与工具
 
 #### 模型看到什么

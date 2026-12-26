@@ -254,7 +254,7 @@ The guidance remains in the child's retained task history. It does not change th
 
 #### What the model sees
 
-The `subagent:delegation` statement follows the sandbox and approval policies in the in-process child's runtime context. Read-only roles receive the [read-only notice](#role-instructions-and-tools) instead.
+The `subagent:delegation` statement follows the sandbox and approval policies in the in-process child's runtime context. Read-only roles receive the read-only notice described under “Role instructions and tools” instead.
 
 ##### The delegation-scope statement
 
@@ -270,7 +270,6 @@ One fixed statement in each child's runtime-context snapshot; none in the parent
 
 Prefix-stable within a child: the statement never changes during the child's lifetime, so it is written once into the first runtime-context snapshot. Parent-side, no direct invalidation; the named tool consumers own any request-prefix changes.
 
-<a id="role-instructions-and-tools"></a>
 ### Role instructions and tools
 
 #### What the model sees
