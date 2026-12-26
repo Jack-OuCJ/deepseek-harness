@@ -18,10 +18,11 @@ export const DESKTOP_BUILD_DIRTY_ENV = 'DSH_DESKTOP_BUILD_DIRTY'
 /**
  * Read the checkout's current commit and whether it carries uncommitted changes.
  * @param {string} repositoryRoot - Directory to inspect.
+ * @param {number} [timeout] - Deadline in milliseconds per Git invocation during deployment.
  * @returns {{ commit: string, dirty: boolean }} The commit being packaged and whether its tree was modified.
  */
-export function readDesktopBuildCommit(repositoryRoot) {
-  const git = (args) => execFileSync('git', args, { cwd: repositoryRoot, encoding: 'utf8' }).trim()
+export function readDesktopBuildCommit(repositoryRoot, timeout) {
+  const git = (args) => execFileSync('git', args, { cwd: repositoryRoot, encoding: 'utf8', timeout }).trim()
   return {
     commit: git(['rev-parse', 'HEAD']),
     dirty: git(['status', '--porcelain', '--untracked-files=normal']) !== '',

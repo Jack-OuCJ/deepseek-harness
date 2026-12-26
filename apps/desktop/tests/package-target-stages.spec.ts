@@ -353,6 +353,8 @@ it.each([['mac-arm64', 'mac-arm64'], ['mac-x64', 'mac']] as const)('selects the 
   await expect(packageTarget(invocation, environment, run)).resolves.toBe(resolve(import.meta.dirname, '..', '.desktop-build', 'targets',
     target, 'unsigned-artifacts', folder, 'DeepSeek Harness.app'))
   expect(stages.at(-1)).toBe('exec tsx scripts/smoke-packaged-runtime.ts --unsigned')
+  const builder = run.run.mock.calls.find(call => call[0].startsWith('exec electron-builder'))
+  expect(builder?.[3].env.DSH_DESKTOP_STAGE_LOCAL).toBe('1')
 })
 
 it.each(['run build --profile local', 'exec tsx scripts/smoke-packaged-runtime.ts --unsigned'])(

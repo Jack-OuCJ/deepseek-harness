@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   DESKTOP_BUILD_COMMIT_ENV,
   DESKTOP_BUILD_DIRTY_ENV,
@@ -38,6 +38,16 @@ describe('desktop build commit', () => {
   it('rejects a tree state that is neither 0 nor 1', () => {
     expect(() => resolveDesktopBuildCommit({ [DESKTOP_BUILD_COMMIT_ENV]: COMMIT, [DESKTOP_BUILD_DIRTY_ENV]: 'yes' }))
       .toThrow(/must be 0 or 1/u)
+  })
+
+  it.skipIf(process.platform !== 'darwin')('bounds the Git check while holding a deployment lock', async () => {
+    const tools = await mkdtemp(join(tmpdir(), 'dsh-git-timeout-'))
+    directories.push(tools)
+    await writeFile(join(tools, 'git'), '#!/bin/sh\nexec /bin/sleep 1\n', { mode: 0o700 })
+    vi.stubEnv('PATH', tools)
+    try {
+      expect(() => readDesktopBuildCommit(tools, 100)).toThrow(expect.objectContaining({ code: 'ETIMEDOUT' }))
+    } finally { vi.unstubAllEnvs() }
   })
 
   it('reads the checkout this repository is in', () => {
