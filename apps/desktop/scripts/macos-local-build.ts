@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { closeSync, lstatSync, mkdirSync, openSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { getSystemErrorMessage } from 'node:util'
+import { LOCAL_MAC_APP } from '../src/local-mac.ts'
 import { installMacOSLocalApp } from './macos-local-install.ts'
 
 const LOCK_EX_NB = 2 | 4 // Darwin LOCK_EX | LOCK_NB.
@@ -25,7 +26,7 @@ async function withPendingBuild<T>(targetRoot: string, action: (directory: strin
 }
 
 function pendingApp(directory: string): string {
-  return join(directory, 'DeepSeek Harness.app')
+  return join(directory, LOCAL_MAC_APP)
 }
 
 /**

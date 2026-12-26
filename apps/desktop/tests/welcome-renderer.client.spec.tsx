@@ -11,7 +11,7 @@ import type { WelcomeSaveResult, WelcomeNotice } from '../src/welcome-api.ts'
 const html = readFileSync(join(import.meta.dirname, '../renderer/welcome.html'), 'utf8')
 afterEach(cleanup)
 
-function mount(language = 'zh-CN', takeNotice = vi.fn<() => Promise<WelcomeNotice | undefined>>().mockResolvedValue(undefined)) {
+function mount(language = 'zh-CN', takeNotice = vi.fn<() => Promise<WelcomeNotice | undefined>>().mockResolvedValue(undefined), localMac = false) {
   cleanup()
   const stopAccount = vi.fn()
   const api = {
@@ -22,7 +22,7 @@ function mount(language = 'zh-CN', takeNotice = vi.fn<() => Promise<WelcomeNotic
     startSignIn: vi.fn(async (): Promise<AccountView> => ({ links: { usageUrl: 'http://localhost/usage', topUpUrl: 'http://localhost/top_up' }, status: 'signed-out', attempt: null })),
     cancelSignIn: vi.fn(async (): Promise<AccountView> => ({ links: { usageUrl: 'http://localhost/usage', topUpUrl: 'http://localhost/top_up' }, status: 'signed-out', attempt: null })),
     copySignInLink: vi.fn(async () => undefined),
-    ...resolveDesktopLocale(language),
+    ...resolveDesktopLocale(language, localMac),
     saveApiKey: vi.fn<(value: string) => Promise<WelcomeSaveResult>>().mockResolvedValue({ ok: true }),
     skip: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
   }
@@ -48,6 +48,18 @@ function mount(language = 'zh-CN', takeNotice = vi.fn<() => Promise<WelcomeNotic
 }
 
 describe('desktop welcome presentation', () => {
+  it.each([['zh-CN', '欢迎使用 olumi'], ['en', 'Welcome to olumi']])('shows the local Mac symbol and %s welcome', (language, greeting) => {
+    const view = mount(language, undefined, true)
+    expect(document.title).toBe('olumi')
+    expect(screen.getByRole('img', { name: 'olumi' }).getAttribute('src')).toBe('assets/M59-Symbol.svg')
+    expect(document.querySelector('picture source[media="(prefers-color-scheme: dark)"]')?.getAttribute('srcset'))
+      .toBe('assets/M59-Mac-Dark.png')
+    expect(screen.getByRole('heading').textContent).toBe(greeting)
+    fireEvent.click(view.button('#api-key'))
+    expect(view.copy()).toContain('DeepSeek')
+    expect(view.copy()).not.toContain('Harness')
+  })
+
   it.each(['zh-CN', 'en'])('renders the %s entry and API-key step', async (language) => {
     const view = mount(language)
     expect(view.document.documentElement.lang).toBe(language)

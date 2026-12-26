@@ -453,7 +453,7 @@ async function main(): Promise<void> {
   const staged = await stageMacOSLocalBuild(root, () => buildDesktop(invocation))
   if (staged !== undefined) {
     console.log(`READY APP: ${staged}`)
-    console.log('Quit DeepSeek Harness Local Dev (⌘Q), then run: pnpm run install:desktop:mac:local')
+    console.log('Quit olumi or DeepSeek Harness Local Dev (⌘Q), then run: pnpm run install:desktop:mac:local')
   }
 }
 

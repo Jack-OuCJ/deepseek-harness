@@ -3,6 +3,18 @@ import { describe, expect, it } from 'vitest'
 import { en, formatDesktopMessage, resolveDesktopLocale, resolveDesktopStartupLocale, ja, zh, es, fr, de, ru, pt } from '../src/locale.ts'
 
 describe('desktop locale dictionaries', () => {
+  it.each(SHIPPED_LOCALE_IDS)('keeps provider names and local Mac branding distinct in %s', (id) => {
+    const { messages } = resolveDesktopLocale(id, true)
+    expect(messages.aboutProduct).toBe('olumi')
+    expect(messages.welcomeTaglineBrand).toBe('olumi')
+    expect(messages.quitTitle).toContain('olumi')
+    expect(messages.startupFailed).toContain('olumi')
+    expect(messages.updateTitle).toContain('olumi')
+    expect(messages.welcomeKeyDescription).toContain('DeepSeek')
+    expect(Object.values(messages).join('\n')).not.toContain('Harness')
+    expect(resolveDesktopLocale(id).messages.aboutProduct).toBe('DeepSeek Harness')
+  })
+
   it('uses the same concise Chinese configuration error in the toast and details', () => {
     for (const message of [zh.updateConfigurationRead, zh.updateConfigurationFormat, zh.updateConfigurationChannel]) {
       expect(message).toBe('配置文件异常，更新已暂停')

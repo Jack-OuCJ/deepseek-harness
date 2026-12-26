@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { inspectFileCommand, installFileCommand, removeFileCommand } from '../src/command-installation.ts'
 import { prepareCommandLink } from '../scripts/prepare-command-link.ts'
+import { repairMovedCommand } from '../scripts/macos-local-command.ts'
 
 const barrier = vi.hoisted(() => ({
   afterRead: undefined as ((path: unknown) => Promise<void>) | undefined,
@@ -90,6 +91,32 @@ describe.skipIf(process.platform === 'win32')('macOS command entry ownership', (
     await symlink('another-command', f.options.destination)
     await expect(installFileCommand(f.options, before.fingerprint)).rejects.toMatchObject({ code: 'ESTALE' })
     expect(await readlink(f.options.destination)).toBe('another-command')
+  })
+
+  it('moves only the recorded Local Dev link and preserves its original backup', async () => {
+    const { root, options } = await fixture()
+    const cli = 'Contents/Resources/runtime/cli'
+    const old = join(root, 'DeepSeek Harness Local Dev.app', cli)
+    const next = join(root, 'olumi.app', cli)
+    for (const directory of [old, next]) {
+      await mkdir(join(directory, 'bin'), { recursive: true })
+      await writeFile(join(directory, 'bin/dsh'), 'desktop\n', { mode: 0o755 })
+    }
+    if (process.platform === 'darwin') await symlink(options.linkHelper, join(next, 'link-entry'))
+    const previous = { ...options, launcher: join(old, 'bin/dsh') }
+    const current = { ...options, launcher: join(next, 'bin/dsh') }
+    await symlink('npm-cli', options.destination)
+    await installFileCommand(previous, (await inspectFileCommand(previous)).fingerprint)
+    await rm(join(root, 'DeepSeek Harness Local Dev.app'), { recursive: true })
+    await repairMovedCommand(root, options.destination)
+    const installed = await inspectFileCommand(current)
+    expect(installed).toMatchObject({ managed: true, available: true, target: current.launcher })
+    await removeFileCommand(current, installed.fingerprint)
+    expect(await readlink(options.destination)).toBe('npm-cli')
+    await unlink(options.destination)
+    await symlink(previous.launcher, options.destination)
+    await repairMovedCommand(root, options.destination)
+    expect(await readlink(options.destination)).toBe(previous.launcher)
   })
 
   it('repairs a moved application without replacing the original backup', async () => {

@@ -15,7 +15,7 @@ function setup(cleanup: (fn: () => void) => void) {
   cleanup(() => { rmSync(root, { recursive: true, force: true }) })
   const record = join(root, 'record')
   mkdirSync(record, { mode: 0o700 })
-  return { root, app: join(root, 'Local.app'), source: join(root, 'Pending.app'), record, db: join(root, 'data.sqlite') }
+  return { root, app: join(root, 'olumi.app'), source: join(root, 'Pending.app'), record, db: join(root, 'data.sqlite') }
 }
 
 const oldCommit = 'a'.repeat(40)
@@ -35,7 +35,7 @@ async function prepare(cleanup: (fn: () => void) => void) {
   const previous = inspectBundle(app)
   const target = inspectBundle(source)
   await backupDeployment(app, [db], record)
-  return { ...paths, previous, target, requireCheckout: vi.fn<() => void>(), requireStopped: vi.fn<() => void>() }
+  return { ...paths, previous, target, requireCheckout: vi.fn<() => void>(), requireStopped: vi.fn<(path: string) => void>() }
 }
 
 describe.skipIf(process.platform !== 'darwin')('macOS Local Dev deployment', () => {
@@ -254,7 +254,7 @@ describe.skipIf(process.platform !== 'darwin')('macOS Local Dev deployment', () 
       if (failure === 'linked parent') {
         const link = join(input.root, 'alias')
         symlinkSync(input.root, link)
-        input.app = join(link, 'Local.app')
+        input.app = join(link, 'olumi.app')
       } else {
         const loader = vi.spyOn(install, 'loadMacOSRename')
         onTestFinished(() => { loader.mockRestore() })
@@ -321,6 +321,33 @@ describe.skipIf(process.platform !== 'darwin')('macOS Local Dev deployment', () 
     expect(inspectBundle(join(record, 'backup', 'previous.app'))).toEqual(previous)
     expect(readFileSync(db)).toEqual(live)
   })
+
+  it.for(['destination occupied', 'damaged candidate'])(
+    'restores the legacy path after a failed migration: %s', async (failure, { onTestFinished }) => {
+      const input = await prepare(onTestFinished)
+      const destination = input.app
+      const legacy = join(input.root, 'DeepSeek Harness Local Dev.app')
+      const rename = await install.loadMacOSRename()
+      rename(destination, legacy, false)
+      input.app = legacy
+      const loader = vi.spyOn(install, 'loadMacOSRename')
+      onTestFinished(() => { loader.mockRestore() })
+      loader.mockResolvedValue((source, path, replacing) => {
+        if (path === destination && failure === 'destination occupied') mkdirSync(destination)
+        rename(source, path, replacing)
+        if (path === destination) writeFileSync(executable(path), 'damaged')
+      })
+      await expect(publishDeployment(input)).rejects.toThrow('previous app restored and verified')
+      expect(inspectBundle(legacy)).toEqual(input.previous)
+      expect(inspectBundle(input.source)).toEqual(input.target)
+      expect(inspectBundle(join(input.record, 'backup', 'previous.app'))).toEqual(input.previous)
+      if (failure === 'destination occupied') expect(readdirSync(destination)).toEqual([])
+      else {
+        expect(existsSync(destination)).toBe(false)
+        expect(input.requireStopped).toHaveBeenLastCalledWith(destination)
+      }
+    },
+  )
 
   it.for(['new process', 'different app', 'rejected rollback', 'damaged restoration'] as const)(
     'reports unconfirmed recovery and preserves both paths after a %s', async (failure, { onTestFinished }) => {

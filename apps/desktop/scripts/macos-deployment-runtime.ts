@@ -2,7 +2,8 @@
 import { execFileSync } from 'node:child_process'
 import { realpathSync } from 'node:fs'
 import { get, type IncomingMessage } from 'node:http'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
+import { LOCAL_MAC_EXECUTABLE } from '../src/local-mac.ts'
 
 const APPLICATIONS = `
 ObjC.import('AppKit');
@@ -53,7 +54,7 @@ function observe(app: string, mode: 'strict' | 'launch') {
   const path = realpathSync(app)
   const data: unknown = JSON.parse(run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', APPLICATIONS, path]))
   if (!data || typeof data !== 'object' || !('exe' in data) || typeof data.exe !== 'string'
-    || dirname(data.exe) !== join(path, 'Contents', 'MacOS') || !('matches' in data) || !Array.isArray(data.matches)) {
+    || data.exe !== join(path, 'Contents', 'MacOS', LOCAL_MAC_EXECUTABLE) || !('matches' in data) || !Array.isArray(data.matches)) {
     throw new Error('Cannot identify Desktop executable')
   }
   if (data.matches.length > 1) throw new Error('Multiple running instances of the target Desktop app')

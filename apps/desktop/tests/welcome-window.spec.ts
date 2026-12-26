@@ -50,6 +50,12 @@ const operations = {
 }
 
 describe('desktop welcome window', () => {
+  it('passes the local Mac presentation to the isolated welcome preload', () => {
+    const options = welcomeWindowOptions('darwin', resolveDesktopLocale('zh-CN', true))
+    expect(options.title).toBe('olumi')
+    expect(options.webPreferences?.additionalArguments).toEqual(['--dsh-welcome-locale=zh-CN', '--dsh-welcome-local-mac'])
+  })
+
   it.each(['darwin', 'win32', 'linux'] as const)('keeps the %s preview fixed-size and sandboxed', (platform) => {
     const options = welcomeWindowOptions(platform, resolveDesktopLocale('zh-CN'))
     expect(options).toMatchObject({

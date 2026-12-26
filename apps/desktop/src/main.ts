@@ -8,10 +8,11 @@ import { isDesktopUpdateChannel } from './settings-file.ts'
 import type { ProductEventMap, ProductEvent } from '@deepseek-ai/dsh-client-product-analytics/types'
 import { WINDOWS_TITLEBAR_HEIGHT } from './windows-layout.ts'
 import { access, readFile, writeFile } from 'node:fs/promises'
-import { dirname, isAbsolute, join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import { startLocalDeployment } from './local-deployment.ts'
+import { LOCAL_MAC_APP, LOCAL_MAC_BRAND, LOCAL_MAC_EXECUTABLE } from './local-mac.ts'
 import { adoptMovedAppImage, installLinuxAppImageEntry } from './linux-appimage-entry.ts'
 import { fileURLToPath } from 'node:url'
 import {
@@ -95,7 +96,7 @@ let shuttingDown = false
  * development restart command. The installer handoff has its own before-quit branch.
  */
 let skipQuitConfirmation = false
-let windowsLanguage: string | undefined = readDesktopLocaleCache(app.getPath('userData'))
+const cachedLanguage = readDesktopLocaleCache(app.getPath('userData'))
 /**
  * Whether the backend has reached ready: false until the first ready, back to
  * false when a restart returns it to starting, frozen during shutdown so a
@@ -115,9 +116,7 @@ if (process.platform === 'linux' && app.isPackaged) {
   })
 }
 
-function currentDesktopLocale(): ReturnType<typeof resolveDesktopLocale> {
-  return resolveDesktopLocale(windowsLanguage ?? app.getLocale())
-}
+let currentDesktopLocale = () => resolveDesktopLocale(cachedLanguage ?? app.getLocale())
 /** Quit without the task confirmation; the caller has already decided the application must stop. */
 function quitWithoutConfirmation(): void {
   skipQuitConfirmation = true
@@ -294,13 +293,21 @@ function platformLoginUrl(authorizeUrl: string): string {
   return url.href
 }
 
+// DocumentTitle appends the build title or a localized brand.localBuild after the session name.
+const productTitles = new Set([
+  'DeepSeek Harness', 'DeepSeek Harness Local Dev', 'DSH Local Build', 'DSH 本地构建', 'DSHローカルビルド',
+  'Compilación local de DSH', 'Version locale de DSH', 'Lokaler DSH-Build', 'Локальная сборка DSH', 'Versão local do DSH',
+])
+
 function createWindow(preload: string, show = false, primary = false): BrowserWindow {
+  const localMac = primary && currentDesktopLocale().localMac
   const window = new BrowserWindow({
     width: 1280,
     height: 820,
     minWidth: 520,
     minHeight: 600,
     show,
+    ...(localMac ? { title: LOCAL_MAC_BRAND } : {}),
     ...(process.platform === 'linux' && primary ? { frame: false, autoHideMenuBar: true } : {}),
     ...(process.platform === 'win32' && primary ? {
       backgroundColor: chromeFallbackFill(),
@@ -331,6 +338,14 @@ function createWindow(preload: string, show = false, primary = false): BrowserWi
       webviewTag: primary,
       devTools: true,
     },
+  })
+  if (localMac) window.on('page-title-updated', (event, title) => {
+    const separator = ' — '
+    const last = title.lastIndexOf(separator)
+    const offset = last === -1 ? 0 : last + separator.length
+    if (!productTitles.has(title.slice(offset))) return
+    event.preventDefault()
+    window.setTitle(title.slice(0, offset) + LOCAL_MAC_BRAND)
   })
   window.webContents.setWindowOpenHandler(({ url }) => {
     if (['http:', 'https:'].includes(new URL(url).protocol)) void shell.openExternal(url)
@@ -447,6 +462,12 @@ async function cleanupDeployment(order: 'serial' | 'parallel', ...steps: (() => 
 
 async function main(): Promise<void> {
   const manifest: unknown = JSON.parse(await readFile(join(app.getAppPath(), 'package.json'), 'utf8'))
+  const localMac = process.platform === 'darwin' && app.isPackaged && typeof manifest === 'object' && manifest !== null
+    && 'dshLocalDeployment' in manifest && manifest.dshLocalDeployment === true
+  const systemLanguages = app.getPreferredSystemLanguages()
+  let locale = cachedLanguage === undefined
+    ? resolveDesktopStartupLocale(null, systemLanguages, localMac) : resolveDesktopLocale(cachedLanguage, localMac)
+  currentDesktopLocale = () => locale
   const defaultChannel = typeof manifest === 'object' && manifest !== null
     && 'dshDesktopUpdateChannel' in manifest && manifest.dshDesktopUpdateChannel === 'develop' ? 'develop' : 'stable'
   const desktopSettings = await readDesktopSettings(app.getPath('userData'), defaultChannel)
@@ -512,10 +533,6 @@ async function main(): Promise<void> {
   let channelState: DesktopChannelState | undefined
   const updatePresentation = (state: DesktopUpdateState) => ({ ...presentDesktopUpdate(state),
     ...(channelState?.error === undefined ? {} : { configurationError: channelState.error }) })
-  const systemLanguages = app.getPreferredSystemLanguages()
-  let locale = windowsLanguage === undefined
-    ? resolveDesktopStartupLocale(null, systemLanguages) : resolveDesktopLocale(windowsLanguage)
-  windowsLanguage = locale.id
   let mandatoryPolicy: DesktopMandatoryUpdatePolicy | undefined
   let mandatoryUI: DesktopMandatoryUpdateWindow | undefined
   let policyAuth: DesktopPolicyTestAuth | undefined
@@ -1028,12 +1045,11 @@ async function main(): Promise<void> {
     const window = mainWindow
     if (window === undefined || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame
       || typeof next !== 'string') return
-    const current = resolveDesktopStartupLocale(next, systemLanguages)
+    const current = resolveDesktopStartupLocale(next, systemLanguages, localMac)
     writeDesktopLocaleCache(app.getPath('userData'), current.id)
     if (current.id === locale.id) return
     locale = current
     platformView.notifyLocaleChanged()
-    windowsLanguage = locale.id
     refreshApplicationMenu()
   })
   ipcMain.handle(DESKTOP_IPC.updatesChannelGet, (event) => {
@@ -1338,7 +1354,7 @@ async function main(): Promise<void> {
   const applicationIconPath = development ? join(app.getAppPath(), 'resources', 'icon-windows.png')
     : join(process.resourcesPath, 'icon.png')
   app.setAboutPanelOptions({
-    applicationName: 'DeepSeek Harness',
+    applicationName: locale.messages.aboutProduct,
     applicationVersion: app.getVersion(),
     // The release has no separate build number; omit Electron's bundle version.
     version: '',
@@ -1349,6 +1365,7 @@ async function main(): Promise<void> {
   // its standard menus and application hide commands declared explicitly.
   // Keep app.name stable: Electron derives its default userData directory from it.
   const darwin = process.platform === 'darwin'
+  const applicationLabel = localMac ? LOCAL_MAC_BRAND : app.name
   // A copy of Electron 44's macOS Edit menu that binds Paste and Match Style to Shift+Command+V
   // (#7782) and keeps Electron's Option+Shift+Command+V as a hidden alias.
   const macEditMenu = (messages: DesktopMessages): MenuItemConstructorOptions => ({ role: 'editMenu', submenu: [
@@ -1375,11 +1392,12 @@ async function main(): Promise<void> {
   const platformMenus = (): MenuItemConstructorOptions[] => darwin
     ? [shortcuts.fileMenu(currentDesktopLocale().messages), macEditMenu(currentDesktopLocale().messages), { role: 'windowMenu' }]
     : [{ role: 'editMenu' }]
-  const hideCommands: MenuItemConstructorOptions[] = darwin
-    ? [{ role: 'hide', label: currentDesktopLocale().messages.hideApplication },
-      { role: 'hideOthers', label: currentDesktopLocale().messages.hideOtherApplications },
-      { role: 'unhide', label: currentDesktopLocale().messages.showAllApplications }, { type: 'separator' }]
+  const hideCommands = (messages: DesktopMessages): MenuItemConstructorOptions[] => darwin
+    ? [{ role: 'hide', label: messages.hideApplication },
+      { role: 'hideOthers', label: messages.hideOtherApplications },
+      { role: 'unhide', label: messages.showAllApplications }, { type: 'separator' }]
     : []
+  const startupMessages = locale.messages
   const quitMenuItem = (): MenuItemConstructorOptions => {
     const { messages } = currentDesktopLocale()
     switch (process.platform) {
@@ -1413,7 +1431,7 @@ async function main(): Promise<void> {
     ] : [],
     { role: 'toggleDevTools', label: currentDesktopLocale().messages.toggleDevToolsMenu },
     { type: 'separator' },
-    ...hideCommands,
+    ...hideCommands(localMac ? locale.messages : startupMessages),
     quitMenuItem(),
   ]
   const devToolsF12Shortcut: MenuItemConstructorOptions = { role: 'toggleDevTools', visible: false, accelerator: 'F12' }
@@ -1427,7 +1445,7 @@ async function main(): Promise<void> {
       // The hidden Quit menu item registers Ctrl+Q for the custom Linux caption.
       if (process.platform === 'linux') return [...windowsDevToolsShortcuts, { ...quitMenuItem(), visible: false }]
       return [{
-        label: darwin ? app.name : currentDesktopLocale().messages.application,
+        label: darwin ? applicationLabel : currentDesktopLocale().messages.application,
         submenu: [...applicationItems(), devToolsF12Shortcut],
       }, ...platformMenus()]
     }
@@ -1736,9 +1754,8 @@ async function main(): Promise<void> {
     const state = await readWelcomeState()
     if (isQuitting() || backend.state.phase !== 'ready') return
     nativeTheme.themeSource = state.themePreference
-    locale = resolveDesktopStartupLocale(state.localePreference, systemLanguages)
+    locale = resolveDesktopStartupLocale(state.localePreference, systemLanguages, localMac)
     writeDesktopLocaleCache(app.getPath('userData'), locale.id)
-    windowsLanguage = locale.id
     refreshApplicationMenu()
     if (!enteredWorkspace && needsWelcome({ loggedIn: state.loggedIn, hasApiKey: state.hasApiKey })) {
       // A later login must retain its own activation policy instead of replaying startup focus.
@@ -1903,12 +1920,12 @@ async function main(): Promise<void> {
       if (app.isPackaged && state.error === 'authentication-required' && !isQuitting()) queuePolicyAuthentication()
     }).catch((error: unknown) => { console.error(error) })
   }
-  if (process.platform === 'darwin' && app.isPackaged && 'dshLocalDeployment' in manifest && manifest.dshLocalDeployment === true
+  if (localMac
     && 'dshBuildDirty' in manifest && manifest.dshBuildDirty === false && 'version' in manifest && typeof manifest.version === 'string'
     && 'dshBuildCommit' in manifest && typeof manifest.dshBuildCommit === 'string' && /^[0-9a-f]{40}$/u.test(manifest.dshBuildCommit)) {
     const home = app.getPath('home')
-    const contents = join(home, 'Applications', 'DeepSeek Harness Local Dev.app', 'Contents')
-    if (dirname(process.execPath) === join(contents, 'MacOS') && app.getAppPath() === join(contents, 'Resources', 'app.asar')
+    const contents = join(home, 'Applications', LOCAL_MAC_APP, 'Contents')
+    if (process.execPath === join(contents, 'MacOS', LOCAL_MAC_EXECUTABLE) && app.getAppPath() === join(contents, 'Resources', 'app.asar')
       && resolveDshHome() === join(home, '.dsh')) {
       deployment = await startLocalDeployment({
         home: resolveDshHome(), version: manifest.version, commit: manifest.dshBuildCommit,
