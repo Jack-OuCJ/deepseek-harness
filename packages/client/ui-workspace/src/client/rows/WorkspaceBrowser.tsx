@@ -12,7 +12,8 @@ import { WorkspaceDialogs } from './WorkspaceDialogs.tsx'
 import { TaskDayArchive } from './TaskDayArchive.tsx'
 import {
   AnimatedRows, HoverCardGroup, IconArchiveCheckOutlineRegular, IconArchiveOffOutlineRegular, IconArchiveOutlineRegular,
-  IconChevronRightOutlineRegular, IconChevronsUpDownOutlineRegular, IconClockOutlineRegular, IconCloseFillRegular,
+  IconChevronDownOutlineRegular, IconChevronRightOutlineRegular, IconChevronUpOutlineRegular,
+  IconChevronsUpDownOutlineRegular, IconClockOutlineRegular, IconCloseFillRegular,
   IconFlatListOutlineRegular, IconFolderCloseRegular, IconProjectAddOutlineRegular,
   IconQueueOutlineRegular, IconSearchOutlineRegular, IconSlidersTwoOutlineRegular,
   IconWorkspaceTreeOutlineRegular, Menu, Tooltip,
@@ -276,7 +277,7 @@ type SessionTreeProps = Pick<
   animationResetKey: string
   groups: readonly GroupNode[]
   parents: ReadonlyMap<string, WorkspaceId | undefined>
-  recent: boolean
+  section: WorkspaceSection | 'recent'
   treeLabel: string
   revealGroup: string | undefined
   /** Explicit persisted group expansion, including descendants in tree mode. */
@@ -350,7 +351,7 @@ Omit<ComponentProps<typeof ProjectRowItem>, 'group' | 'onToggle' | 'onCreate'> &
 /** One section or day owns a tree, its row drags and its Session watermarks. */
 function SessionTree({
   list, startSession, open, preload, workspaces, ungroupedSessionIds,
-  rowState, onLeaveArchivedOnly, groups, parents, recent, treeLabel, revealGroup,
+  rowState, onLeaveArchivedOnly, groups, parents, section, treeLabel, revealGroup,
   workspaceReady, animationResetKey, usePanelInfo, useSessionAccess, useWorkspaceAccess,
   onSessionRenameRequest,
   renderSlot, renderFactorySlot, useContextMenuOpener, useContextMenu,
@@ -359,6 +360,9 @@ function SessionTree({
   setSessionOrder, home, t,
   revealSessionId, onSessionRevealed, shortcuts,
 }: SessionTreeProps) {
+  const recent = section === 'recent'
+  const projects = section === 'projects'
+  const expandKey = projects ? 'sessions.expandProject' : 'sessions.expand'
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
   const current = panelActive ? undefined : currentRowSessionId(list)
   const revealSession = useCallback((node: SessionNode): void => { onSessionRevealed(node.id) }, [onSessionRevealed])
@@ -496,6 +500,7 @@ function SessionTree({
     const collapsed = watermarkRows(group.sessions, baselines.get(group.key) ?? SESSION_WATERMARK_BASE)
     const visible = watermarkRows(group.sessions, watermark)
     const sessionsExpanded = visible.hiddenCount === 0
+    const Chevron = sessionsExpanded ? IconChevronUpOutlineRegular : IconChevronDownOutlineRegular
     if (!recent) rowKeys.push(`workspace:${group.key}`)
     const childRows = group.expanded ? children.map(child => renderGroup(child, depth + 1)) : []
     const sessions = visible.rows
@@ -643,7 +648,7 @@ function SessionTree({
         {collapsed.hiddenCount > 0 && (
           <button
             type="button"
-            className={css.sessionOverflowButton}
+            className={clsx(css.sessionOverflowButton, projects && css.projectOverflow)}
             data-row-key={`overflow:${group.key}`}
             aria-expanded={sessionsExpanded}
             onClick={() => {
@@ -658,9 +663,8 @@ function SessionTree({
               setWatermarkMotionKey(key => key + 1)
             }}
           >
-            {sessionsExpanded
-              ? t('sessions.collapse')
-              : t('sessions.expand', { n: visible.hiddenCount })}
+            {projects && <Chevron size={16} aria-hidden="true" />}
+            {sessionsExpanded ? t('sessions.collapse') : t(expandKey, { n: visible.hiddenCount })}
           </button>
         )}
       </div>
@@ -1299,8 +1303,8 @@ export function WorkspaceBrowser({
       t={t}
     />
   )
-  const renderTree = (key: string) => {
-    const view = key === 'projects' || key === 'recent' ? projects : tasks
+  const renderTree = (section: WorkspaceSection | 'recent', key: string = section) => {
+    const view = section === 'tasks' ? tasks : projects
     const groups = byTree.get(key)
     if (!groups && view.archivedFilter !== 'only' && (byTree.size > 0 || hasPinnedRows)) return null
     return (
@@ -1317,8 +1321,8 @@ export function WorkspaceBrowser({
         workspaces={buckets.get(key) ?? []}
         groups={groups ?? []}
         parents={parents}
-        recent={key === 'recent'}
-        treeLabel={key === 'projects' || key === 'recent' ? t('section.sessions') : taskDayLabel(key, today, t)}
+        section={section}
+        treeLabel={section === 'tasks' ? taskDayLabel(key, today, t) : t('section.sessions')}
         revealGroup={revealTree === key ? revealGroup : undefined}
         ungroupedSessionIds={view.ungrouped}
         workspaceReady={workspaceReady}
@@ -1413,7 +1417,7 @@ export function WorkspaceBrowser({
           <IconChevronRightOutlineRegular className={css.twist} size={12} aria-hidden="true" />
         </button>
         <div className={css.fold} inert={!expanded} aria-hidden={!expanded}>
-          <div className={css.foldBody}>{renderTree(day)}</div>
+          <div className={css.foldBody}>{renderTree('tasks', day)}</div>
         </div>
       </div>
     )
