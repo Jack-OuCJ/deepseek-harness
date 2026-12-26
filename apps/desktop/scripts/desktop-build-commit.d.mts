@@ -13,9 +13,10 @@ export const DESKTOP_BUILD_DIRTY_ENV: 'DSH_DESKTOP_BUILD_DIRTY'
 /**
  * Read the checkout's current commit and whether it carries uncommitted changes.
  * @param repositoryRoot - Directory to inspect.
+ * @param timeout - Deadline in milliseconds per Git invocation during deployment.
  * @returns The commit being packaged and whether its tree was modified.
  */
-export function readDesktopBuildCommit(repositoryRoot: string): DesktopBuildCommit
+export function readDesktopBuildCommit(repositoryRoot: string, timeout?: number): DesktopBuildCommit
 
 /**
  * Resolve the commit a parent packaging process recorded.

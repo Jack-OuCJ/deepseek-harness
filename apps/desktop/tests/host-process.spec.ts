@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { DesktopHostFatalError, DesktopHostProcess, DesktopHostUncleanExitError, QUIT_INSPECTION_DEADLINE_MS, type DesktopHostChannel } from '../src/host-process.ts'
 import { OperationJournal } from '../src/operation-journal.ts'
+import { createSharedTextureChannel } from '../src/shared-texture/channel.ts'
 import { readOperationHistory } from '../src/operation-history.ts'
 import { renderCrashReport } from '../src/crash-report.ts'
 import { credentialsDocumentFailureOf } from '@deepseek-ai/dsh-credentials-local/document-recovery'
@@ -107,7 +108,38 @@ function hostProcess(
   return host
 }
 
+const deploymentCleanups: (() => Promise<void>)[] = []
+
+async function startDeploymentHost(source: string) {
+  const runtime = projectWithHost(`
+    process.on('message', message => {
+      if (message.type === 'fixture-release' && process.connected) process.disconnect()
+    })
+    ${source}
+  `)
+  const host = new DesktopHostProcess(process.execPath, runtime, runtime, {
+    channels: [createSharedTextureChannel(async () => undefined)],
+  })
+  // The fixture owns only IPC. Let the child disconnect: racing its disconnect from both ends can lose 'close'.
+  const fixture: { child?: childProcess.ChildProcess; closed?: Promise<void> } = {}
+  deploymentCleanups.push(async () => {
+    if (fixture.child?.connected) fixture.child.send({ type: 'fixture-release' }, () => { /* IPC may already be closing. */ })
+    await fixture.closed
+  })
+  const spawns = vi.mocked(childProcess.spawn).mock.results
+  const next = spawns.length
+  const ready = host.start()
+  const spawn = spawns[next]
+  if (spawn?.type !== 'return') throw new Error('Deployment Host did not spawn')
+  const child = spawn.value
+  const closed = new Promise<void>(resolve => child.once('close', () => { resolve() }))
+  Object.assign(fixture, { child, closed })
+  await ready
+  return { child, host, closed }
+}
+
 afterEach(async () => {
+  await Promise.all(deploymentCleanups.splice(0).map(cleanup => cleanup()))
   await Promise.all(hosts.splice(0).map(host => host.stop()))
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
@@ -262,6 +294,101 @@ ${HTTP_HOST}`)
       runtime, { channels: [failing] })
     hosts.push(refused)
     await expect(refused.start()).rejects.toThrow('channel refused the Host')
+  })
+
+  it('releases a deployment fixture that fails before readiness', async () => {
+    await expect(startDeploymentHost("process.send({ type: 'fatal', message: 'startup failed' })")).rejects.toThrow('startup failed')
+  })
+
+  it('routes deployment consent to the live child and cancels obsolete requests before a clean exit', async () => {
+    const { host, child } = await startDeploymentHost(`
+      let cancelled = false
+      process.send({ type: 'starting', runId: 'c254ab28-97c9-4382-95e6-2db9c66f98c8' })
+      process.on('message', message => {
+        if (message.type === 'desktop-auth') process.send({ type: 'ready', url: 'http://127.0.0.1:3080/' })
+        if (message.type === 'deployment-cancel') {
+          cancelled = true
+          process.send({ type: 'deployment-consent', requestId: message.requestId })
+        }
+        if (message.type === 'deployment-consent' && message.phrase === 'new' && cancelled) {
+          process.send({ type: 'deployment-consent', requestId: message.requestId })
+        }
+        if (message.type === 'deployment-shutdown') process.send({ type: 'deployment-complete' }, () => process.disconnect())
+        if (message.type === 'shutdown') process.disconnect()
+      })
+    `)
+    expect(host.pid).toBe(child.pid)
+    const previous = new AbortController()
+    const obsolete = host.approveDeployment('old', previous.signal)
+    previous.abort()
+    await expect(obsolete).rejects.toThrow()
+    await host.approveDeployment('new', new AbortController().signal)
+    await host.stopForDeployment()
+    expect(host.pid).toBeUndefined()
+  })
+
+  it.each([
+    { type: 'shutdown-complete' },
+    { type: 'deployment-complete', error: 'failed' },
+    { type: 'shared-texture', requestId: -1 },
+    { type: 'fatal', name: 'FixtureCleanupError', code: 'FIXTURE_FAILED', message: 'cleanup failed' },
+  ])('rejects a zero exit accompanied by a non-deployment or failed acknowledgement: %j', async (reply) => {
+    const { host, child, closed } = await startDeploymentHost(`
+      process.send({ type: 'starting', runId: 'c254ab28-97c9-4382-95e6-2db9c66f98c8' })
+      process.on('message', message => {
+        if (message.type === 'desktop-auth') process.send({ type: 'ready', url: 'http://127.0.0.1:3080/' })
+        if (message.type === 'deployment-shutdown') process.send(${JSON.stringify(reply)}, () => process.disconnect())
+      })
+    `)
+    const kill = vi.spyOn(child, 'kill').mockReturnValue(true)
+    try {
+      const stopped = host.stopForDeployment()
+      if (reply.type === 'fatal') await expect(stopped).rejects.toMatchObject({ name: 'FixtureCleanupError', code: 'FIXTURE_FAILED' })
+      else await expect(stopped).rejects.toThrow()
+      expect(kill).not.toHaveBeenCalled()
+    } finally { kill.mockRestore(); await closed }
+    expect(child.exitCode).toBe(0)
+    expect(child.signalCode).toBeNull()
+  })
+
+  it('does not accept a late deployment exit before a delayed timeout callback', async () => {
+    const { host } = await startDeploymentHost(`
+      process.send({ type: 'starting', runId: 'c254ab28-97c9-4382-95e6-2db9c66f98c8' })
+      process.on('message', message => {
+        if (message.type === 'desktop-auth') process.send({ type: 'ready', url: 'http://127.0.0.1:3080/' })
+        if (message.type === 'deployment-shutdown') process.send({ type: 'deployment-complete' }, () => process.disconnect())
+      })
+    `)
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0)
+    try {
+      const stopped = host.stopForDeployment()
+      clock.mockReturnValue(60_000)
+      await expect(stopped).rejects.toMatchObject({ code: 'DESKTOP_DEPLOYMENT_TIMEOUT' })
+    } finally { clock.mockRestore() }
+  })
+
+  it('never signals a deployment Host that misses its deadline, even after an acknowledgement', async () => {
+    const { host, child } = await startDeploymentHost(`
+      process.send({ type: 'starting', runId: 'c254ab28-97c9-4382-95e6-2db9c66f98c8' })
+      process.on('message', message => {
+        if (message.type === 'desktop-auth') process.send({ type: 'ready', url: 'http://127.0.0.1:3080/' })
+        if (message.type === 'deployment-shutdown') process.send({ type: 'deployment-complete' })
+      })
+    `)
+    const kill = vi.spyOn(child, 'kill')
+    vi.useFakeTimers()
+    try {
+      const ack = new Promise<void>(resolve => child.once('message', () => { resolve() }))
+      const result = expect(host.stopForDeployment()).rejects.toMatchObject({ code: 'DESKTOP_DEPLOYMENT_TIMEOUT' })
+      await ack
+      await vi.advanceTimersByTimeAsync(60_000)
+      await result
+      await expect(host.stop()).rejects.toMatchObject({ code: 'DESKTOP_DEPLOYMENT_TIMEOUT' })
+      expect(kill).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+      kill.mockRestore()
+    }
   })
 
   it('correlates task inspections and admission changes over private IPC', async () => {

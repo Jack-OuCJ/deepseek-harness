@@ -8,7 +8,10 @@ import { isDesktopUpdateChannel } from './settings-file.ts'
 import type { ProductEventMap, ProductEvent } from '@deepseek-ai/dsh-client-product-analytics/types'
 import { WINDOWS_TITLEBAR_HEIGHT } from './windows-layout.ts'
 import { access, readFile, writeFile } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
+import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
+import { HarnessError } from '@deepseek-ai/dsh-error'
+import { startLocalDeployment } from './local-deployment.ts'
 import { adoptMovedAppImage, installLinuxAppImageEntry } from './linux-appimage-entry.ts'
 import { fileURLToPath } from 'node:url'
 import {
@@ -420,6 +423,28 @@ function createWindow(preload: string, show = false, primary = false): BrowserWi
   return window
 }
 
+class DesktopCleanupError extends HarnessError {
+  constructor(readonly errors: readonly unknown[]) {
+    super('Multiple Desktop cleanup operations failed', 'DESKTOP_DEPLOYMENT_CLEANUP')
+  }
+}
+
+/** Run every cleanup, preserving dependency order and all failure identities, including synchronous throws. */
+async function cleanupDeployment(order: 'serial' | 'parallel', ...steps: (() => Promise<void> | void)[]): Promise<void> {
+  const failures: unknown[] = []
+  const run = async (step: () => Promise<void> | void): Promise<void> => {
+    try { await step() }
+    catch (error) {
+      if (error instanceof DesktopCleanupError) failures.push(...error.errors)
+      else failures.push(error)
+    }
+  }
+  if (order === 'parallel') await Promise.all(steps.map(run))
+  else for (const step of steps) await run(step)
+  if (failures.length === 1) throw failures[0]
+  if (failures.length > 1) throw new DesktopCleanupError(failures)
+}
+
 async function main(): Promise<void> {
   const manifest: unknown = JSON.parse(await readFile(join(app.getAppPath(), 'package.json'), 'utf8'))
   const defaultChannel = typeof manifest === 'object' && manifest !== null
@@ -449,6 +474,8 @@ async function main(): Promise<void> {
   let hostEnvironment: NodeJS.ProcessEnv = process.env
   const prepareHostEnvironment = async (): Promise<void> => { hostEnvironment = await loginShell }
   let quitting = false
+  let deployment: Awaited<ReturnType<typeof startLocalDeployment>> | undefined
+  let deploying = false
   let startup: Promise<void> | undefined
   let workspaceRecovery: Promise<void> | undefined
   let mainWindow: BrowserWindow | undefined
@@ -676,6 +703,9 @@ async function main(): Promise<void> {
       },
       stop: async () => {
         analyticsEnabled = false
+        if (deploying) {
+          return cleanupDeployment('serial', () => { stopAccount?.() }, () => host.stopForDeployment(), () => textures.dispose())
+        }
         stopAccount?.()
         try { await host.stop(requireCleanStop) }
         catch (error) {
@@ -689,10 +719,15 @@ async function main(): Promise<void> {
       },
       updateTasks: (action: 'inspect' | 'lock' | 'unlock') => host.updateTasks(action),
       inspectQuit: () => host.inspectQuit(),
+      get hostPid() { return host.pid },
+      approve: (phrase: string, signal: AbortSignal) => host.approveDeployment(phrase, signal),
       resolveDragResource: (address: string, signal?: AbortSignal) => host.resolveDragResource(address, signal),
     }
   }, (state) => {
-    if (state.phase !== 'ready') setDockUnreadCount(0)
+    if (state.phase !== 'ready') {
+      deployment?.cancel()
+      setDockUnreadCount(0)
+    }
     if (state.phase === 'error') reportFatal(state.failure, 'host')
     else if (!shuttingDown) backendReady = state.phase === 'ready'
   })
@@ -713,6 +748,7 @@ async function main(): Promise<void> {
   const publishUpdate = (state: DesktopUpdateState): DesktopUpdateState => {
     updateJournal?.state(state)
     updateState = state
+    if (state.phase === 'installing' || state.phase === 'downloading' || state.phase === 'verifying') deployment?.cancel()
     mandatoryUI?.sync()
     for (const window of BrowserWindow.getAllWindows()) {
       window.webContents.send(DESKTOP_IPC.updatesPresentation, updatePresentation(state))
@@ -1760,30 +1796,41 @@ async function main(): Promise<void> {
     if (process.platform !== 'darwin') app.quit()
   })
   if (process.platform !== 'win32') powerMonitor.on('shutdown', () => { sessionEnding = true })
-  const finishQuit = (): void => {
+  const finishQuit = (): Promise<void> => {
     quitting = true
     shuttingDown = true
-    updateJournal?.action('quit-requested')
-    quitConfirmation.dispose()
-    backgroundNotice?.dispose()
-    tray?.dispose()
-    stopAccount?.()
-    if (welcomeWindow !== undefined && !welcomeWindow.isDestroyed()) welcomeWindow.hide()
-    if (mainWindow !== undefined && !mainWindow.isDestroyed()) mainWindow.hide()
-    updateSchedule.dispose()
-    updateDialog.dispose()
-    mandatoryUI?.dispose()
-    void Promise.all([stopOperationReports(), Promise.resolve(mandatoryPolicy?.dispose()).then(() => policyAuth?.dispose()),
-      backend.close().then(async () => { await operationJournal?.drain(500) }, async (error: unknown) => {
-        await operationJournal?.drain(500)
-        throw error
-      }),
-      platformView.dispose(),
-      disposeFileDrag(),
-    ].map(cleanup => cleanup.catch((error: unknown) => { console.error(error) })))
+    const closeWindows = (): void => {
+      updateJournal?.action('quit-requested')
+      quitConfirmation.dispose()
+      backgroundNotice?.dispose()
+      tray?.dispose()
+      if (!deploying) stopAccount?.()
+      if (welcomeWindow !== undefined && !welcomeWindow.isDestroyed()) welcomeWindow.hide()
+      if (mainWindow !== undefined && !mainWindow.isDestroyed()) mainWindow.hide()
+      updateSchedule.dispose()
+      updateDialog.dispose()
+      mandatoryUI?.dispose()
+    }
+    const drain = async (): Promise<void> => {
+      const drained = await operationJournal?.drain(500)
+      if (deploying && drained === false) throw new HarnessError('Desktop operation journal did not drain', 'DESKTOP_DEPLOYMENT_CLEANUP')
+    }
+    if (deploying) {
+      return cleanupDeployment('parallel', closeWindows, stopOperationReports,
+        () => cleanupDeployment('serial', () => mandatoryPolicy?.dispose(), () => policyAuth?.dispose()),
+        () => cleanupDeployment('serial', () => backend.close(), drain),
+        () => platformView.dispose(), disposeFileDrag)
+    }
+    closeWindows()
+    const cleanups = [stopOperationReports(), Promise.resolve(mandatoryPolicy?.dispose()).then(() => policyAuth?.dispose()),
+      backend.close().then(drain, async (error: unknown) => { await drain(); throw error }), platformView.dispose(), disposeFileDrag()]
+    if (deployment) cleanups.push(deployment.close())
+    return Promise.all(cleanups.map(cleanup => cleanup.catch((error: unknown) => { console.error(error) })))
       .then(() => { app.quit() })
   }
   app.on('before-quit', (event) => {
+    if (deploying) { event.preventDefault(); return }
+    deployment?.cancel()
     if (shellInstallerOwnsQuit) {
       shuttingDown = true
       quitConfirmation.dispose()
@@ -1798,14 +1845,14 @@ async function main(): Promise<void> {
     }
     if (quitting) return
     event.preventDefault()
-    if (skipQuitConfirmation || sessionEnding) { finishQuit(); return }
+    if (skipQuitConfirmation || sessionEnding) { void finishQuit(); return }
     void quitConfirmation.confirm().then((approved) => {
       if (quitting || shellInstallerOwnsQuit) return
-      if (approved) { finishQuit(); return }
+      if (approved) { void finishQuit(); return }
       // Keep a live Linux welcome window hidden or minimized when a tray quit is cancelled.
       if (process.platform === 'linux' && welcomeWindow !== undefined && !welcomeWindow.isDestroyed()) return
       if (!enteredWorkspace && !recovery.active) void showWelcome().catch((error: unknown) => { reportFatal(error, 'main') })
-    }).catch((error: unknown) => { console.error(error); if (!quitting && !shellInstallerOwnsQuit) finishQuit() })
+    }).catch((error: unknown) => { console.error(error); if (!quitting && !shellInstallerOwnsQuit) void finishQuit() })
   })
 
   mainWindow = createMainWindow()
@@ -1855,6 +1902,34 @@ async function main(): Promise<void> {
     void mandatoryPolicy.check('launch').then((state) => {
       if (app.isPackaged && state.error === 'authentication-required' && !isQuitting()) queuePolicyAuthentication()
     }).catch((error: unknown) => { console.error(error) })
+  }
+  if (process.platform === 'darwin' && app.isPackaged && 'dshLocalDeployment' in manifest && manifest.dshLocalDeployment === true
+    && 'dshBuildDirty' in manifest && manifest.dshBuildDirty === false && 'version' in manifest && typeof manifest.version === 'string'
+    && 'dshBuildCommit' in manifest && typeof manifest.dshBuildCommit === 'string' && /^[0-9a-f]{40}$/u.test(manifest.dshBuildCommit)) {
+    const home = app.getPath('home')
+    const contents = join(home, 'Applications', 'DeepSeek Harness Local Dev.app', 'Contents')
+    if (dirname(process.execPath) === join(contents, 'MacOS') && app.getAppPath() === join(contents, 'Resources', 'app.asar')
+      && resolveDshHome() === join(home, '.dsh')) {
+      deployment = await startLocalDeployment({
+        home: resolveDshHome(), version: manifest.version, commit: manifest.dshBuildCommit,
+        host() {
+          const host = backend.host
+          const hostPid = host?.hostPid
+          if (quitting || shuttingDown || recovery.active || sessionEnding || quitConfirmation.busy
+            || shellInstallerOwnsQuit || requireCleanStop || promptOperation || isMandatory() || updateDialog.isOpen
+            || updateState.phase === 'installing' || updateState.phase === 'downloading' || updateState.phase === 'verifying') return undefined
+          if (backend.state.phase === 'starting') return 'starting'
+          if (!host || !hostPid || !hostUrl) return undefined
+          const port = Number(new URL(hostUrl).port)
+          if (!port) return undefined
+          return { hostPid, port, approve: host.approve }
+        },
+        quit() { deploying = true; return finishQuit() },
+        exit() { deploying = false; app.quit() },
+      }).catch((error: unknown) => { console.error('Local Dev deployment unavailable; use manual installation', error); return undefined })
+      if (isQuitting()) { await deployment?.close(); return }
+      app.once('will-quit', () => { void deployment?.close().catch(console.error) })
+    }
   }
   automaticCheck()
   await reconcileBackend().catch(() => undefined)

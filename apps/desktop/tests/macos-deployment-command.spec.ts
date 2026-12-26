@@ -1,0 +1,28 @@
+/** Run only the generated continuation with a harmless entry and isolated home. */
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it } from 'vitest'
+import { createDeploymentCommand } from '../scripts/macos-deployment-command.ts'
+
+it.skipIf(process.platform !== 'darwin')('runs the pinned interpreter once, preserving a failure through tee', ({ onTestFinished }) => {
+  const root = mkdtempSync(join(tmpdir(), "dsh's deployment-"))
+  onTestFinished(() => { rmSync(root, { recursive: true, force: true }) })
+  const entry = join(root, 'probe.mjs')
+  // Core Foundation can initialize its own encoding variable even under env -i.
+  writeFileSync(entry, `const keys = Object.keys(process.env).filter(key => key !== '__CF_USER_TEXT_ENCODING')
+console.log(JSON.stringify([keys.sort(), ...process.argv.slice(2)])); process.exitCode = 23`)
+  const database = join(root, "DB's $(echo wrong).db")
+  const { record, script } = createDeploymentCommand(root, process.cwd(), entry, [database])
+  expect(statSync(record).mode & 0o777).toBe(0o700)
+  const run = () => spawnSync('/bin/bash', [script], { encoding: 'utf8', timeout: 10_000, env: {
+    ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '--invalid-test-option', GIT_DIR: root,
+    API_KEY: 'fake', ACCESS_TOKEN: 'fake', PASSWORD: 'fake', SECRET: 'fake',
+  } })
+  const first = run()
+  expect(first.status, first.stderr).toBe(23)
+  expect(JSON.parse(first.stdout)).toEqual([['HOME', 'PATH'], record, database])
+  expect(run().status).not.toBe(23)
+  expect(readFileSync(join(record, 'deployment.log'), 'utf8')).toBe(first.stdout)
+})

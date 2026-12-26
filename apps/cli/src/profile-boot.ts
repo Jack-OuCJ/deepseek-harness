@@ -13,7 +13,8 @@
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { FiberState, type Context } from '@deepseek-ai/cordis'
+import { Context, FiberState } from '@deepseek-ai/cordis'
+import { HarnessError } from '@deepseek-ai/dsh-error'
 import {
   boot, getDshRuntimeVersion,
   readProfilePatches,
@@ -275,10 +276,16 @@ export function userAgentProfile(name: string): string {
  * Boot one profile invocation end to end and leave process lifetime to the
  * mounted plugins (or to a one-shot runner the composition mounts).
  * @param options - environment snapshot, profile name, overlays, and the booted app's own arguments.
- * @returns the settled root context and the shutdown controller.
+ * @returns The settled context, bounded shutdown controller and shared `dispose` operation.
+ *   Application owners can await `dispose` to release the tree and proxy without scheduling process exit;
+ *   repeated calls share the same result. Rejects on error logs during teardown or prior shutdown.
  * @throws after disposing startup resources; cleanup failures retain the original error.
  */
-export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Context; shutdown: ProcessShutdown }> {
+export async function runProfile(options: RunProfileOptions): Promise<{
+  ctx: Context
+  shutdown: ProcessShutdown
+  dispose: () => Promise<void>
+}> {
   // Model providers see which profile sent a request.
   process.env.DSH_USER_AGENT_SUFFIX = `dsh-profile/${userAgentProfile(options.profile)}`
   // Before the first plugin mounts and before anything can issue a request: Node's fetch ignores the
@@ -292,9 +299,23 @@ export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Con
 
   const app: { current?: Context } = {}
   let disposal: Promise<void> | undefined
-  const dispose = (): Promise<void> => disposal ??= (async () => {
+  const dispose = (owner?: Context): Promise<void> => disposal ??= (async () => {
     const failures: unknown[] = []
-    for (const release of [() => app.current?.fiber.dispose(), disposeProxy]) {
+    // Cordis reports disposer exceptions through its logger. As in boot(), the sink must outlive the tree.
+    const diagnostics = owner && new Context()
+    if (owner && diagnostics) {
+      diagnostics.logger = owner.logger
+      diagnostics.logger.exporter({
+        levels: { default: 0 },
+        export({ type, args }) {
+          if (type !== 'error') return
+          const reason: unknown = args[0]
+          failures.push(reason instanceof Error ? reason
+            : new HarnessError('Plugin reported a cleanup error', 'PROFILE_CLEANUP_FAILED', { cause: args }))
+        },
+      })
+    }
+    for (const release of [() => app.current?.fiber.dispose(), () => diagnostics?.fiber.dispose(), disposeProxy]) {
       try { await release() } catch (error) { failures.push(error) }
     }
     if (failures.length === 1) throw failures[0]
@@ -357,7 +378,15 @@ export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Con
       && ctx.get('loader') !== undefined) {
       appReady.commit()
     }
-    return { ctx, shutdown }
+    let owned: Promise<void> | undefined
+    const disposeOwned = (): Promise<void> => {
+      if (owned) return owned
+      if (disposal || ctx.fiber.state !== FiberState.ACTIVE) {
+        return Promise.reject(new HarnessError('Profile already stopping; cannot verify cleanup', 'PROFILE_SHUTDOWN_CONFLICT'))
+      }
+      return owned = dispose(ctx)
+    }
+    return { ctx, shutdown, dispose: disposeOwned }
   } catch (error) {
     try { await dispose() } catch (cleanupError) {
       throw new AggregateError([error, cleanupError], 'dsh: profile startup and cleanup failed')

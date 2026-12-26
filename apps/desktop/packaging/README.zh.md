@@ -220,6 +220,12 @@ pnpm run package:desktop:mac:x64:unsigned
 
 运行 `pnpm run package:desktop:mac:local`，为当前主机架构构建并暂存应用，不生成 DMG，也不改动已安装的应用。构建时可以继续用旧版。打包后的运行时检查通过后，终端会打印安装命令。退出旧版，再在同一仓库运行 `pnpm run install:desktop:mac:local`，即可替换 `~/Applications/DeepSeek Harness Local Dev.app`，无需重新构建。这个路径只需固定到 Dock 一次。构建失败后没有待安装的应用；安装失败时旧版仍留在原处，暂存的新包可重试安装。
 
+通过聊天授权替换时，新旧版本都必须在干净的工作树中使用 `package:desktop:mac:local` 构建。若当前版本不支持部署，首次请按上文手动安装。使用默认 Harness 主目录，并确保 Mac 账户、仓库和 Desktop 配置档可信。暂存成功且插件兼容性检查通过后，在同一仓库运行 `pnpm run deploy:desktop:mac:local`。若还有其他 SQLite 数据库（包括未打开的库），在命令后逐个追加绝对路径。助手也会自动识别 Desktop Host 已打开的 `.db`、`.db3`、`.sqlite` 和 `.sqlite3` 文件。
+
+命令打印本次私有记录目录，并在后台用终端打开一次性脚本。读取该目录的 `deployment.log`，把确认行原样转给用户。**退出会中断运行中的任务。** 要授权，请在十分钟内以机主身份通过此 Desktop 的普通聊天单独发送这一行，也可从已配对的手机发送。访客消息、命令和引用回复无效。授权仅用于本次连接和构建。助手须在五分钟内完成备份核验并请求正常退出。断连、备份失败或无法确认正常退出时，助手停止安装，不强制退出。
+
+助手在 `backup/` 中保存并校验旧版应用副本和各数据库的独立一致性快照。交换应用包后，助手只重开一次，核验新进程、运行版本、提交和 Host 服务后才写入 `success.json`。安装失败时，查看日志中的旧版核验结果或恢复路径。恢复状态不明时不要重开。启动或服务核验失败时，先确认应用运行状态再重试。不要用数据库快照覆盖正在使用的数据。请妥善保管记录目录，不再需要恢复时再删除。
+
 这些命令忽略 `.env.macos` 和继承的发布配置，使用 `com.deepseek.harness` 作为应用 ID，并省略自动更新和强制更新配置。构建工具、标准网络代理与 `DSH_DESKTOP_NPM_REGISTRY` 仍可从 shell 提供。它们跳过 Developer ID 签名、Apple 公证、临时签名钥匙串和公证代理修改。Electron 使用无需证书的本地 ad-hoc 签名，以便修改后的可执行文件能够运行；DMG 不签名。准备阶段和组装后的应用仍执行运行时完整性与冒烟检查。本地构建不生成更新源、ZIP 或发布完成记录，上传命令无法发布这些产物。macOS 可能要求在“系统设置 → 隐私与安全性”中批准打开未经公证的应用。这类构建不放入 Computer Use helper，Computer Use 准备时会报告 helper 缺失。
 
 <a id="macos-release-signing"></a>

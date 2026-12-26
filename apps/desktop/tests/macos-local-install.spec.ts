@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { installMacOSLocalApp } from '../scripts/macos-local-install.ts'
-import { installStagedMacOSBuild, stageMacOSLocalBuild } from '../scripts/macos-local-build.ts'
+import { installStagedMacOSBuild, stageMacOSLocalBuild, withStagedMacOSBuild } from '../scripts/macos-local-build.ts'
 
 function writeApp(path: string, version: string, identifier = 'com.deepseek.harness'): string {
   const contents = join(path, 'Contents')
@@ -94,6 +94,19 @@ it.skipIf(process.platform !== 'darwin')('allows a retry of the same verified ap
   writeApp(installed, 'old')
   await expect(installStagedMacOSBuild(target, applications)).resolves.toBe(installed)
   expect(readFileSync(join(installed, 'Contents', 'new'), 'utf8')).toBe('new')
+})
+
+it.skipIf(process.platform !== 'darwin')('holds the staged build across consent and releases it on cancellation', async ({ onTestFinished }) => {
+  const { root, applications } = setup(onTestFinished)
+  const target = join(root, 'target')
+  const output = writeApp(join(root, 'First.app'), 'new')
+  const staged = await stageMacOSLocalBuild(target, async () => output)
+  await expect(withStagedMacOSBuild(target, async (path) => {
+    expect(path).toBe(staged)
+    await expect(installStagedMacOSBuild(target, applications)).rejects.toThrow('Cannot lock')
+    throw new Error('cancelled')
+  })).rejects.toThrow('cancelled')
+  await expect(withStagedMacOSBuild(target, async path => path)).resolves.toBe(staged)
 })
 
 it.skipIf(process.platform !== 'darwin')('refuses to install from another process while packaging owns the pending build', async ({ onTestFinished }) => {

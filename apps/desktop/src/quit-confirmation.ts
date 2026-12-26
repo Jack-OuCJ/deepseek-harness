@@ -42,6 +42,9 @@ export class DesktopQuitConfirmation {
   /** @param options - Locale, inspection, and native dialog collaborators. */
   constructor(private readonly options: DesktopQuitConfirmationOptions) {}
 
+  /** An ordinary quit owns the decision from inspection through the native reply. */
+  get busy(): boolean { return this.pending !== undefined }
+
   /**
    * Decide whether the quit may proceed. The inspection runs once per decision; work that starts or ends
    * while the confirmation is open does not change its copy, and approval never re-inspects.

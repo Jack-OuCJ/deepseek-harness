@@ -27,8 +27,8 @@ id: 2026-12-05-title-compaction-speed
 baseline: false
 changes:
   - root: "event:compaction/summary"
-    previous: "2026-09-16-session-format-v4"
-    after: "4f8b6e6a9e4c7b8824ddb1503c945132ee822d99b85014d8b5c5a920dd00c2ac"
+    previous: "2026-12-13-compaction-summary-request-omissions"
+    after: "72b3739d6d3d1f5c172fa1bc03dec36cb908e66d18a6dfbf3899ae22ff7f8a17"
     decision: same-version
   - root: "event:session/title-llm-request"
     previous: "2026-11-25-latest-reminder-source"

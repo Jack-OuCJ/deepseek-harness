@@ -3,6 +3,7 @@
 import { delimiter, isAbsolute, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { randomUUID } from 'node:crypto'
+import { HarnessError } from '@deepseek-ai/dsh-error'
 import type { PluginOperationRunId } from '@deepseek-ai/dsh-plugin-manager/diagnostic'
 import { formatFatalDiagnostic, formatFatalMessage } from './fatal-diagnostic.ts'
 import { credentialsDocumentFailureOf } from '@deepseek-ai/dsh-credentials-local/document-recovery'
@@ -15,7 +16,7 @@ import { localDragResource } from './file-drag.ts'
 import * as sharedTexture from './shared-texture.ts'
 
 import { installDesktopUpdateTaskControl } from './update-tasks.ts'
-import { installDesktopQuitInspection } from './quit-inspection.ts'
+import { installDesktopQuitInspection, watchDeploymentConsent } from './quit-inspection.ts'
 import { installPlatformSessionPublisher } from './platform-session.ts'
 import { installOperationDiagnostics } from './operation-diagnostics.ts'
 import { DesktopAuthenticationEnd, receiveDesktopSecret } from './authentication.ts'
@@ -80,9 +81,28 @@ async function main(): Promise<void> {
     updateTasks?: ReturnType<typeof installDesktopUpdateTaskControl>
     quitInspection?: ReturnType<typeof installDesktopQuitInspection>
   } = {}
-  const stop = (): Promise<void> => stopping ??= (async () => {
+  let consent: { requestId: number; cancel: () => void } | undefined
+  const stop = (deployment = false): Promise<void> => stopping ??= (async () => {
+    consent?.cancel()
     for (const abort of dragReads.values()) abort.abort()
     await Promise.allSettled(dragTasks)
+    if (deployment) {
+      // The ordinary shutdown controller can exit on a deadline, even while disposal is pending.
+      try {
+        const running = await application
+        await running.dispose()
+        await send({ type: 'deployment-complete' })
+      } catch (error) {
+        process.exitCode = 1
+        console.error('Desktop deployment shutdown failed', error)
+        const { name, code } = error instanceof HarnessError ? error
+          : new HarnessError('Desktop Host cleanup failed', 'DESKTOP_DEPLOYMENT_HOST_CLEANUP', { cause: error })
+        await send({ type: 'fatal', name, code, message: 'Desktop Host cleanup failed; deployment cancelled' }).catch(console.error)
+      } finally {
+        if (process.connected) process.disconnect()
+      }
+      return
+    }
     // Startup failure is reported by main; shutdown only owns a tree that booted.
     const running = await application.catch(() => undefined)
     await running?.shutdown.shutdown(0)
@@ -95,6 +115,24 @@ async function main(): Promise<void> {
   process.on('message', (message: unknown) => {
     if (typeof message !== 'object' || message === null || !('type' in message)) return
     if (message.type === 'shutdown') { void stop(); return }
+    if (message.type === 'deployment-shutdown') { void stop(true); return }
+    if (message.type === 'deployment-consent' || message.type === 'deployment-cancel') {
+      if (stopping || !control.quitInspection || !('requestId' in message) || typeof message.requestId !== 'number'
+        || !Number.isSafeInteger(message.requestId)) return
+      const { requestId } = message
+      if (message.type === 'deployment-cancel') {
+        if (consent?.requestId === requestId) { consent.cancel(); consent = undefined }
+        return
+      }
+      if (!('phrase' in message) || typeof message.phrase !== 'string' || !message.phrase || message.phrase.length > 512) return
+      consent?.cancel()
+      const cancel = watchDeploymentConsent(ctx, message.phrase, () => {
+        consent = undefined
+        void send({ type: 'deployment-consent', requestId }).catch(console.error)
+      })
+      consent = { requestId, cancel }
+      return
+    }
     if (message.type === 'file-drag-cancel') {
       if ('requestId' in message && typeof message.requestId === 'number') dragReads.get(message.requestId)?.abort()
       return
