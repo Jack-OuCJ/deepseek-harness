@@ -19,7 +19,7 @@ import { scopeTarget, type Scoped } from '@deepseek-ai/dsh-scope'
 import { publicJob, renderModelDelta, statusLine } from './render.ts'
 import type { PublicJobSnapshot } from './render.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'tool-jobs': { kind: 'tool-jobs' } & ContextFormed
   }

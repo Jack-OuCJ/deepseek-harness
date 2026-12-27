@@ -15,7 +15,18 @@ describe('SidebarRight.module.css', () => {
     expect(css).toMatch(new RegExp(String.raw`\.panel:not\(\[data-sidebar-right-open\]\)\s*\{\s*${distance}\s*}`))
     expect(css).toMatch(new RegExp(String.raw`\.panel:not\(\[data-sidebar-right-open\]\) ${host},[^{}]*\{`
       + String.raw`\s*transform: translateX\(var\(--dsh-sidebar-width\)\);\s*visibility: hidden;\s*}`))
+    expect(css.match(/--dsh-sidebar-width:\s*var\(/g)).toHaveLength(1)
+    expect(css).toMatch(new RegExp(String.raw`\.panel \[data-dockkit-content\],\s*`
+      + String.raw`\.panel \[data-dockkit-empty\] > \[data-dockkit-pane\]\s*\{\s*--dsh-sidebar-width: initial;`))
+  })
+
+  it('shows newly mounted docked items in place without a starting offset', () => {
     expect(css).not.toContain('@starting-style')
+    expect(css).not.toContain('[data-sidebar-right-opening]')
+  })
+
+  it('never slides docked items regardless of motion preference', () => {
+    expect(css).not.toMatch(new RegExp(String.raw`${host}[^{}]*\{[^{}]*transition(?:-property)?:`))
   })
 
   it('draws the reveal glow inside a docked pane above sticky code banners, and outside a floating panel over its own shadow', () => {

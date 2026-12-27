@@ -4,7 +4,10 @@ import { apply, Config } from '../src/index.ts'
 
 describe('ui-workspace host', () => {
   it('keeps fifteen recent views by default and rejects a negative or fractional limit', () => {
-    expect(Config({}).recentViewLimit?.get()).toBe(15)
+    const config = Config({})
+    expect(config.recentViewLimit?.get()).toBe(15)
+    expect(config.searchRetryMs?.get()).toBe(2_000)
+    expect(config.searchRetryMaxMs?.get()).toBe(30_000)
     expect(Config({ recentViewLimit: 3 }).recentViewLimit?.get()).toBe(3)
     expect(Config({ recentViewLimit: 0 }).recentViewLimit?.get()).toBe(0)
     expect(() => Config({ recentViewLimit: -1 })).toThrow()

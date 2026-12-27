@@ -9,7 +9,7 @@ English | [中文](2026-12-05-title-compaction-speed.zh.md)
 
 ## Summary
 
-Records the effective speed for automatic title requests and dispatched compaction requests in their existing auxiliary log events.
+Records the effective speed of automatic title requests and dispatched compaction requests in the existing events, including requests with image references that carry logical viewport dimensions.
 
 ## Table of Contents
 
@@ -27,24 +27,24 @@ id: 2026-12-05-title-compaction-speed
 baseline: false
 changes:
   - root: "event:compaction/summary"
-    previous: "2026-12-13-compaction-summary-request-omissions"
-    after: "72b3739d6d3d1f5c172fa1bc03dec36cb908e66d18a6dfbf3899ae22ff7f8a17"
+    previous: "2026-12-16-browser-screenshot-css-viewport"
+    after: "1ce6a36b08292146da1a202589de101021868edba2ae8989b1f27608e422db0d"
     decision: same-version
   - root: "event:session/title-llm-request"
-    previous: "2026-11-25-latest-reminder-source"
-    after: "3c384d863972890b4618e06a06caceff9571b6c635a88f22e2175b984955b22b"
+    previous: "2026-12-16-browser-screenshot-css-viewport"
+    after: "c73df4e12a2f326093113074d82f818b690cf77d0a4cffbd6efa638650ee5905"
     decision: same-version
 ```
 
 <a id="compatibility"></a>
 ## Compatibility
 
-Existing V4 title and compaction events remain readable with no speed field. Older readers retain the additional event data and can replay the same title and checkpoint content. Speed is request audit data and does not enter the conversation surface or select a speed on resume.
+The speed field is optional. Readers of existing V4 events can replay the title and summary without it. Older readers retain the extra request metadata and read the same title and checkpoint content. This field describes the dispatched request and does not select the speed on resume. The image coordinate space stays independent of speed.
 
 <a id="verification"></a>
 ## Verification
 
-The focused Vitest suites for title providers, compaction, and LLM runtime passed 430 tests. Captured adapter requests and persisted events cover Ultrafast inheritance, Standard fallback for Fast-only models, and field omission on models without speed capability.
+The model-switch-compaction recorded Session replay passed with Standard on the initial request and Ultrafast on the switched request and the compaction summary. The title and compaction tests cover speed inheritance, Standard fallback and omission on models without speed support.
 
 <a id="dev-note"></a>
 ## Dev Note

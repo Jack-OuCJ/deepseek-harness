@@ -6,7 +6,7 @@ import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
 import type { SessionReference } from '../src/client/contract/sessions.ts'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { LlmAttemptId } from '@deepseek-ai/dsh-llm'
+import type { LlmAttemptId } from '@deepseek-ai/dsh-llm/types'
 import { RemoteStreamCarrierError } from '@deepseek-ai/dsh-api-gateway/client'
 import { SESSION_FORMAT_VERSION, SessionSeq } from '@deepseek-ai/dsh-session/types'
 import { ok, streamHandle, type RemoteMock } from '@deepseek-ai/dsh-remote-mock'
@@ -15,6 +15,7 @@ import { ClientSessions, SessionCreateError, SessionForkError } from '../src/cli
 import { scopeOf } from '../src/client/scope.ts'
 import type {
   SessionAssistantStreamBaseline, SessionFollowFrame, SessionFollowRequest, SessionHistoryRecord,
+  SessionSearchFrame,
 } from '../src/types.ts'
 import { FOLLOW, err, followScript, followSnapshot, history, sessionWorld } from './remote/session.client.ts'
 import { ev } from './event-script.client.ts'
@@ -268,27 +269,39 @@ describe('list store projection', () => {
   })
 })
 
-describe('search', () => {
-  it('delegates transient content search without changing the list snapshot', async ({ bench }) => {
+describe('searchStream', () => {
+  it.for([false, true])('streams hits without changing the list or activating history (preloaded: %s)', async (preloaded, { bench }) => {
     const b = bench()
-    await feedList(b, [{ id: 's1' }])
+    const id = sid('s1')
+    await feedList(b, [{ id }])
+    using preload = preloaded ? b.svc.retain(id, { source: 'controllerOperation', activate: false }) : undefined
+    await preload?.ready
     const before = b.svc.list.getSnapshot()
-    b.mock.remote.session.search.mockResolvedValue(ok({
-      items: [{ sessionId: sid('s1'), snippet: 'matching excerpt' }],
-      hasMore: false,
-    }))
-    const signal = new AbortController().signal
-    const call = vi.spyOn(b.mock.rpc, 'call')
-
-    await expect(b.svc.search('needle', signal)).resolves.toEqual({
-      ok: true,
-      value: {
-        items: [{ sessionId: 's1', snippet: 'matching excerpt' }],
-        hasMore: false,
-      },
+    const frames: SessionSearchFrame[] = [
+      { type: 'matches', items: [{ sessionId: id, field: 'title', snippet: 'matching excerpt', highlights: [] }] },
+      { type: 'done', hasMore: false, available: true, complete: true },
+    ]
+    const requests: unknown[] = []
+    b.mock.stream('session/searchStream', ([request], stream) => {
+      requests.push(request)
+      for (const frame of frames) stream.push(frame)
+      stream.end()
     })
-    expect(call.mock.calls.find(([, endpoint]) => endpoint === 'session/search')?.[3]).toBe(signal)
+    const received: SessionSearchFrame[] = []
+    for await (const frame of b.svc.searchStream({ query: 'needle' }, new AbortController().signal)) received.push(frame)
+
+    expect(received).toEqual(frames)
+    expect(requests).toEqual([{ query: 'needle' }])
     expect(b.svc.list.getSnapshot()).toBe(before)
+    expect(b.mock.log.requests('session/activate')).toEqual([])
+    expect(b.mock.log.requests(FOLLOW)).toHaveLength(preloaded ? 1 : 0)
+    if (preload !== undefined) {
+      using reader = b.svc.retain(id, { source: 'controllerOperation' })
+      await reader.ready
+      expect(reader.binding).toBe(preload.binding)
+      expect(b.mock.log.requests(FOLLOW)).toMatchObject([{ activate: false, assistantStream: true }])
+      expect(b.mock.log.requests('session/activate')).toEqual([{ address: { kind: 'session', sessionId: id } }])
+    }
   })
 })
 

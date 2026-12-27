@@ -245,9 +245,25 @@ actor AXWorker {
     /// What an operation resolved before it acts: where it acts in its window, the window whose bounds place the
     /// events it posts when that differs from the window of its position, and the step that acts.
     private struct ResolvedOperation {
-        var pointer: PointerSource = .none
-        var route: WindowRoute?
-        let perform: () async throws -> DriverOutcome
+        enum Step {
+            case operation(() async throws -> DriverOutcome)
+            case input(() throws -> DriverOutcome)
+            case show(ResolvedShow, handle: String)
+        }
+
+        let pointer: PointerSource
+        let route: WindowRoute?
+        let step: Step
+
+        init(pointer: PointerSource = .none, route: WindowRoute? = nil, perform: @escaping () async throws -> DriverOutcome) {
+            self.init(pointer: pointer, route: route, step: .operation(perform))
+        }
+
+        init(pointer: PointerSource = .none, route: WindowRoute? = nil, step: Step) {
+            self.pointer = pointer
+            self.route = route
+            self.step = step
+        }
     }
 
     /// Where an operation acts in its window, for a request whose `prepare` frame carries pointer input.
@@ -286,7 +302,19 @@ actor AXWorker {
                 if let prepared { try WindowPointerInput.validateWindow(prepared) }
                 if let route = operation.route, route.windowID != prepared?.windowID { try WindowPointerInput.validateWindow(route) }
             },
-            perform: { operation in try await operation.perform() })
+            perform: { operation in try await self.perform(operation.step) })
+    }
+
+    private func perform(_ step: ResolvedOperation.Step) async throws -> DriverOutcome {
+        switch step {
+        case .operation(let operation): return try await operation()
+        case .input(let input): return try input()
+        case .show(let show, let handle):
+            let result = try await performShow(show)
+            _ = try validateIdentity(handle)
+            try NativePlatform.requireUnlocked(observeSession())
+            return .result(result)
+        }
     }
 
     /// The pointer input that a request sends in its `prepare` frame, with the window whose bounds place it. A request
@@ -430,12 +458,7 @@ actor AXWorker {
             let shelf = try await StageManagerShelf.current()
             let show = try await resolveShow(params.optionalWindowID(), owner: identity, access: ax(), cancellation: cancellation,
                                              deadline: deadline, sessionState: sessionState, shelf: shelf)
-            return ResolvedOperation {
-                let result = try await show()
-                _ = try self.validateIdentity(handle)
-                try NativePlatform.requireUnlocked(self.observeSession())
-                return .result(result)
-            }
+            return ResolvedOperation(step: .show(show, handle: handle))
         case "activate":
             if let id = try params.optionalWindowID() {
                 let window = try NativePlatform.ownedWindow(identity.pid, id)
@@ -499,16 +522,17 @@ actor AXWorker {
             if method == "typeText" {
                 let text = try params.string("text")
                 let input = try keyboard.resolveText(text, to: recipient.pid)
-                return ResolvedOperation {
+                let focus = { self.keyboardTarget(recipient) }
+                return ResolvedOperation(step: .input {
                     let changes = keyboardActivity != nil && !text.isEmpty ? TextFocusChanges(pid: recipient.pid) : nil
                     var activity = TextWindowActivity()
                     try keyboard.post(input) { last in
                         guard let keyboardActivity else { return }
                         activity.post(last: last, duration: keyboardActivity.duration, changed: changes?.takeChange(),
-                                      resolve: { self.keyboardTarget(recipient) }, report: { use in keyboardActivity.report(use.target, handle, use) })
+                                      resolve: focus, report: { use in keyboardActivity.report(use.target, handle, use) })
                     }
                     return .result(Self.actionResult)
-                }
+                })
             }
             let press = try keyboard.resolvePress(params.string("key"), modifiers: params.modifiers(), to: recipient.pid, useSystemInput: system)
             return ResolvedOperation {
@@ -650,10 +674,11 @@ actor AXWorker {
         case .point(let route, let point, let node):
             return (route, point, node)
         case .element(let selected, let node, let id):
-            guard let bounds = try ax().bounds(selected), bounds.width > 0, bounds.height > 0 else {
+            let access = ax()
+            guard let bounds = try access.bounds(selected), bounds.width > 0, bounds.height > 0 else {
                 throw NativeFailure(code: "NATIVE_ERROR", message: "Element has no pointer bounds")
             }
-            let window = try WindowGeometry.resolve(owner: owner, windowID: id) { try ax().bounds(node) }
+            let window = try WindowGeometry.resolve(owner: owner, windowID: id) { try access.bounds(node) }
             let point = WindowPoint(x: bounds.x + bounds.width / 2 - window.bounds.x, y: bounds.y + bounds.height / 2 - window.bounds.y)
             let route = WindowRoute(owner: owner, windowID: window.windowID, bounds: window.bounds)
             try WindowPointerInput.validate(point, in: route)
@@ -716,14 +741,15 @@ actor AXWorker {
         }
         let hover = hovers[handle] ?? AXHover()
         hovers[handle] = hover
-        guard let change = try hover.resolve(to: element, in: windowID, access: ax()) else {
+        let access = ax()
+        guard let change = try hover.resolve(to: element, in: windowID, access: access) else {
             throw NativeFailure(code: "HOVER_UNAVAILABLE", message: WindowPointerInput.hoverUnavailableMessage(
                 windowID: windowID, foundElement: element != nil, onCurrentSpace: WindowPointerInput.currentSpaceMembership(windowID)))
         }
-        return ResolvedOperation(pointer: pointer) {
-            try hover.apply(change, access: self.ax())
+        return ResolvedOperation(pointer: pointer, step: .input {
+            try hover.apply(change, access: access)
             return .result(Self.mouseMoveResult(route: "accessibility", pointerMoved: false))
-        }
+        })
     }
 
     private func resolveClick(_ handle: String, _ identity: ProcessIdentity, _ params: RequestParameters,
@@ -796,11 +822,12 @@ actor AXWorker {
                 let dy = params.contains("deltaLinesY") ? try params.integer("deltaLinesY", in: -10...10) : 0
                 let point = try params.point()
                 try WindowPointerInput.validateScroll(in: route, at: point, deltaLinesX: Int32(dx), deltaLinesY: Int32(dy))
-                return ResolvedOperation(pointer: .point(route, point, .move), route: route) {
+                let posted = simulation == nil ? nil : pointerDown
+                return ResolvedOperation(pointer: .point(route, point, .move), route: route, step: .input {
                     try pointer.scroll(in: route, at: point, deltaLinesX: Int32(dx), deltaLinesY: Int32(dy),
-                                       posted: self.simulation == nil ? nil : pointerDown)
+                                       posted: posted)
                     return .result(Self.actionResult)
-                }
+                })
             }
             let start = try params.point("fromX", "fromY")
             let end = try params.point("toX", "toY")

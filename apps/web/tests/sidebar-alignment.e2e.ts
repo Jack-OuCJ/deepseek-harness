@@ -145,7 +145,7 @@ describe('web e2e: sidebar search alignment and row action targets', () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-sidebar-search-alignment'))
     const searchRow = page.locator('[data-sidebar-search-row]')
     const searchButton = searchRow.getByRole('button', { name: 'Search sessions', exact: true })
-    const input = searchRow.getByPlaceholder('Search session names', { exact: true })
+    const input = searchRow.getByPlaceholder('Search sessions', { exact: true })
     const search = input.locator('..')
     const newSession = page.locator('button[class*="newSession"]')
     const measure = async () => {
@@ -284,7 +284,7 @@ describe('web e2e: sidebar search alignment and row action targets', () => {
     onTestFailed(() => saveFailureShot(page, `web-e2e-sidebar-rail-${entry}-${String(usedSearch)}`))
     if (usedSearch) {
       await page.getByRole('button', { name: 'Search sessions', exact: true }).click()
-      const input = page.getByPlaceholder('Search session names', { exact: true })
+      const input = page.getByPlaceholder('Search sessions', { exact: true })
       if (entry === 'toggle-with-query') await input.fill(sessionTitle)
       else await input.press('Escape')
     }
@@ -341,11 +341,13 @@ describe('web e2e: sidebar search alignment and row action targets', () => {
     expect(samples.rowTransitions).toEqual([])
     expect(samples.first.transitionDuration).toBe('0s')
     expect(samples.first).toEqual(samples.last)
-    expect(samples.first.searchExpanded).toBe(String(entry !== 'toggle'))
+    expect(samples.first).toMatchObject(entry !== 'toggle'
+      ? { marginRight: 0, paddingLeft: 4, paddingRight: 4, gap: 0, searchExpanded: 'true' }
+      : { marginRight: -4, paddingLeft: 12, paddingRight: 1, gap: 4, searchExpanded: 'false' })
     expect(samples.sameRow).toBe(true)
-    if (entry === 'toggle') expect(samples.sameAdd).toBe(true)
+    expect(samples.sameAdd).toBe(true)
     if (entry === 'search') {
-      await expect.poll(() => page.getByPlaceholder('Search session names', { exact: true })
+      await expect.poll(() => page.getByPlaceholder('Search sessions', { exact: true })
         .evaluate(element => element === document.activeElement)).toBe(true)
     }
     expect(tripwire.pageErrors).toEqual([])
@@ -357,7 +359,7 @@ describe('web e2e: sidebar search alignment and row action targets', () => {
     await page.getByRole('menuitem', { name: 'All conversations (show archived)', exact: true }).click()
     await expect.poll(() => page.locator('[data-row-key="session:sidebar-search-geometry"]').textContent()).toContain(archivedTitle)
     await page.getByRole('button', { name: 'Search sessions', exact: true }).click()
-    await page.getByPlaceholder('Search session names', { exact: true }).fill('Archived geometry')
+    await page.getByPlaceholder('Search sessions', { exact: true }).fill('Archived geometry')
     const row = page.getByRole('treeitem').filter({ hasText: archivedTitle })
     await row.hover()
     await row.getByRole('button', { name: 'Unarchive session', exact: true }).waitFor()

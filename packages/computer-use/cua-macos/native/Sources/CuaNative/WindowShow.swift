@@ -59,67 +59,90 @@ enum OtherSpaceWindow: Equatable {
 }
 
 extension AXWorker {
+    struct ResolvedShow {
+        fileprivate enum Step {
+            case shown(UInt32)
+            case restore(ShowTarget, WindowRestoration)
+            case expand(FocusTarget, StripExpansion, FocusTarget)
+        }
+
+        fileprivate enum Selection {
+            case ready(Step)
+            case hidden([UInt32], restore: () throws -> WindowRestoration, select: (WindowRestoration?) throws -> Step)
+        }
+
+        fileprivate let selection: Selection
+        fileprivate let initial: (pid: Int32?, windowID: UInt32?)
+        fileprivate let deadline: ContinuousClock.Instant
+        fileprivate let cancellation: CancellationLatch
+        fileprivate let sessionState: @Sendable () -> Bool?
+    }
+
     /// Makes the checks that can refuse a show before anything acts, and returns the step that shows the window:
     /// the window to show is selected, and what restoring or expanding it needs is resolved. A hidden application
     /// exposes its windows only once it is unhidden, so for it the returned step selects after it unhides.
     func resolveShow(_ requested: UInt32?, owner: ProcessIdentity, access: AXAccess, cancellation: CancellationLatch,
                      deadline: ContinuousClock.Instant, sessionState: @escaping @Sendable () -> Bool?,
-                     shelf: StageManagerShelf?) async throws -> () async throws -> JSONValue {
-        func result(_ id: UInt32, dispatched: Bool, changed: JSONValue) -> JSONValue {
-            .object(["windowId": .string(String(id)), "dispatched": .bool(dispatched),
-                     "foregroundChanged": changed])
-        }
+                     shelf: StageManagerShelf?) async throws -> ResolvedShow {
         let initial = NativePlatform.foregroundAppWindow()
-        func foregroundChange() -> JSONValue {
-            let final = NativePlatform.foregroundAppWindow()
-            return ForegroundObservation.change(beforePID: initial.pid, beforeWindow: initial.windowID,
-                                                afterPID: final.pid, afterWindow: final.windowID)
-        }
         let animation = await ApplicationCatalog.animationDuration
-        var activeRestoration: WindowRestoration?
         func restoration() throws -> WindowRestoration {
-            if let activeRestoration { return activeRestoration }
             guard let pid = initial.pid else { throw unavailable("Cannot identify the application to return focus to.") }
-            let created = try WindowRestoration(owner: owner, access: access, previousPID: pid, previousWindow: initial.windowID,
+            return try WindowRestoration(owner: owner, access: access, previousPID: pid, previousWindow: initial.windowID,
                 cancellation: cancellation, sessionState: sessionState, animation: animation, deadline: deadline,
                 shelf: shelf, appScoped: requested == nil)
-            activeRestoration = created
-            return created
         }
-        /// What the selected window needs before it is shown; resolving it changes nothing on the desktop.
-        enum Step {
-            case shown(UInt32)
-            case restore(ShowTarget, WindowRestoration)
-            case expand(UInt32, WindowServerStripDesktop, FocusTarget)
-        }
-        func select() throws -> Step {
+        func select(_ active: WindowRestoration?) throws -> ResolvedShow.Step {
             switch try access.selectWindowForShow(requested, owner: owner, shelf: shelf) {
             case .visible(let shown): return .shown(shown)
-            case .needs(let target): return .restore(target, try restoration())
+            case .needs(let target): return .restore(target, try active ?? restoration())
             case .expandElsewhere(let id):
                 guard let previousPID = initial.pid, let previousWindow = try access.focusedWindowID(previousPID) else {
                     throw elsewhere("Window \(id) is in the Stage Manager strip on another Space, and no focused window can take the focus back.")
                 }
                 let desktop = WindowServerStripDesktop(access: access, identities: [owner, try NativePlatform.identity(previousPID)], shelf: shelf)
-                return .expand(id, desktop, FocusTarget(pid: previousPID, windowID: previousWindow))
+                return .expand(FocusTarget(pid: owner.pid, windowID: id), StripExpansion(desktop: desktop, animation: .seconds(animation)),
+                               FocusTarget(pid: previousPID, windowID: previousWindow))
             }
         }
-        let hidden = try hiddenWindowIDsForShow(requested, owner: owner, access: access)
-        let selected = hidden == nil ? try select() : nil
-        return {
-            if let hidden { try await restoration().unhide(windowIDs: hidden, on: self) }
-            let unhidden = hidden != nil
-            switch try selected ?? select() {
-            case .shown(let shown): return result(shown, dispatched: unhidden, changed: foregroundChange())
-            case .restore(let target, let restoration):
-                let shown = try await restoration.run(target, on: self, initial: initial)
-                return result(shown.id, dispatched: unhidden || shown.dispatched, changed: foregroundChange())
-            case .expand(let id, let desktop, let original):
-                try await StripExpansion(desktop: desktop, animation: .seconds(animation)).run(
-                    target: FocusTarget(pid: owner.pid, windowID: id), original: original,
-                    deadline: deadline, cancellation: cancellation, sessionState: sessionState)
-                return result(id, dispatched: true, changed: foregroundChange())
-            }
+        let selection: ResolvedShow.Selection
+        if let hidden = try hiddenWindowIDsForShow(requested, owner: owner, access: access) {
+            selection = .hidden(hidden, restore: restoration, select: select)
+        } else {
+            selection = .ready(try select(nil))
+        }
+        return ResolvedShow(selection: selection, initial: initial, deadline: deadline, cancellation: cancellation, sessionState: sessionState)
+    }
+
+    func performShow(_ show: ResolvedShow) async throws -> JSONValue {
+        let initial = show.initial
+        func result(_ id: UInt32, dispatched: Bool) -> JSONValue {
+            let final = NativePlatform.foregroundAppWindow()
+            let changed = ForegroundObservation.change(beforePID: initial.pid, beforeWindow: initial.windowID,
+                                                       afterPID: final.pid, afterWindow: final.windowID)
+            return .object(["windowId": .string(String(id)), "dispatched": .bool(dispatched), "foregroundChanged": changed])
+        }
+        let step: ResolvedShow.Step
+        let unhidden: Bool
+        switch show.selection {
+        case .ready(let selected):
+            step = selected
+            unhidden = false
+        case .hidden(let ids, let restore, let select):
+            let restoration = try restore()
+            try await restoration.unhide(windowIDs: ids, on: self)
+            step = try select(restoration)
+            unhidden = true
+        }
+        switch step {
+        case .shown(let shown): return result(shown, dispatched: unhidden)
+        case .restore(let target, let restoration):
+            let shown = try await restoration.run(target, on: self, initial: initial)
+            return result(shown.id, dispatched: unhidden || shown.dispatched)
+        case .expand(let target, let expansion, let original):
+            try await expansion.run(target: target, original: original, deadline: show.deadline,
+                                    cancellation: show.cancellation, sessionState: show.sessionState)
+            return result(target.windowID, dispatched: true)
         }
     }
 
