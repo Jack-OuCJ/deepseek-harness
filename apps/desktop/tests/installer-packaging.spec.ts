@@ -26,6 +26,7 @@ describe('installer preparation preserves application dependencies', () => {
     const staged = { ...env, DSH_DESKTOP_STAGE_LOCAL: '1' }
     for (const other of [createElectronBuilderConfig(env, 'darwin', 'arm64'), createElectronBuilderConfig(staged, 'linux', 'x64')]) {
       expect(other.extraMetadata).not.toHaveProperty('dshLocalDeployment')
+      expect(other.extraMetadata).not.toHaveProperty('dshLocalCheckout')
       expect(other.mac.extendInfo).not.toHaveProperty('CFBundleName')
       expect(other.mac.extendInfo).not.toHaveProperty('CFBundleDisplayName')
       expect(other.mac.icon).toContain('icon-macos.png')
@@ -35,11 +36,12 @@ describe('installer preparation preserves application dependencies', () => {
     expect(local).toMatchObject({
       appId: 'com.deepseek.harness', productName: 'olumi', executableName: 'DeepSeek Harness',
       protocols: [{ name: 'olumi', schemes: ['dsh'] }],
-      extraMetadata: { dshLocalDeployment: true },
+      extraMetadata: { dshLocalDeployment: true, dshLocalCheckout: join(import.meta.dirname, '../../..') },
     })
     const packager = new Packager({ projectDir: tmpdir() })
+    const metadata: unknown = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
     Object.defineProperties(packager, {
-      config: { value: local }, metadata: { value: JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) },
+      config: { value: local }, metadata: { value: metadata },
     })
     const info = new AppInfo(packager, undefined)
     expect(info.sanitizedProductName).toBe('olumi')
@@ -114,6 +116,7 @@ describe('installer preparation preserves application dependencies', () => {
     try {
       const { createElectronBuilderConfig } = await import('../electron-builder.config.mjs')
       const config = createElectronBuilderConfig(env, platform, 'x64')
+      expect(config.extraMetadata).not.toHaveProperty('dshLocalCheckout')
       expect(config).not.toHaveProperty('toolsets')
       const metadataPackager = new Packager({ projectDir: tmpdir() })
       const metadata: unknown = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))

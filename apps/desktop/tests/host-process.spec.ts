@@ -300,6 +300,37 @@ ${HTTP_HOST}`)
     await expect(startDeploymentHost("process.send({ type: 'fatal', message: 'startup failed' })")).rejects.toThrow('startup failed')
   })
 
+  it('correlates deployment checks and keeps a refused grant distinct from plugin verification', async () => {
+    const { host } = await startDeploymentHost(`
+      process.send({ type: 'starting', runId: 'c254ab28-97c9-4382-95e6-2db9c66f98c8' })
+      let previous
+      process.on('message', message => {
+        if (message.type === 'desktop-auth') process.send({ type: 'ready', url: 'http://127.0.0.1:3080/' })
+        if (message.type !== 'deployment-check') return
+        const { check, requestId, type } = message
+        if (check.type === 'automatic' && check.token === 'a'.repeat(64) && check.operation === 'restart') {
+          previous = requestId
+        } else if (check.type === 'verify-plugin' && check.name === 'local-tools'
+            && check.directory === '/tmp/local-tools' && check.version === '1.0.0') {
+          process.send({ type, requestId })
+          process.send({ type, requestId: previous, error: 'private reason' })
+        } else if (check.version === '2.0.0') process.send({ type: 'deployment-consent', requestId })
+        else process.send({ type, requestId, error: false })
+      })
+    `)
+    const signal = new AbortController().signal
+    const refused = host.checkDeployment({ type: 'automatic', token: 'a'.repeat(64), operation: 'restart' }, signal)
+    const plugin = { type: 'verify-plugin', name: 'local-tools', directory: '/tmp/local-tools', version: '1.0.0' } as const
+    await Promise.all([
+      expect(refused).rejects.toMatchObject({ code: 'DESKTOP_DEPLOYMENT_REFUSED' }),
+      expect(host.checkDeployment(plugin, signal)).resolves.toBeUndefined(),
+    ])
+    for (const version of ['2.0.0', '3.0.0']) {
+      await expect(host.checkDeployment({ ...plugin, version }, signal)).rejects.toMatchObject({ code: 'DESKTOP_DEPLOYMENT_IPC' })
+    }
+    expect(host.pid).toBeDefined()
+  })
+
   it('routes deployment consent to the live child and cancels obsolete requests before a clean exit', async () => {
     const { host, child } = await startDeploymentHost(`
       let cancelled = false
@@ -532,12 +563,12 @@ process.send({ type: 'starting', runId: randomUUID() })
     const primaryRuntime = join(runtime, 'external-primary-runtime')
     const receiverPath = join(runtime, 'Desktop resources', 'frame-forwarding.node')
     const host = new DesktopHostProcess(process.execPath, runtime, runtime, {
-      primaryRuntime, frameReceiverPath: receiverPath, packageManager: { pnpm: join(runtime, 'pnpm.mjs'), nodeBin: join(runtime, 'bin') },
+      primaryRuntime, localDeployment: true, frameReceiverPath: receiverPath, packageManager: { pnpm: join(runtime, 'pnpm.mjs'), nodeBin: join(runtime, 'bin') },
     })
     hosts.push(host)
     const { url } = await host.start()
     expect(await (await fetch(url)).json()).toMatchObject({
-      primaryRuntime, pnpm: join(runtime, 'pnpm.mjs'), nodeBin: join(runtime, 'bin'), receiverArgs: ['--frame-receiver-path', receiverPath],
+      primaryRuntime, pnpm: join(runtime, 'pnpm.mjs'), nodeBin: join(runtime, 'bin'), receiverArgs: ['--frame-receiver-path', receiverPath, '--local-deployment'],
     })
   })
 

@@ -3,7 +3,7 @@ import { LOCAL_MAC_BRAND, LOCAL_MAC_EXECUTABLE } from '../src/local-mac.ts'
 import { officePackageDirectories } from '../../../scripts/libreoffice-packages.mjs'
 import { sharedTextureAddonNames, verifySharedTextureAddons } from './verify-shared-texture.mjs'
 import { X509Certificate } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -123,7 +123,7 @@ export function createElectronBuilderConfig(
     protocols: [{ name: displayName, schemes: ['dsh'] }],
     extraMetadata: {
       dshDesktopAppId: appId,
-      ...(localMac ? { dshLocalDeployment: true } : {}),
+      ...(localMac ? { dshLocalDeployment: true, dshLocalCheckout: realpathSync(join(import.meta.dirname, '../../..')) } : {}),
       dshDesktopUpdateChannel: update?.channel ?? resolveDesktopUpdateChannel(env),
       ...(policy === undefined ? {} : { dshMandatoryUpdatePolicy: policy }),
       ...buildVersion === productVersion ? {} : { version: buildVersion },

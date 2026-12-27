@@ -13,6 +13,7 @@ import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import { startLocalDeployment } from './local-deployment.ts'
 import { LOCAL_MAC_APP, LOCAL_MAC_BRAND, LOCAL_MAC_EXECUTABLE } from './local-mac.ts'
+import type { DeploymentCheck } from './deployment-protocol.ts'
 import { adoptMovedAppImage, installLinuxAppImageEntry } from './linux-appimage-entry.ts'
 import { fileURLToPath } from 'node:url'
 import {
@@ -642,6 +643,7 @@ async function main(): Promise<void> {
   }
   const backend = new DesktopBackendController((onFailure) => {
     const host = new DesktopHostProcess(resources.node, resources.dsh, activeProject, {
+      localDeployment: localMac,
       inspectPort: developmentHostInspectPort(development),
       environment: { ...hostEnvironment, DSH_CLIENT_VERSION: desktopClientVersion() },
       primaryRuntime,
@@ -738,6 +740,7 @@ async function main(): Promise<void> {
       inspectQuit: () => host.inspectQuit(),
       get hostPid() { return host.pid },
       approve: (phrase: string, signal: AbortSignal) => host.approveDeployment(phrase, signal),
+      check: (check: DeploymentCheck, signal: AbortSignal) => host.checkDeployment(check, signal),
       resolveDragResource: (address: string, signal?: AbortSignal) => host.resolveDragResource(address, signal),
     }
   }, (state) => {
@@ -1939,7 +1942,7 @@ async function main(): Promise<void> {
           if (!host || !hostPid || !hostUrl) return undefined
           const port = Number(new URL(hostUrl).port)
           if (!port) return undefined
-          return { hostPid, port, approve: host.approve }
+          return { hostPid, port, approve: host.approve, check: host.check }
         },
         quit() { deploying = true; return finishQuit() },
         exit() { deploying = false; app.quit() },

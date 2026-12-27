@@ -175,6 +175,7 @@ const harness = await vi.hoisted(async () => {
   class FakeHost {
     readonly pid = 707
     readonly approveDeployment = vi.fn(async (_phrase: string, _signal: AbortSignal) => {})
+    readonly checkDeployment = vi.fn(async (_check: object, _signal: AbortSignal) => {})
     readonly updateTasks = vi.fn(async (_action: 'inspect' | 'lock' | 'unlock'): Promise<'session' | 'background' | null> => null)
     readonly inspectQuit = vi.fn(async () => ({ activeTasks: false, scheduledTasks: false }))
     url = 'http://127.0.0.1:3080/'
@@ -1992,6 +1993,9 @@ describe('desktop main startup', () => {
     const signal = new AbortController().signal
     await owner.approve('challenge', signal)
     expect(host.approveDeployment).toHaveBeenCalledWith('challenge', signal)
+    const check = { type: 'automatic', token: 'b'.repeat(64), operation: 'restart' } as const
+    await owner.check(check, signal)
+    expect(host.checkDeployment).toHaveBeenCalledWith(check, signal)
     const quit = options.quit()
     await host.stopping.promise
     expect(host.stopForDeployment).toHaveBeenCalledOnce()

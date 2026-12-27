@@ -1,5 +1,7 @@
 /** Launch the Desktop profile through the Web application and report its URL to Electron. */
 
+import { readFileSync, realpathSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { randomUUID } from 'node:crypto'
@@ -17,10 +19,28 @@ import * as sharedTexture from './shared-texture.ts'
 
 import { installDesktopUpdateTaskControl } from './update-tasks.ts'
 import { installDesktopQuitInspection, watchDeploymentConsent } from './quit-inspection.ts'
+import { installDeploymentChat } from './deployment-chat.ts'
 import { installPlatformSessionPublisher } from './platform-session.ts'
 import { installOperationDiagnostics } from './operation-diagnostics.ts'
 import { DesktopAuthenticationEnd, receiveDesktopSecret } from './authentication.ts'
 import * as DesktopAuthentication from '@deepseek-ai/dsh-host-authentication-desktop'
+
+function localCheckout(runtimeDir: string): string | undefined {
+  try {
+    const manifest: unknown = JSON.parse(readFileSync(join(runtimeDir, '..', 'package.json'), 'utf8'))
+    if (manifest && typeof manifest === 'object' && 'dshLocalDeployment' in manifest && manifest.dshLocalDeployment === true
+      && 'dshLocalCheckout' in manifest) {
+      const root = manifest.dshLocalCheckout
+      if (typeof root === 'string' && isAbsolute(root) && realpathSync(root) === root
+        && statSync(join(root, 'apps/desktop/scripts/macos-deployment-command.ts')).isFile()) return root
+    }
+  } catch (error) {
+    console.warn('Automatic deployment disabled: cannot verify the local checkout. Rebuild the local app.', error)
+    return undefined
+  }
+  console.warn('Automatic deployment disabled: missing or invalid local checkout. Rebuild the local app.')
+  return undefined
+}
 
 async function main(): Promise<void> {
   const runId = randomUUID() as PluginOperationRunId
@@ -47,9 +67,10 @@ async function main(): Promise<void> {
   const { values, positionals: [pnpm, nodeBin] } = parseArgs({
     args: process.argv.slice(5),
     allowPositionals: true,
-    options: { 'frame-receiver-path': { type: 'string' } },
+    options: { 'frame-receiver-path': { type: 'string' }, 'local-deployment': { type: 'boolean' } },
   })
   const receiverPath = values['frame-receiver-path']
+  const checkout = values['local-deployment'] ? localCheckout(runtimeDir) : undefined
   if (receiverPath !== undefined && !isAbsolute(receiverPath)) throw new Error('--frame-receiver-path must be absolute')
   // Set before the launch-environment snapshot and profile evaluation; empty means the payload sits beside the runtime directory.
   process.env.DSH_PRIMARY_RUNTIME = process.argv[4] || join(runtimeDir, '..', 'runtime', 'primary-runtime')
@@ -80,6 +101,7 @@ async function main(): Promise<void> {
   const control: {
     updateTasks?: ReturnType<typeof installDesktopUpdateTaskControl>
     quitInspection?: ReturnType<typeof installDesktopQuitInspection>
+    deployment?: ReturnType<typeof installDeploymentChat>
   } = {}
   let consent: { requestId: number; cancel: () => void } | undefined
   const stop = (deployment = false): Promise<void> => stopping ??= (async () => {
@@ -116,6 +138,17 @@ async function main(): Promise<void> {
     if (typeof message !== 'object' || message === null || !('type' in message)) return
     if (message.type === 'shutdown') { void stop(); return }
     if (message.type === 'deployment-shutdown') { void stop(true); return }
+    if (message.type === 'deployment-check') {
+      if (!('requestId' in message) || !Number.isSafeInteger(message.requestId)) return
+      let accepted = false
+      try {
+        accepted = !stopping && 'check' in message && control.deployment?.(message.check) === true
+      } catch (error) { console.error('Local Dev deployment check failed', error) }
+      void send({ type: 'deployment-check', requestId: message.requestId,
+        ...accepted ? {} : { error: 'Local Dev authorization or loaded plugin did not match.' },
+      }).catch(console.error)
+      return
+    }
     if (message.type === 'deployment-consent' || message.type === 'deployment-cancel') {
       if (stopping || !control.quitInspection || !('requestId' in message) || typeof message.requestId !== 'number'
         || !Number.isSafeInteger(message.requestId)) return
@@ -212,6 +245,10 @@ async function main(): Promise<void> {
     headers: { cookie: `dsh-desktop-session=${secret}` },
   })
   if ('rejection' in admission) throw new Error('Desktop authentication provider did not accept its startup credential')
+  if (checkout !== undefined) {
+    const parent = join(homedir(), 'Library', 'Application Support', 'DSH Local Deployments')
+    control.deployment = installDeploymentChat(ctx, admission.peer, checkout, parent)
+  }
   const url = `${ctx.webServer.protocol}//127.0.0.1:${String(ctx.webServer.port)}/`
   const injections = ctx.webServer.collectIndexInjections(admission.peer)
   if (!canPublish()) return

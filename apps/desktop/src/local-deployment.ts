@@ -6,11 +6,15 @@ import { createServer, type Socket } from 'node:net'
 import { dirname, join } from 'node:path'
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import { z } from 'zod'
-import { DEPLOYMENT_CONSENT_MS, deploymentErrorFields, deploymentPhrase, deploymentTarget } from './deployment-protocol.ts'
+import {
+  DEPLOYMENT_CHECK_MS, DEPLOYMENT_CONSENT_MS, type DeploymentCheck, deploymentChecks,
+  deploymentErrorFields, deploymentPhrase, deploymentTarget,
+} from './deployment-protocol.ts'
 
 const requestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('status') }),
   deploymentTarget.extend({ type: z.literal('prepare') }),
+  ...deploymentChecks,
   z.strictObject({ type: z.literal('quit') }),
 ])
 
@@ -18,6 +22,7 @@ interface DeploymentHost {
   hostPid: number
   port: number
   approve(phrase: string, signal: AbortSignal): Promise<void>
+  check(request: DeploymentCheck, signal: AbortSignal): Promise<void>
 }
 
 interface DeploymentOptions {
@@ -146,21 +151,36 @@ export async function startLocalDeployment(options: DeploymentOptions): Promise<
         socket.write(line({ type: 'ready', pid: process.pid, hostPid, port: host.port, version: options.version, commit: options.commit }))
         return
       }
-      if (phase === 'ready' && !pending && request.type === 'prepare') {
+      if (phase === 'ready' && !pending && (request.type === 'prepare' || request.type === 'automatic' || request.type === 'verify-plugin')) {
         pending = socket
         phase = 'waiting'
-        expireAfter(DEPLOYMENT_CONSENT_MS)
-        const phrase = deploymentPhrase(request, randomBytes(16).toString('hex'))
-        void host.approve(phrase, consent.signal).then(() => {
+        let result: Promise<void>
+        if (request.type === 'prepare') {
+          expireAfter(DEPLOYMENT_CONSENT_MS)
+          const phrase = deploymentPhrase(request, randomBytes(16).toString('hex'))
+          result = host.approve(phrase, consent.signal)
+          socket.write(line({ type: 'challenge', phrase }))
+        } else {
+          expireAfter(DEPLOYMENT_CHECK_MS)
+          result = host.check(request, consent.signal)
+        }
+        void result.then(() => {
           const owner = options.host()
           if (phase !== 'waiting' || socket.destroyed || !owner || owner === 'starting' || owner.hostPid !== hostPid || Date.now() >= deadline) {
             fail(); return
           }
+          if (request.type === 'verify-plugin') {
+            release()
+            socket.end(line({ type: 'verified' }), () => socket.destroy())
+            return
+          }
           phase = 'approved'
           expireAfter(300_000)
           socket.write(line({ type: 'approved' }))
-        }).catch((error: unknown) => { fail(rejection('DESKTOP_DEPLOYMENT_REFUSED', 'Deployment consent failed.', error)) })
-        socket.write(line({ type: 'challenge', phrase }))
+        }).catch((error: unknown) => {
+          const message = request.type === 'verify-plugin' ? 'Loaded plugin verification failed.' : 'Deployment consent failed.'
+          fail(rejection('DESKTOP_DEPLOYMENT_REFUSED', message, error))
+        })
         return
       }
       if (phase === 'approved' && pending === socket && request.type === 'quit') {

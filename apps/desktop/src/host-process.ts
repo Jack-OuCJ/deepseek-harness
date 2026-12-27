@@ -5,7 +5,9 @@ import { DesktopParentAuthentication } from './parent-authentication.ts'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { HarnessError } from '@deepseek-ai/dsh-error'
-import { DEPLOYMENT_CONSENT_MS, deploymentErrorFields, restoreDeploymentError } from './deployment-protocol.ts'
+import {
+  DEPLOYMENT_CHECK_MS, DEPLOYMENT_CONSENT_MS, type DeploymentCheck, deploymentErrorFields, restoreDeploymentError,
+} from './deployment-protocol.ts'
 import type { PlatformSession } from '@deepseek-ai/dsh-deepseek-account'
 import { desktopNodeEnvironment } from './node-environment.ts'
 import { parsePluginOperationRecord, type PluginOperationRecord, type PluginOperationRunId } from '@deepseek-ai/dsh-plugin-manager/diagnostic'
@@ -56,7 +58,7 @@ type DesktopHostEvent = ReadyEvent | FatalEvent | PlatformSessionEvent | {
   readonly type: 'starting'
   readonly runId: PluginOperationRunId
 } | { readonly type: 'shutdown-complete' } | { readonly type: 'deployment-complete' } | {
-  readonly type: 'deployment-consent'
+  readonly type: 'deployment-consent' | 'deployment-check'
   readonly requestId: number
   readonly error?: string
 } | {
@@ -115,6 +117,7 @@ function isDesktopHostEvent(message: unknown): message is DesktopHostEvent {
     case 'deployment-complete':
       return Object.keys(candidate).length === 1
     case 'deployment-consent':
+    case 'deployment-check':
       return Number.isSafeInteger(candidate.requestId) && Object.keys(candidate).length === 2
     case 'ready':
       return isOwnedHostUrl(candidate.url)
@@ -215,6 +218,8 @@ export interface DesktopHostProcessOptions {
   readonly packageManager?: { readonly pnpm: string; readonly nodeBin: string }
   /** Absolute path of the receiver preinstalled by Desktop. */
   readonly frameReceiverPath?: string
+  /** Observe owner deployment requests only in local macOS builds. */
+  readonly localDeployment?: boolean
   /** Receives the first unexpected child failure, including after readiness. */
   readonly onFailure?: ((error: Error) => void) | undefined
   /** Private credential updates for embedded Platform views. */
@@ -280,6 +285,7 @@ export class DesktopHostProcess {
       primaryRuntime ?? '',
       ...packageManager === undefined ? [] : [packageManager.pnpm, packageManager.nodeBin],
       ...(frameReceiverPath === undefined ? [] : ['--frame-receiver-path', frameReceiverPath]),
+      ...this.options.localDeployment ? ['--local-deployment'] : [],
     ], {
       cwd: this.projectDir,
       env: desktopNodeEnvironment(this.node, undefined, environment),
@@ -314,6 +320,15 @@ export class DesktopHostProcess {
       }
       if (receivers.some(receive => receive(message))) return
       if (!isDesktopHostEvent(message)) {
+        // A negative or malformed deployment check must never signal the running Host.
+        if (typeof message === 'object' && message !== null && 'type' in message && message.type === 'deployment-check') {
+          if ('requestId' in message && typeof message.requestId === 'number') {
+            const refused = 'error' in message && typeof message.error === 'string' && Object.keys(message).length === 3
+            const code = refused ? 'DESKTOP_DEPLOYMENT_REFUSED' : 'DESKTOP_DEPLOYMENT_IPC'
+            this.controlRequests.get(message.requestId)?.reject(new HarnessError('Desktop Host did not confirm the deployment check', code))
+          }
+          return
+        }
         this.fail(new Error('dsh desktop host sent an invalid IPC event'))
         channelChild.kill('SIGTERM')
         return
@@ -394,6 +409,17 @@ export class DesktopHostProcess {
   }
 
   /**
+   * @param check - Redeem a single grant or verify the running plugin without authorizing shutdown.
+   * @param signal - Stop waiting on disconnect; a consumed grant cannot be recovered.
+   * @returns Resolves only for this Host's matching acknowledgement.
+   */
+  async checkDeployment(check: DeploymentCheck, signal: AbortSignal): Promise<void> {
+    const response = await this.control({ type: 'deployment-check', check }, DEPLOYMENT_CHECK_MS,
+      'Deployment check expired', 'desktop deployment', signal)
+    if (response.type !== 'deployment-check') throw new HarnessError('Unexpected deployment response', 'DESKTOP_DEPLOYMENT_IPC')
+  }
+
+  /**
    * Inspect active work or lock request admission for update handoff.
    * @param action - Read-only inspection, admission lock, or recovery unlock.
    * @returns Affected work or null when idle. Locking waits briefly for admitted requests before inspection.
@@ -431,7 +457,8 @@ export class DesktopHostProcess {
   private async control(
     request: { readonly type: 'update-tasks'; readonly action: 'inspect' | 'lock' | 'unlock' } | { readonly type: 'quit-inspection' }
       | { readonly type: 'file-drag-resource'; readonly address: string }
-      | { readonly type: 'deployment-consent'; readonly phrase: string },
+      | { readonly type: 'deployment-consent'; readonly phrase: string }
+      | { readonly type: 'deployment-check'; readonly check: DeploymentCheck },
     deadlineMs: number, deadlineMessage: string, operation: string, signal?: AbortSignal,
   ): Promise<DesktopHostControlResponse> {
     const child = this.child

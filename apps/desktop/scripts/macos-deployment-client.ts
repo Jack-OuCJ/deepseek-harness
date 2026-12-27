@@ -2,7 +2,9 @@
 import { createConnection, type Socket } from 'node:net'
 import { z } from 'zod'
 import { HarnessError } from '@deepseek-ai/dsh-error'
-import { DEPLOYMENT_CONSENT_MS, deploymentErrorFields, deploymentPhrase, deploymentTarget, restoreDeploymentError } from '../src/deployment-protocol.ts'
+import {
+  DEPLOYMENT_CHECK_MS, DEPLOYMENT_CONSENT_MS, deploymentErrorFields, deploymentPhrase, deploymentTarget, restoreDeploymentError,
+} from '../src/deployment-protocol.ts'
 
 const ready = z.object({
   type: z.literal('ready'), pid: z.int().positive(), hostPid: z.int().positive(), port: z.int().min(1).max(65535),
@@ -14,6 +16,10 @@ const rejection = deploymentErrorFields.extend({ type: z.literal('error') }).str
 interface Connection {
   readonly ready: z.infer<typeof ready>
   authorize(target: { commit: string; digest: string }): Promise<void>
+  /** The Host may consume the grant even if the connection fails. Never retry it. */
+  authorizeAutomatic(grant: { token: string; operation: string }): Promise<void>
+  /** Read-only check of the running Host. The Desktop closes the connection after its reply. */
+  verifyPlugin(plugin: { name: string; directory: string; version: string }): Promise<void>
   quit(): Promise<void>
 }
 
@@ -71,9 +77,17 @@ export async function withDesktop<T>(path: string, pid: number, action: (desktop
         console.log(`Quitting interrupts active tasks. To install ${commit}, send this exact message in Desktop chat within ${DEPLOYMENT_CONSENT_MS / 60_000} minutes:\n${phrase}`)
         await read(z.object({ type: z.literal('approved') }), DEPLOYMENT_CONSENT_MS)
       },
+      async authorizeAutomatic({ token, operation }) {
+        socket.write(JSON.stringify({ type: 'automatic', token, operation }) + '\n')
+        await read(z.strictObject({ type: z.literal('approved') }), DEPLOYMENT_CHECK_MS)
+      },
+      async verifyPlugin({ name, directory, version }) {
+        socket.write(JSON.stringify({ type: 'verify-plugin', name, directory, version }) + '\n')
+        await read(z.strictObject({ type: z.literal('verified') }), DEPLOYMENT_CHECK_MS)
+      },
       async quit() {
         socket.write('{"type":"quit"}\n')
-        await read(z.object({ type: z.literal('clean') }), 180_000)
+        await read(z.strictObject({ type: z.literal('clean') }), 180_000)
       },
     })
   } finally {
