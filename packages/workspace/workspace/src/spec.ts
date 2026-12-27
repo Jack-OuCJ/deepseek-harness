@@ -112,6 +112,8 @@ export const workspaceDomainState = z.object({
   workspaceIds: z.array(workspaceId),
   archivedSessionIds: z.array(sessionId).default([]),
   pinnedSessionIds: z.array(sessionId).default([]),
+  /** Bindings retained while their deletion guard is offline. */
+  deletionProtection: z.array(z.object({ owner: z.string(), sessionIds: z.array(sessionId) })).optional(),
   pendingMutation: workspacePendingMutation.optional(),
 })
 

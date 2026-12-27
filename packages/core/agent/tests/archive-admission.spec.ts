@@ -44,8 +44,8 @@ function ask(ctx: Context, sessionId: SessionId): Promise<readonly SessionActivi
   return ctx.waterfall('workspace/session-activity', { sessionId }, () => Promise.resolve([]))
 }
 
-function stop(ctx: Context, sessionId: SessionId): Promise<void> {
-  return ctx.parallel('workspace/session-stop', { sessionId })
+function stop(ctx: Context, ...sessionIds: SessionId[]): Promise<void> {
+  return ctx.parallel('workspace/session-stop', { sessionIds })
 }
 
 describe('Turn archive admission', () => {
@@ -74,11 +74,30 @@ describe('Turn archive admission', () => {
     const running = await liveAgent(ctx, 'stop-me', 'running')
     const idle = await liveAgent(ctx, 'already-idle', 'idle')
 
-    await stop(ctx, running.id)
-    await stop(ctx, idle.id)
-    await stop(ctx, brandString<SessionId>('nobody'))
+    const second = await liveAgent(ctx, 'stop-me-too', 'running')
+
+    await stop(ctx, running.id, idle.id, brandString<SessionId>('nobody'), second.id)
     expect(running.cancels).toEqual([[{ kind: 'user' }, undefined]])
+    expect(second.cancels).toEqual([[{ kind: 'user' }, undefined]])
     expect(idle.cancels).toEqual([])
+  })
+
+  it('attempts every cancellation and reports all inbox write failures', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+    const first = await liveAgent(ctx, 'first', 'running')
+    const second = await liveAgent(ctx, 'second', 'running')
+    const cause = new Error('inbox write failed')
+    vi.spyOn(first, 'cancel').mockImplementation(() => { throw cause })
+
+    await expect(stop(ctx, first.id, second.id)).rejects.toMatchObject({ errors: [cause] })
+    expect(second.cancels).toEqual([[{ kind: 'user' }, undefined]])
+    const other = new Error('another write failed')
+    vi.spyOn(second, 'cancel').mockImplementationOnce(() => { throw other })
+    await expect(stop(ctx, first.id, second.id)).rejects.toMatchObject({ errors: [{ errors: [cause, other] }] })
   })
 
   it('holds creation only for matching Agents until the archive write settles', async () => {

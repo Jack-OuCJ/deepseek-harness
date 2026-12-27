@@ -4,11 +4,12 @@ import { Blob as NodeBlob } from 'node:buffer'
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { MenuRegistry } from '@deepseek-ai/dsh-client-ui-context-menu/src/client/registry.ts'
 import type { ContextMenus, ContextMenuTarget } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type { RemoteResult } from '@deepseek-ai/dsh-api-remotes/client'
 import type { NativeFileApplication } from '@deepseek-ai/dsh-api-remotes/client'
+import type { WorkspaceLocation } from '@deepseek-ai/dsh-api-workspace-files/types'
 import type { FileActionSource, FileSaveResult } from '@deepseek-ai/dsh-client-ui-file-actions/client'
 import { OpenInAppPathController } from '../src/client/open-path.ts'
 import { OpenInAppController } from '../src/client/controller.ts'
@@ -39,7 +40,9 @@ async function boot() {
       open: vi.fn(async () => ({ ok: true as const, value: { opened: true as const } })),
     },
     workspaceFiles: {
-      stat: vi.fn(async (_sessionId: SessionId, path: string) => ({ ok: true as const, value: { absolutePath: path.startsWith('/') ? path : `/workspace/${path}` } })),
+      stat: vi.fn(async (_sessionId: SessionId, location: WorkspaceLocation) => ({
+        ok: true as const, value: { absolutePath: location.path.startsWith('/') ? location.path : `/workspace/${location.path}` },
+      })),
       readBytes: vi.fn(async () => ({ ok: true as const, value: { data: [...new TextEncoder().encode('<svg/>')] } })),
     },
   }
@@ -89,6 +92,7 @@ it('routes file actions through an explicit host, the line, native association a
   // A menu raised inside a floating panel names that panel; the open names a host instead, never a pane.
   const file = { kind: 'file', value: { sessionId, path: 'file.svg', paneId: 'float7' as never, line: 24 } } as const
   const first = await h.resolve(file)
+  expect(h.remote.workspaceFiles.stat).toHaveBeenCalledWith(sessionId, { path: '/workspace/file.svg' }, expect.any(AbortSignal))
   const items = () => first.source.getSnapshot().filter(item => item.id.startsWith('open-in-app.file/'))
   await vi.waitFor(() => { expect(items().find(item => item.id === 'open-in-app.file/open')?.label).toBe('open.title') })
   expect(items().map(item => [item.id, item.label, item.icon?.key])).toEqual([
@@ -235,9 +239,9 @@ it('verifies a file menu once when answers for other files arrive during verific
   const h = await boot()
   let release = () => {}
   const verifying = new Promise<void>((resolve) => { release = resolve })
-  h.remote.workspaceFiles.stat.mockImplementation(async (_sessionId: SessionId, path: string) => {
+  h.remote.workspaceFiles.stat.mockImplementation(async (_sessionId: SessionId, location: WorkspaceLocation) => {
     await verifying
-    return { ok: true as const, value: { absolutePath: `/workspace/${path}` } }
+    return { ok: true as const, value: { absolutePath: `/workspace/${location.path}` } }
   })
   const menu = h.registry.resolve({ kind: 'file', value: { sessionId, path: 'notes.txt' } })
   await h.paths.applications('/workspace/other.md', new AbortController().signal)
@@ -486,4 +490,27 @@ it('opens the clicked Workspace in VS Code without changing the preferred app', 
   h.directories.apps.set(['finder', 'vscodeinsiders'])
   const unavailable = await h.resolve(target)
   expect(unavailable.source.getSnapshot().map(item => item.id)).toEqual(['open-in-app.workspace/reveal'])
+})
+
+it('keeps remote paths and original image bytes on their host and omits native actions', async () => {
+  const h = await boot()
+  const value = { sessionId, hostId: 'build', path: '/remote/file.svg' }
+  const image = { kind: 'image', value: { ...value, url: 'blob:remote', mediaType: 'image/svg+xml' } } as const
+  const file = { kind: 'file', value } as const
+  for (const target of [image, file, { kind: 'directory', value } as const]) {
+    const menu = await h.resolve(target)
+    expect(menu.source.getSnapshot().filter(item => /\/(open|reveal)$/.test(item.id))).toEqual([])
+    menu.dispose()
+  }
+  await h.choose(image, 'file-actions.image/copy')
+  await h.fileActions.copyImage.mock.calls[0]![0].read!(new AbortController().signal)
+  expect(h.remote.workspaceFiles.readBytes).toHaveBeenCalledWith(sessionId, { hostId: 'build', path: value.path }, {}, expect.any(AbortSignal))
+  await h.choose(file, 'open-in-app.file/sidebar')
+  expect(h.remote.workspaceFiles.stat).toHaveBeenCalledWith(sessionId, { hostId: 'build', path: value.path }, expect.any(AbortSignal))
+  expect(h.sidebar.openResourceIn).toHaveBeenCalledWith(sessionId, expect.stringContaining('?host=build'), { destination: 'sidebar' })
+  await h.choose({ kind: 'directory', value }, 'open-in-app.directory/copyPath')
+  expect(h.writeText).toHaveBeenLastCalledWith(value.path)
+  h.remote.workspaceFiles.stat.mockResolvedValueOnce({ ok: false } as never)
+  await h.choose(file, 'open-in-app.file/copyPath')
+  expect(h.writeText).toHaveBeenLastCalledWith(value.path)
 })

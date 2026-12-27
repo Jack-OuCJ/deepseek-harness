@@ -9,7 +9,7 @@ import { appendFile, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
-import type { ContextFormed } from '@deepseek-ai/dsh-llm'
+import type { ContextFormed, LlmResolvedModelInfo, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { buildForkSeed, buildSessionHeader, interruptedTurnClosers, SessionLogOffset, SessionSeq, type SessionId, TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN } from '@deepseek-ai/dsh-session'
 import SessionStore, { Session } from '@deepseek-ai/dsh-session-store'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
@@ -23,10 +23,10 @@ import { SessionAlreadyExistsError, type SessionHandle } from '@deepseek-ai/dsh-
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import { createDetachedSession } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createTestAgent, createDetachedSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { MockAdapter, textResponse } from './mock-adapter.ts'
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'tool-bash': { kind: 'tool-bash' } & ContextFormed
   }
@@ -135,6 +135,44 @@ function throwUnknown(value: unknown): never {
 }
 
 describe('the session-persistence Agent Note: AgentLoop factory create/resume', () => {
+  it('restores explicit effort and a saved speed that the previous adapter could not dispatch', async () => {
+    const sessionId = brandString<SessionId>('resume-speed')
+    const high = brandString<ReasoningEffortId>('high')
+    const max = brandString<ReasoningEffortId>('max')
+    const reasoning = { efforts: [{ id: high, name: 'High' }, { id: max, name: 'Max' }], defaultEffort: high }
+    const selected = { provider: 'mock', model: 'chosen', reasoningEffort: max, speed: 'ultrafast' } as const
+    const { ctx, root } = await persistentHarness(new MockAdapter([textResponse('first')], reasoning))
+    try {
+      const { agent } = await ctx.agents.create({ sessionId })
+      agent.model.select(selected)
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'before' }], source: { kind: 'user' } }))
+      await agent.whenIdle()
+      expect(agent.session.requestHeader()?.config).toMatchObject({ reasoningEffort: max })
+      expect(agent.session.requestHeader()?.config).not.toHaveProperty('speed')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+
+    const adapter = new class extends MockAdapter {
+      override async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+        return { ...await super.resolveModel(provider, model), speeds: ['standard', 'ultrafast'] }
+      }
+    }([textResponse('second')], reasoning)
+    const restored = await mountPersistentHarness(root, adapter)
+    try {
+      const { agent } = await restored.agents.resume({
+        resumeSessionId: sessionId, agentOptions: { provider: 'mock', model: 'different-default' },
+      })
+      expect(agent.model.current()).toEqual(selected)
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'after' }], source: { kind: 'user' } }))
+      await agent.whenIdle()
+      expect(adapter.requests).toMatchObject([selected])
+      expect(agent.session.requestHeader()?.config).toMatchObject(selected)
+    } finally {
+      await restored.fiber.dispose()
+    }
+  })
+
   it('normalizes a non-Error resume publication failure for rollback and releases the write handle', async () => {
     const sessionId = brandString<SessionId>('unknown-resume-failure-s')
     const root = await persistSession(sessionId)
@@ -373,7 +411,7 @@ describe('the session-persistence Agent Note: AgentLoop factory create/resume', 
       return handle
     }
 
-    await expect(ctx.agentLoop.create(brandString<SessionId>('close-reject-config'), { maxTokens: -1 }))
+    await expect(createTestAgent(ctx, brandString<SessionId>('close-reject-config'), { maxTokens: -1 }))
       .rejects.toThrow('agent maxTokens must be a positive safe integer')
     expect(ctx.agents.get(brandString<SessionId>('close-reject-config'))).toBeUndefined()
 
@@ -447,7 +485,7 @@ describe('the session-persistence Agent Note: AgentLoop factory create/resume', 
       throw new Error('announce failed')
     })
 
-    await expect(ctx.agentLoop.create(sessionId)).rejects.toThrow('announce failed')
+    await expect(createTestAgent(ctx, sessionId)).rejects.toThrow('announce failed')
     announce.mockRestore()
     await vi.waitFor(() => { if (closed === undefined) throw new Error('close not reached') })
     await closed

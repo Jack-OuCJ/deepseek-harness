@@ -19,7 +19,7 @@ import type { JobId, JobOutcome } from '@deepseek-ai/dsh-jobs'
 import * as ToolJobs from '@deepseek-ai/dsh-tool-jobs'
 import { ScriptedAdapter, type ScriptedCall } from './scripted-adapter.ts'
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'test-relay': { kind: 'test-relay' } & ContextFormed
   }

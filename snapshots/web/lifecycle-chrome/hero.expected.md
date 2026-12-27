@@ -7,7 +7,7 @@
   - button "Unpin Automation tasks from sidebar"
   - button "More"
 - button "Search sessions": Search
-- textbox "Search session names"
+- textbox "Search sessions"
 - button "Projects" [expanded]
 - button "View options"
 - button "Add workspace"

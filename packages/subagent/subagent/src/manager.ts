@@ -18,8 +18,8 @@ import type { Agent, AgentHandle, AgentOptions, CreateAgentOptions, ModelSelecti
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { contentHasImage, createUserMessage, errorChain, LlmError } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
-import { SessionLogOffset } from '@deepseek-ai/dsh-session'
-import type { Session, SessionId, UserMessage } from '@deepseek-ai/dsh-session'
+import { SessionSeq } from '@deepseek-ai/dsh-session'
+import type { OptionalSessionSeq, Session, SessionId, UserMessage } from '@deepseek-ai/dsh-session'
 import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
 import type { SessionObservation, SessionQueryEngine } from '@deepseek-ai/dsh-session-query'
 import {
@@ -97,10 +97,10 @@ type MaterializeInputs = MaterializeBase & (
     create?: {
       /** Live creator used only while establishing the child. */
       parent: Agent
-      /** Absolute initial directory captured before selecting the fork point. */
+      /** Absolute initial directory for the child. */
       cwd: string
-      /** Exclusive parent log offset captured at admission; undefined for a fresh child. */
-      forkAsOf: SessionLogOffset | undefined
+      /** Inclusive parent event captured at admission, or null for a fresh child. */
+      forkAt: OptionalSessionSeq
       meta: NonNullable<CreateAgentOptions['meta']>
       /** Policy captured at delegation: the parent's sandbox override plus the approval pin. */
       delegatedPolicies: DelegatedPolicyOverrides
@@ -184,7 +184,7 @@ export class SubagentManager {
     installSubagentArchiveAdmission(ctx, (agent) => {
       const activation = this.resident.get(agent.id)
       return activation !== undefined && activationAgent(activation) === agent ? activation.ancestors : undefined
-    }, session => host.identityOf(session))
+    }, session => host.identityOf(session), sessionIds => this.disposeStopped(sessionIds))
     ctx.on('agent/disposed', ({ agent }) => {
       this.closingRoots.delete(agent)
       const activation = this.resident.get(agent.id)
@@ -311,9 +311,34 @@ export class SubagentManager {
   async drainDescendants(parents: readonly Agent[]): Promise<void> {
     const roots = new Set(parents.filter(root => this.ctx.agents.get(root.id) === root && this.rootOf(root) === root))
     for (const root of roots) this.closingRoots.add(root)
-    const pending = [...this.materializations].filter(item => roots.has(item.root))
+    await this.disposeScoped(item => roots.has(item.root), item => roots.has(item.root))
+  }
+
+  /**
+   * Dispose the resident activations that are, or descend from, a stopped
+   * Session, and abort the materializations under a stopped tree root.
+   * Admission stays open, so a stopped Session that remains live can start
+   * children again.
+   * @param sessionIds - the Sessions `workspace/session-stop` stops.
+   * @returns resolution once every selected activation is disposed and every aborted materialization settled.
+   * @throws {SubagentError} `ACTIVATION_TEARDOWN_FAILED` after every disposal settles.
+   */
+  async disposeStopped(sessionIds: readonly SessionId[]): Promise<void> {
+    const stopped = new Set(sessionIds)
+    await this.disposeScoped(
+      item => stopped.has(item.root.id),
+      (item, id) => stopped.has(id) || item.ancestors.some(ancestor => stopped.has(ancestor)),
+    )
+  }
+
+  /** Abort the selected materializations, dispose the selected resident activations, and wait for both. */
+  private async disposeScoped(
+    materializing: (item: Materialization) => boolean,
+    resident: (item: Activation, id: SessionId) => boolean,
+  ): Promise<void> {
+    const pending = [...this.materializations].filter(materializing)
     for (const item of pending) item.controller.abort()
-    const targets = [...this.resident.values()].filter(item => roots.has(item.root))
+    const targets = [...this.resident].flatMap(([id, item]) => resident(item, id) ? [item] : [])
     const disposal = this.disposeRoots(targets, 'scoped activation(s)')
     const [disposed] = await Promise.allSettled([disposal, ...pending.map(item => item.settled)])
     if (disposed.status === 'rejected') throw disposed.reason
@@ -342,6 +367,14 @@ export class SubagentManager {
     } finally {
       reservation.release()
     }
+  }
+
+  /** Inherit the latest parent events except the active step and its entire tool batch. */
+  private forkPoint(session: Session): OptionalSessionSeq {
+    const { openTurnStartSeq, lastStepBoundary: step } = this.ctx.agents.turnBoundaryOf(session)
+    const inStep = openTurnStartSeq !== null && step?.kind === 'start' && step.seq > openTurnStartSeq
+    const end = inStep ? step.seq : session.seq
+    return end === 0 ? null : SessionSeq(end - 1)
   }
 
   /** Create one local child under a name reserved before any await. */
@@ -375,6 +408,7 @@ export class SubagentManager {
       }, spec.modelCwd !== undefined || inheritedRoot !== undefined)
       const role = descriptor.role
       const delegatedPolicies = captureDelegatedPolicyOverrides(parent, role)
+      const forkAt = currentProvider().inheritsParentContext ? this.forkPoint(parent.session) : null
       if (descriptor.version === DIRECTORY_DESCRIPTOR_VERSION) {
         if (this.ctx.workingDirectory.host(parent.session) !== undefined) {
           throw new SubagentError('Cannot validate cwd on another execution host. Switch to the local host before selecting a child directory.', 'INVALID_CWD')
@@ -417,9 +451,7 @@ export class SubagentManager {
           )
         }
       }
-      const forkAsOf = currentProvider().inheritsParentContext
-        ? parent.session.seq
-        : undefined
+      currentProvider()
       signal.throwIfAborted()
       this.assertAdmitting(parent)
 
@@ -447,7 +479,7 @@ export class SubagentManager {
           create: {
             parent,
             cwd,
-            forkAsOf,
+            forkAt,
             meta: {
               ...childSessionMeta(parent, childDepth, spec.agentPreset),
               ...boundRoot === undefined ? {} : { cwd: boundRoot },
@@ -1153,11 +1185,6 @@ export class SubagentManager {
       }
     } else {
       const { create, childId } = inputs
-      const forkEvents = create?.forkAsOf === undefined
-        ? undefined
-        : await create.parent.session.readEvents(SessionLogOffset(0), create.forkAsOf)
-      const forkAt = forkEvents?.findLast(event => event.type === 'turn/end')?.seq
-      inputs.signal.throwIfAborted()
       const setup = async (childCtx: Context, child: Agent): Promise<void> => {
         // Only fresh creation appends the descriptor and delegated policy after
         // the inherited marker; a cold resume replays those persisted events.
@@ -1166,13 +1193,13 @@ export class SubagentManager {
         }
         if (create !== undefined) {
           assertExecHostsInheritable(childCtx, create.delegatedPolicies)
+          // The parent alone consumes input that was still queued at the cut.
+          if (create.forkAt !== null) child.inbox.clear()
           if (inputs.composition.agentPreset !== undefined) {
             child.session.append('agent-preset/selected', { agentPreset: inputs.composition.agentPreset })
           }
           child.session.append('subagent/descriptor', create.descriptor)
-          // A completed turn added during admission can seed a speed the parent had not yet selected at startup.
-          const resetSpeed = create.initialModel.speed === undefined && forkAt !== undefined && child.model.current()?.speed !== undefined
-          child.session.append('model/selection', resetSpeed ? { ...create.initialModel, speed: 'standard' } : create.initialModel)
+          child.session.append('model/selection', create.initialModel)
           // A model-selected write root only authorizes the local filesystem, including for per-call host selection.
           const policies = inputs.boundDirectory === true && create.delegatedPolicies.execHosts !== undefined
             ? { ...create.delegatedPolicies, execHosts: { hosts: [{ kind: 'local' as const }], host: null } }
@@ -1197,11 +1224,11 @@ export class SubagentManager {
       let handle: AgentHandle
       if (create === undefined) {
         handle = await agents.resume({ ...options, resumeSessionId: childId })
-      } else if (forkAt === undefined) {
+      } else if (create.forkAt === null) {
         handle = await agents.create({ ...options, sessionId: childId, meta: create.meta })
       } else {
         const data = await create.parent.session.readonlyView().fork(childId, {
-          at: forkAt,
+          at: create.forkAt,
           meta: create.meta,
           signal: inputs.signal,
         })

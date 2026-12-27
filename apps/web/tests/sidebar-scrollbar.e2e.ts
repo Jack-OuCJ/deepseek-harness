@@ -560,7 +560,7 @@ describe('web e2e: sidebar session list scrollbar (reserved gutter / themed thum
   it('keeps the toolbar at the top through empty search results', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-sidebar-nested-scroll-search'))
     const searchRow = page.locator('[data-sidebar-search-row]')
-    const input = searchRow.getByRole('textbox', { name: 'Search session names', exact: true })
+    const input = searchRow.getByRole('textbox', { name: 'Search sessions', exact: true })
     const size = page.viewportSize()!
     try {
       await page.setViewportSize({ width: size.width, height: 500 })

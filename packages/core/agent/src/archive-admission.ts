@@ -1,7 +1,7 @@
 /**
  * The `turn` family of the Workspace registry's archive admission: whether a
- * Session's own Agent is inside a turn, and its cancel when the Session is
- * archived with its work. Installed by the registry's constructor, so it
+ * Session's own Agent is inside a turn, and its cancel when the Session's
+ * work is stopped. Installed by the registry's constructor, so it
  * answers for every Agent the registry publishes.
  *
  * @module @deepseek-ai/dsh-agent
@@ -14,12 +14,13 @@ import type { AgentRegistry } from './index.ts'
 /**
  * Answer `workspace/session-activity` with the `turn` family while the
  * Session's Agent is running (a turn waiting for an approval or an answer
- * included), and `workspace/session-stop` by cancelling that turn the way
- * the user's own stop does — `agent.cancel({ kind: 'user' })`, but without
- * the stop button's `keepInbox`, so queued input is discarded with a logged
- * inbox splice instead of waking the archived Session later. Nothing is
- * awaited to settlement. Batch archival reserves idle Agents through
- * maintenance so that a failed write automatically releases pending wakes.
+ * included), and `workspace/session-stop` by cancelling the running turn of
+ * each stopped Session with `agent.cancel({ kind: 'user' })`, without the stop
+ * button's `keepInbox`, so queued input is discarded with a logged inbox
+ * splice instead of waking the Session later. Nothing is awaited to
+ * settlement. Cancellation errors propagate after all attempts.
+ * Batch archival reserves idle Agents through maintenance so
+ * that a failed write automatically releases pending wakes.
  * @param ctx - the registry's registration context.
  * @param agents - the registry's live Agents.
  */
@@ -56,8 +57,20 @@ export function installTurnArchiveAdmission(ctx: Context, agents: Pick<AgentRegi
       await Promise.all(pending)
     }
   })
-  ctx.on('workspace/session-stop', ({ sessionId }) => {
-    const agent = agents.get(sessionId)
-    if (agent?.status === 'running') agent.cancel({ kind: 'user' })
+  ctx.on('workspace/session-stop', ({ sessionIds }) => {
+    const failures: unknown[] = []
+    for (const sessionId of sessionIds) {
+      const agent = agents.get(sessionId)
+      if (agent?.status !== 'running') continue
+      try {
+        agent.cancel({ kind: 'user' })
+      } catch (error) {
+        failures.push(error)
+      }
+    }
+    if (failures.length === 1) throw failures[0]
+    if (failures.length > 1) {
+      throw /* plain-error: The registry logs every stop failure in the group. */ new AggregateError(failures, 'Failed to cancel turns')
+    }
   })
 }

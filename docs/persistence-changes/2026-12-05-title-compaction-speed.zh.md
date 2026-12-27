@@ -9,7 +9,7 @@ kind: persistence-change
 
 ## 概述
 
-在现有辅助日志事件中记录自动标题和已分发压缩请求的有效速度档位。
+在已有事件中记录自动标题请求和已分发压缩请求的实际速度档位，涵盖图像引用带有逻辑视口尺寸的请求。
 
 ## 目录
 
@@ -27,24 +27,24 @@ id: 2026-12-05-title-compaction-speed
 baseline: false
 changes:
   - root: "event:compaction/summary"
-    previous: "2026-12-13-compaction-summary-request-omissions"
-    after: "72b3739d6d3d1f5c172fa1bc03dec36cb908e66d18a6dfbf3899ae22ff7f8a17"
+    previous: "2026-12-16-browser-screenshot-css-viewport"
+    after: "1ce6a36b08292146da1a202589de101021868edba2ae8989b1f27608e422db0d"
     decision: same-version
   - root: "event:session/title-llm-request"
-    previous: "2026-11-25-latest-reminder-source"
-    after: "3c384d863972890b4618e06a06caceff9571b6c635a88f22e2175b984955b22b"
+    previous: "2026-12-16-browser-screenshot-css-viewport"
+    after: "c73df4e12a2f326093113074d82f818b690cf77d0a4cffbd6efa638650ee5905"
     decision: same-version
 ```
 
 <a id="compatibility"></a>
 ## 兼容性
 
-已有 V4 标题和压缩事件无需速度字段即可读取。旧读取端保留新增的事件数据，仍可回放相同的标题和检查点内容。速度档位是请求审计数据，不进入对话表层，也不参与恢复时的速度选择。
+速度字段可选。已有 V4 事件没有该字段也能回放标题和摘要。旧读取端保留额外的请求元数据，读取相同的标题和检查点内容。该字段描述已分发的请求，不参与恢复时的速度选择。图像坐标空间与速度互不影响。
 
 <a id="verification"></a>
 ## 验证
 
-标题提供方、压缩和 LLM 运行时的定向 Vitest 测试通过 430 项。捕获的适配器请求和持久事件覆盖 Ultrafast 继承、仅支持 Fast 时回退 Standard，以及模型无速度能力时省略字段。
+model-switch-compaction 会话录制回放通过。初始请求使用 Standard，切换后的请求和压缩摘要使用 Ultrafast。标题与压缩测试覆盖速度继承、回退到 Standard 和在不支持速度的模型上省略该字段。
 
 <a id="dev-note"></a>
 ## 开发备注

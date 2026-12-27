@@ -61,6 +61,8 @@ export interface SidebarRightPresentation {
 
 /** What this package needs from its host beyond the framework shares. */
 export interface SidebarRightInjected {
+  /** Offer a tab released outside the Sidebar to other visible views. */
+  readonly dropOutside?: DockIntents['dropOutside']
   /**
    * Report this seat's panel presentation to the frame.
    *
@@ -114,6 +116,7 @@ export type RightbarSeatProps =
 
 /** Everything the panel needs, already bound to one session. */
 interface PanelProps {
+  readonly dropOutside: DockIntents['dropOutside']
   readonly sessionId: SessionId
   readonly surface: SurfaceState
   readonly actions: Store['actions']
@@ -297,7 +300,7 @@ function PanelChrome({ sessionId, fullscreen, actions, t, shortcuts, toggleFulls
  * anchored to the frame's right edge and hidden while collapsed.
  */
 function SidebarPanel(panel: PanelProps & { width: number }): ReactNode {
-  const { sessionId, surface, actions, t, openTab, width, reportRoom, fullscreen } = panel
+  const { sessionId, surface, actions, t, openTab, width, reportRoom, fullscreen, useTabNavigation } = panel
   const panelRef = useRef<HTMLDivElement | null>(null)
   const { expanded } = surface.layout
   const types = panel.useTabTypes(value => value)
@@ -339,12 +342,13 @@ function SidebarPanel(panel: PanelProps & { width: number }): ReactNode {
           minPaneFraction={0.2}
           canAddTab={canAddTab}
           canCloseTab={canDockCloseTab}
-          intents={intentsFor(sessionId, actions, openTab, panel.closeTab, panel.splitPane)}
+          intents={{ ...intentsFor(sessionId, actions, openTab, panel.closeTab, panel.splitPane), dropOutside: panel.dropOutside }}
           labels={dockLabels(t, panel.shortcuts.find(entry => entry.id === 'pane.split'), panel.shortcuts.find(entry => entry.id === 'page.close'))}
           renderTab={bodiesFor(panel)}
           renderTabTitle={titlesFor(panel)}
           active={panel.active}
           keepMounted={keepTabMounted}
+          useTabNavigation={useTabNavigation}
           getTabTriggerProps={panel.getTabTriggerProps} tabMenuOpen={panel.tabMenuOpen}
           chrome={<PanelChrome
             sessionId={sessionId} fullscreen={fullscreen} actions={actions} t={t}
@@ -368,7 +372,7 @@ function SidebarPanel(panel: PanelProps & { width: number }): ReactNode {
  */
 export function RightbarSeat({
   sessionId, width, viewportWidth, canShow, useStore, actions, t, renderSlot, syncPresentation, measureRoom,
-  openTab, closeTab, useContextMenu, useContextMenuTarget, useTabTypes, useTabNavigation, occurrence, retainTab,
+  openTab, closeTab, dropOutside, useContextMenu, useContextMenuTarget, useTabTypes, useTabNavigation, occurrence, retainTab,
   active, useShortcuts, splitPane, toggleFullscreen, useFlash,
 }: RightbarSeatProps): ReactNode {
   const { getTriggerProps } = useContextMenu()
@@ -413,7 +417,8 @@ export function RightbarSeat({
 
   if (surface === undefined) return null
   const panel: PanelProps = {
-    sessionId, actions, t, renderSlot, surface, openTab, closeTab, getTabTriggerProps, tabMenuOpen, useTabTypes, useTabNavigation,
+    sessionId, actions, t, renderSlot, surface, openTab, closeTab, dropOutside, getTabTriggerProps, tabMenuOpen,
+    useTabTypes, useTabNavigation,
     useStore, useFlash, occurrence,
     fullscreen, autoFullscreen, reportRoom, active, retainTab, shortcuts, splitPane, toggleFullscreen,
   }

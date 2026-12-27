@@ -211,7 +211,7 @@ describe('web e2e: lists another package fills around a workspace', () => {
 
     // A search query hides the action with the header's own buttons, and gives it back.
     await page.getByRole('button', { name: 'Search sessions', exact: true }).click()
-    await page.getByPlaceholder('Search session names', { exact: true }).fill('query')
+    await page.getByPlaceholder('Search sessions', { exact: true }).fill('query')
     await expect.poll(async () => (await headerLayout(page)).buttons, SETTLE).toEqual([])
     await page.getByRole('button', { name: 'Clear search', exact: true }).click()
     await expect.poll(async () => (await headerLayout(page)).buttons.map(button => button.name), SETTLE).toEqual(WITH_ACTION)

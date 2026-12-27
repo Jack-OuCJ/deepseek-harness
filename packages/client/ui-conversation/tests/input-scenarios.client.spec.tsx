@@ -19,10 +19,10 @@ import {
 } from 'lexical'
 import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import { InputTriggerService } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
+import { InputTriggerService } from '@deepseek-ai/dsh-client-input-trigger/client'
 import type {
   ClientSessionContext, SubmitEnvelope,
-} from '@deepseek-ai/dsh-client-ui-input-trigger/client'
+} from '@deepseek-ai/dsh-client-input-trigger/client'
 import type {
   CommandClaim, PickOutcome, SubmitAttachment, SubmitOutcome,
 } from '../src/client/contract/input.ts'
@@ -149,6 +149,7 @@ async function scopedBench(register?: (inputTriggers: InputTriggerService) => vo
   // The hub's listener wiring, verbatim.
   actx.on('slash/input-begin-command', req => shell.beginCommand(req.claim, req.span) ? true : undefined)
   actx.on('slash/input-insert-reference', req => shell.insertReference(req.reference, req.span) ? true : undefined)
+  actx.on('slash/input-insert-text', req => shell.insertText(req.text, req.span, req.continue === true) ? true : undefined)
   actx.on('slash/input-consume-token', req => shell.consumeToken(req.guard) ? true : undefined)
   const wiring = shell
   const sessionStore = createSnapshotStore<SessionSnapshot>(sessionSnapshot(sessionId))
@@ -282,6 +283,31 @@ describe('scenario A: menu-pick /goal, type args, enter submits', () => {
     expect(b.view.getByText('已执行 /goal 发布 v1')).toBeTruthy()
     expect(b.sink).not.toHaveBeenCalled()
   })
+})
+
+it('submits a picked skill as prompt text and a later typed command through its own handler', async () => {
+  const execute = vi.fn(async () => ({ kind: 'success' as const }))
+  const { source } = commandSource(COMMANDS, execute)
+  const b = await scopedBench((triggers) => {
+    triggers.registerSource(source)
+    triggers.registerSource({
+      trigger: '/', name: 'skill', order: 2, searchOrder: -1, promptOnPick: true,
+      candidates: async () => [{ name: 'goal' }], onPick: () => ({ text: '/goal ' }),
+    })
+  })
+  b.type('/go')
+  await vi.waitFor(() => { expect(b.controller.menu.getSnapshot().highlight?.source).toBe('skill') })
+  await act(async () => { fireEvent.keyDown(b.textarea, { key: 'Enter' }) })
+  expect(b.shell.snapshot.draft).toBe('/goal ')
+  b.append('查看进度')
+  fireEvent.keyDown(b.textarea, { key: 'Enter' })
+  await vi.waitFor(() => { expect(b.shell.snapshot.draft).toBe('') })
+  expect(b.sink).toHaveBeenCalledWith('/goal 查看进度', [], 'queue', expect.any(AbortSignal), expect.any(Function))
+  expect(execute).not.toHaveBeenCalled()
+  b.type('/goal 查看进度')
+  fireEvent.keyDown(b.textarea, { key: 'Enter' })
+  await vi.waitFor(() => { expect(execute).toHaveBeenCalledWith('/goal 查看进度', []) })
+  expect(b.sink).toHaveBeenCalledTimes(1)
 })
 
 describe('scenario C: pasted /goal xxx + enter (menu never opened)', () => {

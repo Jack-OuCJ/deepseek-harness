@@ -35,7 +35,7 @@
                 defaultMaxTokens: 1000
                 speeds: [standard, fast, ultrafast]
               - id: deepseek-v4-pro
-                contextWindow: 8792
+                contextWindow: 7850
                 defaultMaxTokens: 1000
     - id: compaction-working-directory
       name: '../../../packages/test-support/session-snapshot/tests/fixtures/compaction-working-directory.ts'

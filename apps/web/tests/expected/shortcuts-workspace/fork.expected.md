@@ -1,5 +1,5 @@
 - button "Search sessions": Search
-- textbox "Search session names"
+- textbox "Search sessions"
 - button "Projects" [expanded]
 - button "View options"
 - button "Add workspace"

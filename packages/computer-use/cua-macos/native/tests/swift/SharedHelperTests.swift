@@ -147,8 +147,9 @@ func refusesInvalidSharedConfiguration(_ name: String, _ value: JSONValue) throw
     #expect(failure?.code == "NATIVE_RUNTIME_CONFLICT")
     #expect(failure?.message == "path is occupied")
     #expect(try SharedHelperOptions.startupFailure(at: other.failurePath) == nil)
+    let failurePath = try #require(options.failurePath)
     var info = stat()
-    #expect(lstat(try #require(options.failurePath), &info) == 0)
+    #expect(lstat(failurePath, &info) == 0)
     #expect(info.st_mode & 0o777 == 0o600)
 }
 
