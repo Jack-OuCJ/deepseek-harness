@@ -7,11 +7,14 @@ import { createInterface } from 'node:readline'
 import { expect, it, vi } from 'vitest'
 import { withDesktop } from '../scripts/macos-deployment-client.ts'
 
-it.skipIf(process.platform === 'win32').for(['approved', 'cancelled', 'disconnect', 'wrong pid', 'wrong challenge', 'late clean'])(
+it.skipIf(process.platform === 'win32').for([
+  'approved', 'cancelled', 'disconnect', 'wrong pid', 'wrong challenge', 'late clean', 'automatic disconnect', 'failed clean',
+])(
   'requires a live approval and clean teardown: %s', async (scenario, { onTestFinished }) => {
     const root = mkdtempSync('/tmp/dsh-client-')
     const path = join(root, 'test.sock')
     const requests: string[] = []
+    const automatic = scenario === 'automatic disconnect' || scenario === 'failed clean'
     let time = 0
     if (scenario === 'late clean') {
       const clock = vi.spyOn(performance, 'now').mockImplementation(() => time)
@@ -30,9 +33,14 @@ it.skipIf(process.platform === 'win32').for(['approved', 'cancelled', 'disconnec
           socket.write(JSON.stringify({ type: 'challenge', phrase }) + '\n')
           if (scenario === 'cancelled') socket.end('{"type":"error","name":"ConsentError","code":"CONSENT_CANCELLED","message":"cancelled"}\n')
           else socket.write('{"type":"approved"}\n')
+        } else if (request.type === 'automatic') {
+          socket.write('{"type":"approved"}\n')
+        } else if (scenario === 'failed clean') {
+          socket.end('{"type":"clean","error":"cleanup failed"}\n')
         } else {
           time = 180_000
-          socket.end(scenario === 'disconnect' ? '' : '{"type":"clean"}\n')
+          const disconnected = scenario === 'disconnect' || scenario === 'automatic disconnect'
+          socket.end(disconnected ? '' : '{"type":"clean"}\n')
         }
       })
     })
@@ -44,7 +52,8 @@ it.skipIf(process.platform === 'win32').for(['approved', 'cancelled', 'disconnec
     await once(server, 'listening')
     const approved = vi.fn()
     const operation = withDesktop(path, 1, async (desktop) => {
-      await desktop.authorize({ commit: 'b'.repeat(40), digest: '1'.repeat(64) })
+      if (automatic) await desktop.authorizeAutomatic({ token: 'b'.repeat(64), operation: 'restart' })
+      else await desktop.authorize({ commit: 'b'.repeat(40), digest: '1'.repeat(64) })
       approved()
       await desktop.quit()
     })
@@ -55,6 +64,6 @@ it.skipIf(process.platform === 'win32').for(['approved', 'cancelled', 'disconnec
     if (scenario === 'cancelled' || scenario === 'wrong pid' || scenario === 'wrong challenge') {
       expect(approved).not.toHaveBeenCalled()
       expect(requests).not.toContain('quit')
-    } else expect(requests).toEqual(['status', 'prepare', 'quit'])
+    } else expect(requests).toEqual(['status', automatic ? 'automatic' : 'prepare', 'quit'])
   },
 )

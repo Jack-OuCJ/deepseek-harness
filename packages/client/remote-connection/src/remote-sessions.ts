@@ -55,11 +55,11 @@ function mergeDevice(previous: DeviceLogin, current: DeviceLogin): DeviceLogin {
  * @param ctx - Remote plugin activation that owns the session Peers.
  * @param auth - signer for this listener's QR and pairing Cookies.
  * @param config - device logout policy and maximum wait for a revoked login to close.
- * @returns the Cookie issuer, or undefined when the activation has stopped.
+ * @returns the Cookie issuer and live Peer lookup, or undefined when the activation has stopped.
  */
 export async function registerRemoteSessions(
   ctx: Context, auth: RemoteBrowserAuth, config: LogoutConfig,
-): Promise<IssueRemoteCookie | undefined> {
+): Promise<{ issue: IssueRemoteCookie; ownsPeer: (peer: PeerScope) => boolean } | undefined> {
   const active = new Map<string, Login>()
   const owners = new WeakMap<PeerScope, Login>()
   const stopped = () => ctx.fiber.uid === null || ctx.fiber.state === FiberState.UNLOADING
@@ -217,7 +217,7 @@ export async function registerRemoteSessions(
       onLogoutFailed(failure) { ctx.logger.warn('Remote device logout failed', failure) },
     })
   })
-  return async (request, device) => {
+  const issue: IssueRemoteCookie = async (request, device) => {
     const secure = ctx.webServer.protocol === 'https:'
     const previous = auth.authenticate(request, secure)
     if (previous) {
@@ -228,4 +228,8 @@ export async function registerRemoteSessions(
     }
     return auth.createSessionCookie(request, secure, device)
   }
+  return { issue, ownsPeer(peer) {
+    const login = owners.get(peer)
+    return !!login && !login.closing && !peer.signal.aborted && !stopped() && active.get(login.fingerprint) === login
+  } }
 }

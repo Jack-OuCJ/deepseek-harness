@@ -354,6 +354,13 @@ Owner-authorized browser login through QR codes, private links, or pairing reque
 
 ```ts cordis-catalog
 /**
+ * Identify Remote logins after authenticating the current request.
+ * @param peer - Peer returned by Connection for this request.
+ * @returns whether this activation owns the live Peer, not whether a Cookie is valid.
+ */
+ownsPeer(peer: PeerScope): boolean
+
+/**
  * Read prerequisites and the state of one invitation without disclosing its credential.
  * @param id - invitation to inspect, or null to inspect only deployment prerequisites.
  * @returns deployment availability and invitation state, with the polling interval.

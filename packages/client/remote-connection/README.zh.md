@@ -48,6 +48,8 @@ Remote 将签名密钥保存在 `client-remote-connection/browser-session`。二
 
 Remote 持有它为二维码和配对签发的凭据所对应的 Peer。每份独立登录凭据首次通过认证时都会获得自己的 owner Peer，即使请求只提供请求头。同一份登录的请求与 WebSocket 共用活跃的 Peer，在其他标签页续期 Cookie 后仍然如此。首页渲染完成后就释放本次读取对 Peer 的引用。启用[设备目录](../../host/device-hub/README.zh.md)后，Remote 会登记待审批的配对申请和已认证的 Peer。Hub 按当前策略识别出 Peer 所属的设备后，Remote 记录其设备 ID。重连或 Hub 重载时，Remote 会用临时设备身份和该登录上次识别到的设备 ID 重新登记 Peer。Hub 等待本次识别成功后再将 Peer 关联到设备，已有 WebSocket 在重载期间保持连接。浏览器可同时持有 Token Cookie 和 Remote Cookie。每个签发方都跟踪自己签发的登录所关联的设备。与该设备从未关联的凭据，在设备退登后仍可能有效。
 
+Host 可将 Connection 为本次请求认证的 Peer 传给 `ownsPeer`，区分 Remote 与其他机主登录。保存的 Peer 不能证明新请求携带了有效 Cookie。
+
 Remote 登录页会向浏览器请求设备型号、操作系统版本和浏览器版本。Device Hub 从请求头读取 Client Hints 和 User-Agent。Remote 将可用信息登记到 Hub，也可以用后续已认证请求中的信息补齐缺失字段。登录时间以首次签发 Cookie 的时间为准，续期时保留。
 
 默认配置 `browserLogout: revoke` 允许另一台已登录设备撤销目标设备的二维码和配对登录，即使目标设备已关闭最后一个标签页。仅携带已撤销的 Cookie 访问受保护路由会收到 HTTP 401。将 `browserLogout` 设为 `none` 可关闭这两种登录的远程退登。为 Remote 配置稳定的 `logoutRealm` 可在端口变化后保留原监听器的凭据绑定。

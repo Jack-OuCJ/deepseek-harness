@@ -4199,6 +4199,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     description: 'Owner-authorized browser login through QR codes, private links, or pairing requests.',
     methods: [
       {
+        signature: 'ownsPeer(peer: PeerScope): boolean',
+        description: 'Identify Remote logins after authenticating the current request.',
+        parameters: [{ name: 'peer', description: 'Peer returned by Connection for this request.' }],
+        returns: 'whether this activation owns the live Peer, not whether a Cookie is valid.',
+      },
+      {
         signature: '@Remote status(id: RemoteLoginId | null): RemoteConnectionStatus',
         description: 'Read prerequisites and the state of one invitation without disclosing its credential.',
         parameters: [{ name: 'id', description: 'invitation to inspect, or null to inspect only deployment prerequisites.' }],

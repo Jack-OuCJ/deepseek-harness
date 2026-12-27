@@ -89,6 +89,7 @@ export default class RemoteConnection extends TypertRemoteService {
   })
 
   private readonly tickets = new LoginTickets()
+  private sessions?: Awaited<ReturnType<typeof registerRemoteSessions>>
   private readonly pairing: PairingRequests
   private readonly owner: Context
   private readonly config: ResolvedConfig
@@ -120,8 +121,9 @@ export default class RemoteConnection extends TypertRemoteService {
     const ctx = this.owner
     const auth = await RemoteBrowserAuth.create(ctx.credentials, this.config.cookieMaxAgeDays)
     if (this.isStopped()) return
-    const issue = await registerRemoteSessions(ctx, auth, this.config)
-    if (this.isStopped() || issue === undefined) return
+    this.sessions = await registerRemoteSessions(ctx, auth, this.config)
+    if (this.isStopped() || !this.sessions) return
+    const { issue } = this.sessions
     ctx.effect(function* (this: RemoteConnection) {
       ctx.inject(['deviceHub'], (scope) => {
         scope.effect(() => this.pairing.attach(scope.deviceHub))
@@ -228,6 +230,15 @@ export default class RemoteConnection extends TypertRemoteService {
         && url.searchParams.getAll('token').length === 1 && Boolean(url.searchParams.get('token'))
     })
     return entry?.url
+  }
+
+  /**
+   * Identify Remote logins after authenticating the current request.
+   * @param peer - Peer returned by Connection for this request.
+   * @returns whether this activation owns the live Peer, not whether a Cookie is valid.
+   */
+  ownsPeer(peer: PeerScope): boolean {
+    return this.sessions?.ownsPeer(peer) === true
   }
 
   /**

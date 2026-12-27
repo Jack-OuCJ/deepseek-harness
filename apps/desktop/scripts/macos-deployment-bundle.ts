@@ -47,7 +47,12 @@ function fileDigest(path: string, buffer: Buffer, deadline = Infinity): string {
   }
 }
 
-function bundleDigest(root: string, deadline: number): string {
+/**
+ * @param root - Real path of an application or a self-contained plugin release.
+ * @param deadline - Monotonic read deadline, in milliseconds.
+ * @returns Digest covering file contents, modes and internal links.
+ */
+export function bundleDigest(root: string, deadline = Infinity): string {
   const hash = createHash('sha256')
   const buffer = Buffer.allocUnsafe(1024 * 1024)
   function visit(name: string): void {
@@ -176,7 +181,11 @@ export async function backupDeployment(app: string, databases: readonly string[]
   writeFileSync(join(directory, 'manifest.json'), JSON.stringify(copies), { flag: 'wx', mode: 0o600 })
 }
 
-function verifyBackup(record: string, previous: Bundle): void {
+/**
+ * @param record - Private deployment directory.
+ * @param previous - Application that must match the backup alongside every database snapshot.
+ */
+export function verifyBackup(record: string, previous: Bundle): void {
   requirePrivateDirectory(record)
   const directory = join(record, 'backup')
   requirePrivateDirectory(directory)
