@@ -29,7 +29,7 @@ async function fixture() {
     const socket = connect(path)
     const lines = createInterface({ input: socket })[Symbol.asyncIterator]()
     onTestFinished(() => { socket.destroy() })
-    const read = async (): Promise<{ type: string; phrase?: string }> => {
+    const read = async (): Promise<{ type: string; phrase?: string; message?: string }> => {
       const line = await lines.next()
       if (line.done) throw new Error('Connection closed without a reply')
       return JSON.parse(line.value) as { type: string; phrase?: string }
@@ -220,7 +220,10 @@ describe.skipIf(process.platform === 'win32')('Local Dev deployment', () => {
     await expect(status()).rejects.toMatchObject({ code: 'DESKTOP_DEPLOYMENT_REFUSED' })
   })
 
-  it('reports failure instead of clean when teardown rejects', async () => {
+  it.each([
+    ['FIXTURE_CLEANUP_FAILED', 'Desktop cleanup failed'],
+    ['DESKTOP_DEPLOYMENT_TIMEOUT', 'Host shutdown timed out'],
+  ])('reports %s instead of clean without exposing private diagnostics', async (code, reason) => {
     const f = await fixture()
     const client = await f.client()
     client.send(target)
@@ -231,11 +234,12 @@ describe.skipIf(process.platform === 'win32')('Local Dev deployment', () => {
     try {
       client.send({ type: 'quit' })
       await vi.waitFor(() => { expect(f.quit).toHaveBeenCalledOnce() })
-      const error = new HarnessError('fixture private diagnostic', 'FIXTURE_CLEANUP_FAILED')
+      const error = new HarnessError('fixture private diagnostic', code)
       error.name = 'FixtureCleanupError'
       f.cleaned.reject(error)
       const reply = await client.read()
-      expect(reply).toMatchObject({ type: 'error', name: 'FixtureCleanupError', code: 'FIXTURE_CLEANUP_FAILED' })
+      expect(reply).toMatchObject({ type: 'error', name: 'FixtureCleanupError', code })
+      expect(reply.message).toContain(reason)
       expect(JSON.stringify(reply)).not.toContain('fixture private diagnostic')
       await f.exited.promise
     } finally { logged.mockRestore() }
