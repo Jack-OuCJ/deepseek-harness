@@ -493,7 +493,7 @@ export class DesktopHostProcess {
   }
 
   /**
-   * Request an acknowledged natural exit without ever escalating to signals.
+   * Require a disposal acknowledgement and a clean Host exit within 60 seconds. Never send a kill signal.
    * @returns The same teardown result for all subsequent stops, including failures and timeouts.
    */
   stopForDeployment(): Promise<void> {

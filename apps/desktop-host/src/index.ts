@@ -123,7 +123,9 @@ async function main(): Promise<void> {
       } finally {
         if (process.connected) process.disconnect()
       }
-      return
+      // Disposal and the IPC reply have settled. A leftover handle must not keep the Host alive;
+      // preserve any failure status so Main can refuse the installation.
+      process.exit()
     }
     // Startup failure is reported by main; shutdown only owns a tree that booted.
     const running = await application.catch(() => undefined)

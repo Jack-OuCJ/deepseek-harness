@@ -96,7 +96,10 @@ export async function startLocalDeployment(options: DeploymentOptions): Promise<
       reply = { type: 'clean' }
     } catch (error) {
       console.error('Desktop cleanup failed; deployment cancelled', error)
-      reply = rejection('DESKTOP_DEPLOYMENT_CLEANUP', 'Desktop cleanup failed. Do not install; check the application logs.', error)
+      const reason = error instanceof HarnessError && error.code === 'DESKTOP_DEPLOYMENT_TIMEOUT'
+        ? 'Host shutdown timed out. Installation stopped; check for a remaining Desktop Host before retrying.'
+        : 'Desktop cleanup failed. Do not install; check the application logs.'
+      reply = rejection('DESKTOP_DEPLOYMENT_CLEANUP', reason, error)
     }
     if (!socket.destroyed) {
       await new Promise<void>((resolve) => {
