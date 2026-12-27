@@ -1926,9 +1926,9 @@ describe('desktop main startup', () => {
     expect(harness.windows[0]).toBe(window)
   })
 
-  async function localDeployment(local = true) {
+  async function localDeployment(local = true, appDirectory = 'olumi.app', executable = 'DeepSeek Harness') {
     const home = harness.app.getPath('home')
-    const bundle = join(home, 'Applications', 'DeepSeek Harness Local Dev.app', 'Contents')
+    const bundle = join(home, 'Applications', appDirectory, 'Contents')
     const resourcesPath = join(bundle, 'Resources')
     const asar = join(resourcesPath, 'app.asar')
     mkdirSync(asar, { recursive: true })
@@ -1937,12 +1937,49 @@ describe('desktop main startup', () => {
       dshBuildDirty: false, dshLocalDeployment: local }))
     vi.spyOn(harness.app, 'getAppPath').mockReturnValue(asar)
     vi.stubEnv('DSH_HOME', join(home, '.dsh'))
-    vi.stubGlobal('process', { ...process, platform: 'darwin', resourcesPath, execPath: join(bundle, 'MacOS', 'DeepSeek Harness') })
+    vi.stubGlobal('process', { ...process, platform: 'darwin', resourcesPath, execPath: join(bundle, 'MacOS', executable) })
     const cancel = vi.fn()
     const start = vi.spyOn(await import('../src/local-deployment.ts'), 'startLocalDeployment').mockResolvedValue({ cancel, close: async () => {} })
     const host = await readyWorkspace()
     return { host, start, cancel, commit }
   }
+
+  it('brands local Mac menus and About across language changes without renaming the Electron profile', async () => {
+    await localDeployment()
+    expect(harness.app.name).toBe('Desktop test')
+    expect(harness.app.setAboutPanelOptions).toHaveBeenCalledWith(expect.objectContaining({
+      applicationName: 'olumi', applicationVersion: '1.0.0', iconPath: join(process.resourcesPath, 'icon.png'),
+    }))
+    expect(harness.menu.mock.calls.some(([items]) => items[0]?.label === 'olumi')).toBe(true)
+    expect(applicationMenuItems().map(item => item.label)).toEqual(expect.arrayContaining(['About olumi', 'Hide olumi', 'Quit olumi']))
+    const sender = harness.windows[0]!.webContents
+    harness.ipcOn.mock.calls.find(([channel]) => channel === DESKTOP_IPC.localeChanged)![1]({ sender, senderFrame: sender.mainFrame }, 'zh')
+    expect(applicationMenuItems().map(item => item.label)).toEqual(expect.arrayContaining(['关于 olumi', '隐藏 olumi', '退出 olumi']))
+  })
+
+  it('changes only the trailing product title in a local Mac workspace', async () => {
+    await localDeployment()
+    const window = harness.windows[0]!
+    expect(window.options).toMatchObject({ title: 'olumi' })
+    const preventDefault = vi.fn()
+    window.emit('page-title-updated', { preventDefault }, 'DSH Local Build')
+    expect(window.setTitle).toHaveBeenLastCalledWith('olumi')
+    window.emit('page-title-updated', { preventDefault }, 'DeepSeek Harness — DSH 本地构建')
+    expect(window.setTitle).toHaveBeenLastCalledWith('DeepSeek Harness — olumi')
+    window.emit('page-title-updated', { preventDefault }, 'DeepSeek — project — DeepSeek Harness')
+    expect(window.setTitle).toHaveBeenLastCalledWith('DeepSeek — project — olumi')
+    window.emit('page-title-updated', { preventDefault }, 'DeepSeek Harness — project')
+    expect(preventDefault).toHaveBeenCalledTimes(3)
+    expect(window.setTitle).toHaveBeenCalledTimes(3)
+  })
+
+  it.each([
+    ['DeepSeek Harness Local Dev.app', 'DeepSeek Harness'],
+    ['olumi.app', 'Other'],
+  ])('does not serve deployment requests from %s with executable %s', async (directory, executable) => {
+    const { start } = await localDeployment(true, directory, executable)
+    expect(start).not.toHaveBeenCalled()
+  })
 
   it('uses the booted build and finishes deployment cleanup before the application exit', async () => {
     const { host, start, commit } = await localDeployment()
@@ -1972,6 +2009,8 @@ describe('desktop main startup', () => {
   it('never serves deployment requests from packages without the local build marker', async () => {
     const { start } = await localDeployment(false)
     expect(start).not.toHaveBeenCalled()
+    expect(applicationMenuItems()[0]?.label).toBe('About DeepSeek Harness')
+    expect(harness.windows[0]!.listenerCount('page-title-updated')).toBe(0)
   })
 
   it('cancels deployment authorization while a manual quit owns inspection or confirmation', async () => {

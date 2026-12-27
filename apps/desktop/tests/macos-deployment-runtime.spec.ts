@@ -18,7 +18,7 @@ afterEach(() => {
 function fixture() {
   const app = realpathSync(mkdtempSync(join(tmpdir(), 'Desktop fixture ')))
   onTestFinished(() => { rmSync(app, { recursive: true }) })
-  const exe = join(app, 'Contents', 'MacOS', 'Desktop')
+  const exe = join(app, 'Contents', 'MacOS', 'DeepSeek Harness')
   const main = { pid: 123, finished: true }
   const state = {
     app, exe, main, matches: [main],
@@ -45,6 +45,15 @@ it('matches one main process with its own Electron child but refuses duplicates 
   state.processes = `333 1 /copy/${state.exe}\n`
   expect(runtime.runningPid(state.app)).toBeUndefined()
   state.matches = [state.main]
+  expect(() => runtime.runningPid(state.app)).toThrow(/executable/i)
+})
+
+it('rejects a renamed executable even when Launch Services and ps agree', () => {
+  const state = fixture()
+  const exe = join(state.app, 'Contents', 'MacOS', 'olumi')
+  vi.mocked(execFileSync).mockImplementation(file => file === '/usr/bin/osascript'
+    ? JSON.stringify({ exe, matches: state.matches })
+    : `123 1 ${exe}\n`)
   expect(() => runtime.runningPid(state.app)).toThrow(/executable/i)
 })
 

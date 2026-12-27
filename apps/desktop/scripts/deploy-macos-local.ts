@@ -6,9 +6,13 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { defaultDshHome } from '@deepseek-ai/dsh-home-paths'
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import { deploymentSocket } from '../src/local-deployment.ts'
+import { LOCAL_MAC_APP } from '../src/local-mac.ts'
+import { MAC_COMMAND_DESTINATION } from '../src/command-installation.ts'
 import { readDesktopBuildCommit } from './desktop-build-commit.mjs'
 import { desktopTargetBuildPaths, resolveDesktopBuildTarget } from './desktop-build-paths.mjs'
 import { withStagedMacOSBuild } from './macos-local-build.ts'
+import { repairMovedCommand } from './macos-local-command.ts'
+import { installedMacOSApp } from './macos-local-install.ts'
 import { backupDeployment, inspectBundle, publishDeployment, type Bundle } from './macos-deployment-bundle.ts'
 import { withDesktop } from './macos-deployment-client.ts'
 import { deploymentDatabases } from './macos-deployment-databases.ts'
@@ -17,7 +21,8 @@ import { packagingErrorDetails } from './packaging-step.mjs'
 
 interface Deployment {
   home: string
-  app: string
+  applications: string
+  commandDestination: string
   source: string
   databases: readonly string[]
   record: string
@@ -62,15 +67,17 @@ async function waitForService(home: string, app: string, pid: number) {
 
 /**
  * Deploy under the pending-build lock. Never retry a quit, swap, or launch.
- * @param input - Fixed installation and profile, locked candidate, additional databases and private record directory.
- * @returns Resolves after a verified relaunch or if the installed version and commit already match.
+ * @param input - Applications and command locations, profile, locked candidate, databases and private record directory.
+ * @returns Resolves after a verified relaunch or if the installed path, commit and version already match.
  */
 export async function deployLocal(input: Deployment): Promise<void> {
-  const { home, app, source, record } = input
+  const { home, applications, source, record } = input
+  const app = installedMacOSApp(applications)
+  if (!app) throw new Error('No local Desktop installation found. Install the staged build manually first.')
   const target = inspectBundle(source)
   requireCheckout(target)
   const previous = inspectBundle(app)
-  if (target.commit === previous.commit && target.version === previous.version) {
+  if (app === join(applications, LOCAL_MAC_APP) && target.commit === previous.commit && target.version === previous.version) {
     console.log('Already installed; no deployment requested.')
     return
   }
@@ -92,21 +99,22 @@ export async function deployLocal(input: Deployment): Promise<void> {
     if (deploymentDatabases(desktop.ready.hostPid, input.databases).some(path => !databases.includes(path))) {
       throw new Error('New database opened during backup; review the database list before retrying')
     }
-    if (runningPid(app) !== pid) throw new Error('Desktop changed before quit')
+    if (installedMacOSApp(applications) !== app || runningPid(app) !== pid) throw new Error('Desktop changed before quit')
     console.log('Backups verified. Waiting for normal Desktop shutdown')
     await desktop.quit()
   })
   await waitForExit(app, pid)
   console.log('Desktop stopped. Installing the approved build')
-  await publishDeployment({ app, source, previous, target, record, requireCheckout, requireStopped: () => {
-    if (runningPid(app) !== undefined) throw new Error('Desktop relaunched during installation')
+  const installed = await publishDeployment({ app, source, previous, target, record, requireCheckout, requireStopped: (path) => {
+    if (runningPid(path) !== undefined) throw new Error('Desktop relaunched during installation')
   } })
+  if (installed !== app) await repairMovedCommand(applications, input.commandDestination)
   console.log('Installed. Reopening once; do not launch another copy')
-  const next = await reopen(app, pid)
-  const ready = await waitForService(home, app, next)
+  const next = await reopen(installed, pid)
+  const ready = await waitForService(home, installed, next)
   requireVersion(ready, target)
-  await verifyHost(app, ready)
-  writeFileSync(join(record, 'success.json'), JSON.stringify({ app, ...ready }), { flag: 'wx', mode: 0o600 })
+  await verifyHost(installed, ready)
+  writeFileSync(join(record, 'success.json'), JSON.stringify({ app: installed, ...ready }), { flag: 'wx', mode: 0o600 })
   console.log(`Verified Local Dev PID ${next}: ${ready.version} ${ready.commit}`)
 }
 
@@ -114,9 +122,11 @@ if (import.meta.main) {
   try {
     const [record, ...databases] = process.argv.slice(2)
     if (!record || process.platform !== 'darwin') throw new Error('Use pnpm run deploy:desktop:mac:local on macOS')
-    const app = join(homedir(), 'Applications', 'DeepSeek Harness Local Dev.app')
+    const applications = join(homedir(), 'Applications')
     const { root } = desktopTargetBuildPaths(resolveDesktopBuildTarget({}))
-    await withStagedMacOSBuild(root, source => deployLocal({ home: defaultDshHome(), app, source, databases, record }))
+    await withStagedMacOSBuild(root, source => deployLocal({
+      home: defaultDshHome(), applications, commandDestination: MAC_COMMAND_DESTINATION, source, databases, record,
+    }))
   } catch (error) {
     console.error('Deployment incomplete. Review the last stage and backups before retrying. No user database was replaced.')
     console.error(packagingErrorDetails(error, []))

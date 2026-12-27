@@ -17,6 +17,18 @@ export type FileCommandInstallation = {
   readonly launcher: string
 } & ({ readonly linkHelper: string } | { readonly script: string })
 
+/** Fixed macOS command managed by Desktop. */
+export const MAC_COMMAND_DESTINATION = '/usr/local/bin/dsh'
+
+/**
+ * @param resources - Application's Contents/Resources directory.
+ * @returns Launcher and link helper installed together in the packaged runtime.
+ */
+export function macCommandPaths(resources: string) {
+  const cli = join(resources, 'runtime', 'cli')
+  return { launcher: join(cli, 'bin', 'dsh'), linkHelper: join(cli, 'link-entry') }
+}
+
 type Entry = { readonly kind: 'symlink'; readonly fingerprint: string; readonly target: string }
   | { readonly kind: 'missing' | 'file' | 'unsupported'; readonly fingerprint: string }
 

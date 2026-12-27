@@ -5,11 +5,12 @@ import {
   closeSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, writeFileSync,
 } from 'node:fs'
 import { createRequire } from 'node:module'
-import { basename, dirname, isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
 import { valid } from 'semver'
 import { z } from 'zod'
-import { cleanInstallStaging, loadMacOSRename, requireLocalBundle } from './macos-local-install.ts'
+import { LOCAL_MAC_APP } from '../src/local-mac.ts'
+import { loadMacOSRename, replaceLocalApp, requireLocalBundle, stopBeforeReplacement } from './macos-local-install.ts'
 
 const require = createRequire(import.meta.url)
 const builder = createRequire(require.resolve('app-builder-lib/package.json'))
@@ -85,16 +86,8 @@ function readBundle(path: string, deadline: number): Bundle {
   const root = realpathSync(path)
   const digest = bundleDigest(root, deadline)
   remaining(deadline)
-  requireLocalBundle(root)
-  const contents = join(root, 'Contents')
-  const name = execFileSync('/usr/bin/plutil', [
-    '-extract', 'CFBundleExecutable', 'raw', '-expect', 'string', '-o', '-', join(contents, 'Info.plist'),
-  ], { encoding: 'utf8', timeout: Math.min(5000, remaining(deadline)), env: {} }).trim()
-  const executable = lstatSync(join(contents, 'MacOS', 'DeepSeek Harness'))
-  if (name !== 'DeepSeek Harness' || !executable.isFile() || (executable.mode & 0o100) === 0) {
-    throw new Error(`Invalid Desktop executable in ${path}`)
-  }
-  const archive = join(contents, 'Resources', 'app.asar')
+  requireLocalBundle(root, deadline)
+  const archive = join(root, 'Contents', 'Resources', 'app.asar')
   asar.uncache(archive)
   const metadata = manifest.parse(JSON.parse(asar.extractFile(archive, 'package.json', false).toString('utf8')))
   return { version: metadata.version, commit: metadata.dshBuildCommit, digest }
@@ -199,12 +192,6 @@ function verifyBackup(record: string, previous: Bundle): void {
   verifyBundle(join(directory, 'previous.app'), previous)
 }
 
-function directoryId(path: string): string {
-  const directory = lstatSync(path, { bigint: true })
-  if (!directory.isDirectory()) throw new Error(`Expected an application directory: ${path}`)
-  return `${directory.dev}:${directory.ino}`
-}
-
 interface Publication {
   app: string
   source: string
@@ -212,70 +199,35 @@ interface Publication {
   target: Bundle
   record: string
   requireCheckout: (target: Bundle) => void
-  requireStopped: () => void
+  requireStopped: (path: string) => void
 }
 
 /**
  * Publish only the approved build under the caller's lock. The pending app and backups are retained.
  * @param input - Installation, locked candidate, their approved identities, deployment record, checkout and stop checks.
- * @returns Resolves after re-reading the installed build. A failed verification triggers one exchange back only
+ * @returns Verified installation path. A failed verification triggers one exchange back only
  * if the old bundle is intact and the stop check still succeeds. Unconfirmed recovery retains both paths.
  */
-export async function publishDeployment(input: Publication): Promise<void> {
+export async function publishDeployment(input: Publication): Promise<string> {
   const { app, source, previous, target, requireStopped } = input
   let rename: Awaited<ReturnType<typeof loadMacOSRename>>
   let staging: string | undefined
   let staged: string
-  function requirePaths(installed: string, sibling: string): void {
-    if (directoryId(app) !== installed || directoryId(staged) !== sibling) throw new Error('Unexpected app directory replacement')
-  }
-  let original: string
-  let candidate: string
+  const verifyPrevious = (path: string) => verifyBundle(path, previous)
   try {
     input.requireCheckout(target)
     rename = await loadMacOSRename()
     const applications = dirname(app)
     if (!lstatSync(applications).isDirectory()) throw new Error(`Not a real directory: ${applications}`)
     staging = mkdtempSync(join(applications, '.dsh-local-install-'))
-    staged = join(staging, basename(app))
+    staged = join(staging, LOCAL_MAC_APP)
     verifyBackup(input.record, previous)
     verifyBundle(source, target)
     copyBundle(source, staged, target)
-    candidate = directoryId(staged)
-    original = directoryId(app)
-    verifyBundle(app, previous)
-    requireStopped()
-    requirePaths(original, candidate)
-    rename(staged, app, true)
   } catch (cause) {
-    const message = `Installation stopped before replacement: ${cause}`
-    try {
-      verifyBundle(app, previous)
-    } catch (verification) {
-      const paths = [app, staging, input.record].filter(Boolean).join(', ')
-      throw new AggregateError([cause, verification], `${message}; previous app unconfirmed: ${verification}. `
-        + `Candidate not installed or reopened. Do not reopen. Inspect ${paths}.`)
-    }
-    if (staging !== undefined) cleanInstallStaging(staging)
-    throw new Error(`${message}; previous app verified in place. Candidate not installed or reopened.`, { cause })
+    stopBeforeReplacement(cause, app, staging, verifyPrevious, input.record)
   }
-  try {
-    verifyBundle(app, target)
-    requirePaths(candidate, original)
-  } catch (cause) {
-    try {
-      verifyBundle(staged, previous)
-      requireStopped()
-      requirePaths(candidate, original)
-      rename(staged, app, true)
-      verifyBundle(app, previous)
-      requirePaths(original, candidate)
-    } catch (recovery) {
-      throw new AggregateError([cause, recovery], `Installation failed: ${cause}; rollback unconfirmed: ${recovery}. `
-        + `Do not reopen. Inspect ${app}, ${staging} and backups in ${input.record}.`)
-    }
-    cleanInstallStaging(staging)
-    throw new Error(`Installation failed: ${cause}; previous app restored and verified`, { cause })
-  }
-  cleanInstallStaging(staging)
+  return replaceLocalApp({
+    app, staged, rename, requireStopped, verifyPrevious, verifyTarget: path => verifyBundle(path, target), record: input.record,
+  })
 }

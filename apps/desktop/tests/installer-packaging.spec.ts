@@ -20,13 +20,35 @@ vi.mock('node:fs/promises', async importOriginal => ({
 }))
 
 describe('installer preparation preserves application dependencies', () => {
-  it('only enables deployment in the staged unsigned Mac application', async () => {
+  it('only brands the staged unsigned Mac application and enables its deployment service', async () => {
     const { createElectronBuilderConfig } = await import('../scripts/electron-builder-config.mjs')
     const env = { DSH_DESKTOP_APP_ID: 'com.deepseek.harness', DSH_DESKTOP_UNSIGNED: '1' }
     const staged = { ...env, DSH_DESKTOP_STAGE_LOCAL: '1' }
-    expect(createElectronBuilderConfig(env, 'darwin', 'arm64').extraMetadata).not.toHaveProperty('dshLocalDeployment')
-    expect(createElectronBuilderConfig(staged, 'linux', 'x64').extraMetadata).not.toHaveProperty('dshLocalDeployment')
-    expect(createElectronBuilderConfig(staged, 'darwin', 'arm64').extraMetadata).toHaveProperty('dshLocalDeployment', true)
+    for (const other of [createElectronBuilderConfig(env, 'darwin', 'arm64'), createElectronBuilderConfig(staged, 'linux', 'x64')]) {
+      expect(other.extraMetadata).not.toHaveProperty('dshLocalDeployment')
+      expect(other.mac.extendInfo).not.toHaveProperty('CFBundleName')
+      expect(other.mac.extendInfo).not.toHaveProperty('CFBundleDisplayName')
+      expect(other.mac.icon).toContain('icon-macos.png')
+      expect(other.extraResources.find(resource => resource.to === 'icon.png')?.from).toContain('icon-windows.png')
+    }
+    const local = createElectronBuilderConfig(staged, 'darwin', 'arm64')
+    expect(local).toMatchObject({
+      appId: 'com.deepseek.harness', productName: 'olumi', executableName: 'DeepSeek Harness',
+      protocols: [{ name: 'olumi', schemes: ['dsh'] }],
+      extraMetadata: { dshLocalDeployment: true },
+    })
+    const packager = new Packager({ projectDir: tmpdir() })
+    Object.defineProperties(packager, {
+      config: { value: local }, metadata: { value: JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) },
+    })
+    const info = new AppInfo(packager, undefined)
+    expect(info.sanitizedProductName).toBe('olumi')
+    expect(info.productFilename).toBe('DeepSeek Harness')
+    expect(local.extraMetadata).not.toHaveProperty('productName')
+    expect(local.extraMetadata).not.toHaveProperty('name')
+    expect(readFileSync(local.mac.icon)).toEqual(readFileSync(new URL('../resources/olumi/M59-Mac-Light.icns', import.meta.url)))
+    const about = local.extraResources.find(resource => resource.to === 'icon.png')
+    expect(readFileSync(about!.from)).toEqual(readFileSync(new URL('../resources/olumi/M59-Mac-Light.png', import.meta.url)))
   })
 
   it('stages a local Linux AppImage with a named executable and no publish provider', async () => {

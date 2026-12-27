@@ -218,7 +218,9 @@ pnpm run package:desktop:mac:x64:unsigned
 
 添加 `--check` 仅验证本地配置和工具而不构建，或添加 `--dir` 只生成解包应用。DMG 路径为 `apps/desktop/.desktop-build/targets/<target>/unsigned-artifacts/deepseek-harness-<version>-mac-<arch>-unsigned.dmg`。所有检查通过后，命令打印 `DMG:` 及其绝对路径。打开后将应用复制到本地测试目录。
 
-运行 `pnpm run package:desktop:mac:local`，为当前主机架构构建并暂存应用，不生成 DMG，也不改动已安装的应用。构建时可以继续用旧版。打包后的运行时检查通过后，终端会打印安装命令。退出旧版，再在同一仓库运行 `pnpm run install:desktop:mac:local`，即可替换 `~/Applications/DeepSeek Harness Local Dev.app`，无需重新构建。这个路径只需固定到 Dock 一次。构建失败后没有待安装的应用；安装失败时旧版仍留在原处，暂存的新包可重试安装。
+运行 `pnpm run package:desktop:mac:local`，为当前主机架构构建并暂存使用 M59 图标的 `olumi.app`。构建不生成 DMG，也不影响正在运行的应用。运行时检查通过后，退出应用，再在同一仓库运行 `pnpm run install:desktop:mac:local`。首次升级时，安装程序会将 `~/Applications/DeepSeek Harness Local Dev.app` 迁移到 `~/Applications/olumi.app`。如果两个路径都存在，请先解决冲突再重试。构建失败后没有待安装的应用。若安装失败，请保留暂存包，检查报错中列出的恢复路径后再重试。
+
+打开 `~/Applications/olumi.app`。如果 Dock 中的旧固定项无法启动新版，请移除该固定项，再从访达将 `olumi.app` 拖入 Dock。安装程序不会修改 Dock 偏好设置。对于由 Desktop 管理、指向旧版的 `dsh` 链接，安装程序会尝试在不请求管理员权限的情况下修复。若未能修复，请选择 **olumi → 管理 dsh 命令… → 修复**。应用沿用原有的 Electron 配置档和 `DSH_HOME`。
 
 通过聊天授权替换时，新旧版本都必须在干净的工作树中使用 `package:desktop:mac:local` 构建。若当前版本不支持部署，首次请按上文手动安装。使用默认 Harness 主目录，并确保 Mac 账户、仓库和 Desktop 配置档可信。暂存成功且插件兼容性检查通过后，在同一仓库运行 `pnpm run deploy:desktop:mac:local`。若还有其他 SQLite 数据库（包括未打开的库），在命令后逐个追加绝对路径。助手也会自动识别 Desktop Host 已打开的 `.db`、`.db3`、`.sqlite` 和 `.sqlite3` 文件。
 

@@ -1,4 +1,5 @@
 import { readInstallerLocales, renderInstallerStrings } from './installer-locales.mjs'
+import { LOCAL_MAC_BRAND, LOCAL_MAC_EXECUTABLE } from '../src/local-mac.ts'
 import { officePackageDirectories } from '../../../scripts/libreoffice-packages.mjs'
 import { sharedTextureAddonNames, verifySharedTextureAddons } from './verify-shared-texture.mjs'
 import { X509Certificate } from 'node:crypto'
@@ -66,6 +67,10 @@ export function createElectronBuilderConfig(
   }
   if (skipNotarization && (unsigned || resolvedPlatform !== 'darwin')) throw new Error('Skipping notarization requires a signed macOS build')
   const packagesMacOS = resolvedPlatform === 'darwin'
+  const localMac = packagesMacOS && unsigned && env.DSH_DESKTOP_STAGE_LOCAL === '1'
+  const displayName = localMac ? LOCAL_MAC_BRAND : 'DeepSeek Harness'
+  const macIcon = localMac ? '../resources/olumi/M59-Mac-Light.icns' : '../resources/fusion/icon-macos.png'
+  const aboutIcon = localMac ? '../resources/olumi/M59-Mac-Light.png' : '../resources/icon-windows.png'
   const packagesWindows = resolvedPlatform === 'win32'
   const policy = !packagesWindows && unsigned ? undefined : resolveDesktopPolicyEnvironment(env)
   if (resolvedPlatform === 'win32') installWindowsDirectoryInstaller()
@@ -115,16 +120,18 @@ export function createElectronBuilderConfig(
   const packaged = resolveDesktopBuildCommit(env)
   return {
     appId,
-    protocols: [{ name: 'DeepSeek Harness', schemes: ['dsh'] }],
+    protocols: [{ name: displayName, schemes: ['dsh'] }],
     extraMetadata: {
       dshDesktopAppId: appId,
-      ...(packagesMacOS && unsigned && env.DSH_DESKTOP_STAGE_LOCAL === '1' ? { dshLocalDeployment: true } : {}),
+      ...(localMac ? { dshLocalDeployment: true } : {}),
       dshDesktopUpdateChannel: update?.channel ?? resolveDesktopUpdateChannel(env),
       ...(policy === undefined ? {} : { dshMandatoryUpdatePolicy: policy }),
       ...buildVersion === productVersion ? {} : { version: buildVersion },
       ...packaged === undefined ? {} : { dshBuildCommit: packaged.commit, dshBuildDirty: packaged.dirty },
     },
-    productName: 'DeepSeek Harness',
+    // Electron resolves helpers by CFBundleName. The CLI and runtime checks use the executable filename.
+    productName: displayName,
+    ...(localMac ? { executableName: LOCAL_MAC_EXECUTABLE } : {}),
     // The default copyright uses author.name; this line names the product instead.
     copyright: `Copyright © ${new Date().getFullYear()} \${productName}`,
     // Unsigned builds carry their own suffix so a shared file can never pass for a release artifact.
@@ -160,6 +167,7 @@ export function createElectronBuilderConfig(
       ...(sharedTextureAddonNames(resolvedPlatform).includes('frame-forwarding') ? [`${receiverBase}.json`, `${receiverBase}.LICENSE`] : []),
       'native/shared-texture/win-delay-load.LICENSE',
       'renderer/**/*',
+      ...(localMac ? [] : ['!renderer/assets/M59-*']),
       'package.json',
       '!node_modules/**/*.{js,cjs,mjs,ts,cts,mts,css}.map',
       '!node_modules/**/*.tsbuildinfo',
@@ -170,17 +178,17 @@ export function createElectronBuilderConfig(
     asarUnpack: unpack,
     extraResources: [
       { from: buildPaths.runtime, to: 'runtime' },
-      { from: fileURLToPath(new URL('../resources/icon-windows.png', import.meta.url)), to: 'icon.png' },
+      { from: fileURLToPath(new URL(aboutIcon, import.meta.url)), to: 'icon.png' },
       // Windows tray bitmaps; macOS keeps the Dock and ships no menu bar icon.
       ...(packagesWindows ? [{ from: fileURLToPath(new URL('../resources/tray-windows.ico', import.meta.url)), to: 'tray.ico' }] : []),
     ],
     mac: {
-      icon: fileURLToPath(new URL('../resources/fusion/icon-macos.png', import.meta.url)),
+      icon: fileURLToPath(new URL(macIcon, import.meta.url)),
       category: 'public.app-category.developer-tools',
       // macOS matches the application locale against this bundle, not Electron Framework resources.
       extendInfo: {
         CFBundleLocalizations: ['en', 'zh_CN', 'ja', 'es', 'fr', 'de', 'ru', 'pt'],
-        NSMicrophoneUsageDescription: 'DeepSeek Harness uses your microphone to transcribe speech into message drafts.',
+        NSMicrophoneUsageDescription: `${displayName} uses your microphone to transcribe speech into message drafts.`,
       },
       // Ad-hoc signing keeps the modified Electron executable runnable without a Developer ID.
       identity: unsigned ? '-' : macOSSigning?.signingIdentity,
